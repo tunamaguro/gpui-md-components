@@ -69,6 +69,7 @@ struct ScrollState {
 ///
 /// 内容の中で [`scroll_into_view_on_focus`] を置いた要素にフォーカスが移ると、その要素を最初に描いた後の描画で、
 /// その要素が表示範囲に収まるようスクロールする。
+/// 要素か表示範囲の大きさが 0 の間は、両方が広がった描画まで待つ。
 /// 領域とその要素の間に `gpui::deferred` で遅らせて描く要素がある場合は対象にならない。
 /// 要素が表示範囲より高い場合は、要素の上端を表示範囲の上端に合わせる。
 /// [`ScrollArea`] の中に [`ScrollArea`] を置いた場合は、内側で収めた後の範囲を外側でも収める。
@@ -80,6 +81,7 @@ struct ScrollState {
 /// 支援技術からのスクロールの操作 (AccessKit の ScrollUp・ScrollDown) では、Page Up と Page Down と同じ量だけスクロールする。
 /// これらの操作を支援技術に示すかは、AccessKit のプラットフォームごとのアダプタによる。
 /// 支援技術から内容の中の要素に ScrollIntoView を求めても、スクロールしない。
+/// 支援技術が子をたどるときは表示範囲の外の子も含み、座標から要素を探すときは描画で切り取った子も返す。
 /// アクセシブルな名前は [`ScrollArea::aria_label`] で与えること。
 /// フォーカスの見た目は [`ScrollArea::track_focus`] で渡したフォーカスで呼び出し側が描く。
 /// [`Styled`] は表示範囲の要素に適用し、子は表示範囲の中の縦に並べる箱に入れる。表示範囲の高さは呼び出し側が制約すること
@@ -96,7 +98,8 @@ impl ScrollArea {
     /// 子を持たない領域を作る
     ///
     /// `id` は id を持つ最も近い祖先の中で一意にし、描画のたびに同じ値を渡すこと。
-    /// `id` が変わるか 1 フレームでも描画されないと、スクロールの位置が先頭に戻る
+    /// `id` が変わるか 1 フレームでも描画されないと、スクロールの位置が先頭に戻り、
+    /// 内容の中の要素にフォーカスがあればその要素を表示範囲に収め直す
     pub fn new(id: impl Into<ElementId>) -> Self {
         Self {
             id: id.into(),
@@ -306,8 +309,6 @@ impl RenderOnce for ScrollArea {
                     node.set_scroll_y(f64::from(-laid_out.get() / px(1.)));
                     node.set_scroll_y_min(0.);
                     node.set_scroll_y_max(f64::from(scroll.max_offset().y / px(1.)));
-                    // 描画で切り取った子を、支援技術が座標から探す対象に含めないようにする
-                    node.set_clips_children();
                 }
             })
             .child(enter)
