@@ -27,6 +27,7 @@ mod radio_button_page;
 mod search_bar_page;
 mod segmented_button_page;
 mod select_page;
+mod side_sheet_page;
 mod slider_page;
 mod snackbar_page;
 mod split_button_page;
@@ -71,6 +72,7 @@ use crate::radio_button_page::RadioButtonPage;
 use crate::search_bar_page::SearchBarPage;
 use crate::segmented_button_page::SegmentedButtonPage;
 use crate::select_page::SelectPage;
+use crate::side_sheet_page::SideSheetPage;
 use crate::slider_page::SliderPage;
 use crate::snackbar_page::SnackbarPage;
 use crate::split_button_page::SplitButtonPage;
@@ -112,6 +114,7 @@ enum Page {
     NavigationDrawer,
     NavigationRail,
     BottomSheet,
+    SideSheet,
     SearchBar,
     TimeInput,
     TimePicker,
@@ -151,6 +154,7 @@ struct Gallery {
     navigation_bar_page: Entity<NavigationBarPage>,
     navigation_drawer_page: Entity<NavigationDrawerPage>,
     bottom_sheet_page: Entity<BottomSheetPage>,
+    side_sheet_page: Entity<SideSheetPage>,
     search_bar_page: Entity<SearchBarPage>,
     time_input_page: Entity<TimeInputPage>,
     time_picker_page: Entity<TimePickerPage>,
@@ -192,6 +196,7 @@ impl Gallery {
             navigation_bar_page: cx.new(NavigationBarPage::new),
             navigation_drawer_page: cx.new(NavigationDrawerPage::new),
             bottom_sheet_page: cx.new(BottomSheetPage::new),
+            side_sheet_page: cx.new(SideSheetPage::new),
             search_bar_page: cx.new(SearchBarPage::new),
             time_input_page: cx.new(TimeInputPage::new),
             time_picker_page: cx.new(TimePickerPage::new),
@@ -247,6 +252,7 @@ impl Render for Gallery {
             Page::NavigationBar => self.navigation_bar_page.clone().into(),
             Page::NavigationDrawer => self.navigation_drawer_page.clone().into(),
             Page::BottomSheet => self.bottom_sheet_page.clone().into(),
+            Page::SideSheet => self.side_sheet_page.clone().into(),
             Page::SearchBar => self.search_bar_page.clone().into(),
             Page::TimeInput => self.time_input_page.clone().into(),
             Page::TimePicker => self.time_picker_page.clone().into(),
@@ -300,6 +306,7 @@ impl Render for Gallery {
                         .child(tab(Page::NavigationRail, "Navigation rail", cx))
                         .child(tab(Page::NavigationDrawer, "Navigation drawer", cx))
                         .child(tab(Page::BottomSheet, "Bottom sheet", cx))
+                        .child(tab(Page::SideSheet, "Side sheet", cx))
                         .child(tab(Page::SearchBar, "Search bar", cx))
                         .child(tab(Page::TimeInput, "Time input", cx))
                         .child(tab(Page::TimePicker, "Time picker", cx))

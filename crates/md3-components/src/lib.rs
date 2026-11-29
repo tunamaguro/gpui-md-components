@@ -79,10 +79,13 @@ mod search_view;
 mod segmented_button;
 #[cfg(feature = "select")]
 mod select;
+#[cfg(feature = "side-sheet")]
+mod side_sheet;
 // 形状を使う部品の feature がすべて無効なときに未使用にならないよう、それらの feature で囲む
 #[cfg(any(
     feature = "badge",
     feature = "bottom-sheet",
+    feature = "side-sheet",
     feature = "button",
     feature = "card",
     feature = "chip",
@@ -129,6 +132,7 @@ mod tooltip;
 // 使う部品の feature がすべて無効なときに未使用にならないよう、それらの feature で囲む
 #[cfg(any(
     feature = "bottom-sheet",
+    feature = "side-sheet",
     feature = "button",
     feature = "card",
     feature = "checkbox",
@@ -230,6 +234,7 @@ pub use navigation_drawer::{ModalNavigationDrawer, NavigationDrawer, NavigationD
 #[cfg(all(
     any(
         feature = "bottom-sheet",
+        feature = "side-sheet",
         feature = "date-picker",
         feature = "full-screen-dialog",
         feature = "navigation-drawer"
@@ -258,6 +263,8 @@ pub use segmented_button::{
 };
 #[cfg(feature = "select")]
 pub use select::{Select, SelectOption, SelectVariant};
+#[cfg(feature = "side-sheet")]
+pub use side_sheet::{ModalSideSheet, SideSheet};
 #[cfg(feature = "slider")]
 pub use slider::Slider;
 #[cfg(feature = "snackbar")]
