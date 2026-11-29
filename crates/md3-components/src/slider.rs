@@ -16,9 +16,9 @@ use std::ops::RangeInclusive;
 
 use gpui::{
     App, Bounds, Corners, Div, ElementId, FocusHandle, Hsla, InteractiveElement, IntoElement,
-    ParentElement, Pixels, Refineable, RenderOnce, SharedString, Stateful,
-    StatefulInteractiveElement, StyleRefinement, Styled, Window, canvas, div, fill, point,
-    prelude::FluentBuilder, relative, size,
+    ParentElement, Pixels, Refineable, RenderOnce, SharedString, StatefulInteractiveElement,
+    StyleRefinement, Styled, Window, canvas, div, fill, point, prelude::FluentBuilder, relative,
+    size,
 };
 use gpui_headless::range_slider::{RangeSlider as HeadlessRangeSlider, RangeSliderThumb};
 use gpui_headless::slider::Slider as HeadlessSlider;
@@ -227,16 +227,14 @@ impl RenderOnce for Slider {
         };
         let thumb_width = dp(tokens::HANDLE_WIDTH);
         let thumb = thumb(
-            div().id("thumb"),
             &theme,
             &colors,
             fraction,
             steps,
             focus_visible,
+            !self.disabled,
         )
-        .when(!self.disabled, |this| {
-            this.group_active(GROUP, |style| style.px(narrow_inset()))
-        });
+        .id("thumb");
 
         let mut slider = HeadlessSlider::new(self.id, value)
             .range(self.range)
@@ -300,29 +298,30 @@ fn narrow_inset() -> Pixels {
     (dp(tokens::HANDLE_WIDTH) - dp(tokens::PRESSED_HANDLE_WIDTH)) / 2.0
 }
 
-/// 割合 `fraction` の位置に置いたつまみ。`focus_visible` ならフォーカスリングを描いて細くする
+/// 割合 `fraction` の位置に置いたつまみ。`focus_visible` ならフォーカスリングを描いて細くする。
+/// `narrow_on_press` なら、スライダー (group [`GROUP`]) が押されている間も細くする
 fn thumb(
-    element: Stateful<Div>,
     theme: &SharedTheme,
     colors: &Colors,
     fraction: f32,
     steps: usize,
     focus_visible: bool,
-) -> Stateful<Div> {
+    narrow_on_press: bool,
+) -> Div {
     let thumb_width = dp(tokens::HANDLE_WIDTH);
     let handle_height = dp(tokens::HANDLE_HEIGHT);
     let inset = value_inset(fraction, steps);
     let outset = dp(focus_ring::OUTWARD_OFFSET) + dp(focus_ring::WIDTH);
-    element
-        .absolute()
-        .top(relative(0.5))
-        .mt(-handle_height / 2.0)
-        .left(relative(fraction))
-        .ml(inset * (1.0 - 2.0 * fraction) - thumb_width / 2.0)
-        .w(thumb_width)
-        .h(handle_height)
+    // 細くする左右の余白は、group_active を付けられる id を持つ子に付ける。
+    // gpui は hitbox を持つ要素にだけ group_active の押下を登録するため、カーソルを指定して hitbox を持たせる
+    let handle = div()
+        .id("handle")
+        .size_full()
         .cursor_pointer()
         .when(focus_visible, |this| this.px(narrow_inset()))
+        .when(narrow_on_press, |this| {
+            this.group_active(GROUP, |style| style.px(narrow_inset()))
+        })
         .child(Shaped::new(
             div().size_full().bg(colors.thumb),
             theme.clone(),
@@ -344,7 +343,16 @@ fn thumb(
                 )
                 .outset(outset),
             )
-        })
+        });
+    div()
+        .absolute()
+        .top(relative(0.5))
+        .mt(-handle_height / 2.0)
+        .left(relative(fraction))
+        .ml(inset * (1.0 - 2.0 * fraction) - thumb_width / 2.0)
+        .w(thumb_width)
+        .h(handle_height)
+        .child(handle)
 }
 
 /// トラックの、有効な部分の範囲の決め方
@@ -669,20 +677,16 @@ impl RenderOnce for RangeSlider {
         let steps = self.steps;
         let (low, low_fraction) = snap(*self.value.start(), start, end, steps);
         let (high, high_fraction) = snap(self.value.end().max(low), start, end, steps);
-        let thumbs = [
-            (
-                RangeSliderThumb::Start,
-                low_fraction,
-                start_focus.is_focused(window),
-                gpui_headless::is_focus_visible(&start_focus, window, cx),
-            ),
-            (
-                RangeSliderThumb::End,
-                high_fraction,
-                end_focus.is_focused(window),
-                gpui_headless::is_focus_visible(&end_focus, window, cx),
-            ),
-        ];
+        let start_thumb = (
+            low_fraction,
+            start_focus.is_focused(window),
+            gpui_headless::is_focus_visible(&start_focus, window, cx),
+        );
+        let end_thumb = (
+            high_fraction,
+            end_focus.is_focused(window),
+            gpui_headless::is_focus_visible(&end_focus, window, cx),
+        );
         let disabled = self.disabled;
         let thumb_theme = theme.clone();
         let thumb_colors = colors.clone();
@@ -693,29 +697,28 @@ impl RenderOnce for RangeSlider {
                 this.step((end - start) / (steps + 1) as f32)
             })
             .track_inset(dp(tokens::HANDLE_WIDTH) / 2.0)
+            // 段階の値の位置は、つまみと同じく角丸の内側の範囲に置く (`value_inset`)
+            .step_inset(dp(tokens::INACTIVE_TRACK_HEIGHT) / 2.0)
             .disabled(self.disabled)
             .track_focus(&start_focus, &end_focus)
             .when_some(self.aria_labels, |this, (start, end)| {
                 this.aria_labels(start, end)
             })
             .when_some(self.on_change, |this, on_change| this.on_change(on_change))
-            .thumb(move |which, element| {
-                let (_, fraction, focused, focus_visible) = thumbs
-                    .into_iter()
-                    .find(|(thumb, ..)| *thumb == which)
-                    .expect("つまみは始まりと終わりの 2 つ");
+            .thumb(move |which| {
+                let (fraction, focused, focus_visible) = match which {
+                    RangeSliderThumb::Start => start_thumb,
+                    RangeSliderThumb::End => end_thumb,
+                };
+                // 押している間は、押して動かしているつまみ (フォーカスを移したつまみ) を細くする
                 thumb(
-                    element,
                     &thumb_theme,
                     &thumb_colors,
                     fraction,
                     steps,
                     focus_visible,
+                    focused && !disabled,
                 )
-                // 押している間は、押して動かしているつまみ (フォーカスを移したつまみ) を細くする
-                .when(focused && !disabled, |this| {
-                    this.group_active(GROUP, |style| style.px(narrow_inset()))
-                })
             })
             .group(GROUP)
             .relative()
