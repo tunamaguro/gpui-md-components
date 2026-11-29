@@ -15,11 +15,12 @@
 use std::ops::RangeInclusive;
 
 use gpui::{
-    App, Bounds, Corners, ElementId, FocusHandle, Hsla, InteractiveElement, IntoElement,
+    App, Bounds, Corners, Div, ElementId, FocusHandle, Hsla, InteractiveElement, IntoElement,
     ParentElement, Pixels, Refineable, RenderOnce, SharedString, StatefulInteractiveElement,
     StyleRefinement, Styled, Window, canvas, div, fill, point, prelude::FluentBuilder, relative,
     size,
 };
+use gpui_headless::range_slider::{RangeSlider as HeadlessRangeSlider, RangeSliderThumb};
 use gpui_headless::slider::Slider as HeadlessSlider;
 
 use crate::shape::Shaped;
@@ -163,6 +164,7 @@ impl Slider {
 }
 
 /// 状態で決まるスライダーの色。`SliderDefaults.colors`
+#[derive(Clone)]
 struct Colors {
     thumb: Hsla,
     active_track: Hsla,
@@ -218,248 +220,27 @@ impl RenderOnce for Slider {
         let colors = Colors::resolve(&theme, self.disabled);
         let (start, end) = (*self.range.start(), *self.range.end());
         let steps = self.steps;
-        let centered = self.variant == SliderVariant::Centered;
-
-        // 範囲に収め、段階があれば最も近い段階にした値と、その範囲の中での割合 (`SliderState.coercedValueAsFraction`)
-        let step = (end - start) / (steps + 1) as f32;
-        let (value, fraction) = if end > start {
-            let value = self.value.max(start).min(end);
-            let fraction = (value - start) / (end - start);
-            if steps > 0 {
-                let index = (fraction * (steps + 1) as f32).round();
-                // headless の Slider の段階で選べる値 (始まりから段階ごとの値と終わり) に合わせる。
-                // 最後の段階は、浮動小数点の誤差で終わりに届かないことがあるため終わりにする
-                let value = if index as usize > steps {
-                    end
-                } else {
-                    (start + step * index).min(end)
-                };
-                (value, index / (steps + 1) as f32)
-            } else {
-                (value, fraction)
-            }
-        } else {
-            (start, 0.0)
+        let (value, fraction) = snap(self.value, start, end, steps);
+        let kind = match self.variant {
+            SliderVariant::Standard => TrackKind::Standard,
+            SliderVariant::Centered => TrackKind::Centered,
         };
-
         let thumb_width = dp(tokens::HANDLE_WIDTH);
-        let track_height = dp(tokens::INACTIVE_TRACK_HEIGHT);
-        // トラックの端の角丸は高さの半分 (`TrackImpl` の cornerSize)
-        let corner = track_height / 2.0;
-        // 段階があり両端以外の値では、値の位置を角丸の内側の範囲に置く (`SliderImpl` と `drawTrack`)
-        let inset = thumb_width / 2.0
-            + if steps > 0 && fraction > 0.0 && fraction < 1.0 {
-                corner
-            } else {
-                Pixels::ZERO
-            };
-        // スライダーの幅が `width` のときの、左端から値の位置までの距離
-        let value_x = move |width: Pixels| width * fraction + inset * (1.0 - 2.0 * fraction);
-
-        let track = canvas(
-            |_, _, _| {},
-            move |bounds, _, window, _| {
-                // トラックはつまみの幅の半分だけ内側から始まる (`SliderImpl` の trackOffsetX)
-                let left = bounds.left() + thumb_width / 2.0;
-                let width = bounds.size.width - thumb_width;
-                let center_y = bounds.center().y;
-                let rect = |from: Pixels, to: Pixels| {
-                    Bounds::new(
-                        point(left + from, center_y - track_height / 2.0),
-                        size(to - from, track_height),
-                    )
-                };
-                let inside_corner = dp(supplement::slider::TRACK_INSIDE_CORNER_SIZE);
-                let dot = |x: Pixels, color: Hsla, window: &mut Window| {
-                    let diameter = dp(tokens::STOP_INDICATOR_SIZE);
-                    window.paint_quad(
-                        fill(
-                            Bounds::centered_at(
-                                point(left + x, center_y),
-                                size(diameter, diameter),
-                            ),
-                            color,
-                        )
-                        .corner_radii(diameter / 2.0),
-                    );
-                };
-
-                let value_end = value_x(bounds.size.width) - thumb_width / 2.0;
-                let center = width / 2.0;
-                // 中央から伸びるトラックは、短くなると角丸を縮めて描く (`CenteredTrack` の enableCornerShrinking)。
-                // 段階があれば縮めない (`drawTrack` の tickFractions.isNotEmpty())
-                let shrink = centered && steps == 0;
-                let pad = if shrink { Pixels::ZERO } else { corner };
-                // 値の位置の左右に空ける幅。つまみの幅の半分と隙間の和。
-                // 中央から伸びるトラックでは、値の位置が中央のどちら側かでつまみの無い側を隙間だけにする
-                let space = dp(tokens::ACTIVE_HANDLE_LEADING_SPACE);
-                let start_gap = if centered {
-                    space
-                        + if fraction <= 0.5 {
-                            thumb_width / 2.0
-                        } else {
-                            Pixels::ZERO
-                        }
-                } else {
-                    Pixels::ZERO
-                };
-                let end_gap = space
-                    + if !centered || fraction >= 0.5 {
-                        thumb_width / 2.0
-                    } else {
-                        Pixels::ZERO
-                    };
-                // 角丸の半径の和が幅を超えると、Skia と同じく比を保って縮める
-                let paint = |from: Pixels,
-                             to: Pixels,
-                             start: Pixels,
-                             end: Pixels,
-                             color: Hsla,
-                             window: &mut Window| {
-                    let scale = ((to - from) / (start + end)).min(1.0);
-                    let (start, end) = (start * scale, end * scale);
-                    window.paint_quad(fill(rect(from, to), color).corner_radii(Corners {
-                        top_left: start,
-                        top_right: end,
-                        bottom_right: end,
-                        bottom_left: start,
-                    }));
-                };
-
-                // 中央から伸びるトラックの、値の位置か中央の左にある無効な部分
-                let inactive_end = if centered {
-                    value_end.min(center)
-                } else {
-                    Pixels::ZERO
-                };
-                if centered && inactive_end > start_gap + pad {
-                    paint(
-                        Pixels::ZERO,
-                        inactive_end - start_gap,
-                        corner,
-                        inside_corner,
-                        colors.inactive_track,
-                        window,
-                    );
-                    dot(corner, colors.active_track, window);
-                }
-                let inactive_start = if centered {
-                    value_end.max(center)
-                } else {
-                    value_end
-                };
-                if inactive_start < width - end_gap - pad {
-                    paint(
-                        inactive_start + end_gap,
-                        width,
-                        inside_corner,
-                        corner,
-                        colors.inactive_track,
-                        window,
-                    );
-                    // 終わりの印は有効な部分のトラックの色で描く
-                    dot(width - corner, colors.active_track, window);
-                }
-                let (active_start, active_end, start_corner) = if centered {
-                    (
-                        inactive_end
-                            + if inactive_end < center {
-                                start_gap
-                            } else {
-                                Pixels::ZERO
-                            },
-                        inactive_start
-                            - if inactive_start > center {
-                                end_gap
-                            } else {
-                                Pixels::ZERO
-                            },
-                        inside_corner,
-                    )
-                } else {
-                    (Pixels::ZERO, value_end - end_gap, corner)
-                };
-                if active_end - active_start > if shrink { Pixels::ZERO } else { start_corner } {
-                    paint(
-                        active_start,
-                        active_end,
-                        start_corner,
-                        inside_corner,
-                        colors.active_track,
-                        window,
-                    );
-                }
-                // 目盛りは角丸の内側の範囲に等間隔に置く。終わりの印と重なる目盛り (最後と、中央から伸びるトラックの最初) は描かず、
-                // つまみの両側の空きと、中央から伸びるトラックの中央の空きに入る目盛りも描かない
-                let (center_gap, value_gap) = if value_end > center {
-                    (start_gap, end_gap)
-                } else {
-                    (end_gap, start_gap)
-                };
-                let value_gap = if centered { value_gap } else { end_gap };
-                for index in (0..=steps).filter(|&index| steps > 0 && !(centered && index == 0)) {
-                    let x = corner + (width - corner * 2.0) * (index as f32 / (steps + 1) as f32);
-                    if (x - value_end).abs() <= value_gap
-                        || (centered && (x - center).abs() <= center_gap)
-                    {
-                        continue;
-                    }
-                    let color = if x >= active_start && x <= active_end {
-                        colors.active_tick
-                    } else {
-                        colors.inactive_tick
-                    };
-                    dot(x, color, window);
-                }
-            },
+        let thumb = thumb(
+            &theme,
+            &colors,
+            fraction,
+            steps,
+            focus_visible,
+            !self.disabled,
         )
-        .absolute()
-        .size_full();
-
-        let handle_height = dp(tokens::HANDLE_HEIGHT);
-        // 押されている間とフォーカスを示す間は、つまみを細くする (`ThumbContent`)
-        let narrow = (thumb_width - dp(tokens::PRESSED_HANDLE_WIDTH)) / 2.0;
-        let outset = dp(focus_ring::OUTWARD_OFFSET) + dp(focus_ring::WIDTH);
-        let thumb = div()
-            .id("thumb")
-            .absolute()
-            .top(relative(0.5))
-            .mt(-handle_height / 2.0)
-            .left(relative(fraction))
-            .ml(inset * (1.0 - 2.0 * fraction) - thumb_width / 2.0)
-            .w(thumb_width)
-            .h(handle_height)
-            .cursor_pointer()
-            .when(focus_visible, |this| this.px(narrow))
-            .when(!self.disabled, |this| {
-                this.group_active(GROUP, |style| style.px(narrow))
-            })
-            .child(Shaped::new(
-                div().size_full().bg(colors.thumb),
-                theme.clone(),
-                tokens::HANDLE_SHAPE,
-            ))
-            .when(focus_visible, |this| {
-                this.child(
-                    Shaped::new(
-                        div()
-                            .absolute()
-                            .top(-outset)
-                            .left(-outset)
-                            .right(-outset)
-                            .bottom(-outset)
-                            .border(dp(focus_ring::WIDTH))
-                            .border_color(theme.color(focus_ring::COLOR)),
-                        theme.clone(),
-                        tokens::HANDLE_SHAPE,
-                    )
-                    .outset(outset),
-                )
-            });
+        .id("thumb");
 
         let mut slider = HeadlessSlider::new(self.id, value)
             .range(self.range)
-            .when(steps > 0, |this| this.step(step))
+            .when(steps > 0, |this| {
+                this.step((end - start) / (steps + 1) as f32)
+            })
             // ポインタの位置はトラックの範囲で値に対応させる (`SliderState` の thumbWidth / 2 から)
             .track_inset(thumb_width / 2.0)
             .disabled(self.disabled)
@@ -469,9 +250,495 @@ impl RenderOnce for Slider {
             .group(GROUP)
             .relative()
             .w_full()
-            .h(handle_height);
+            .h(dp(tokens::HANDLE_HEIGHT));
         slider.style().refine(&self.style);
-        slider.child(track).child(thumb)
+        slider
+            .child(track(kind, fraction, steps, colors))
+            .child(thumb)
+    }
+}
+
+/// `value` を範囲 `start`〜`end` に収め、段階があれば最も近い段階にした値と、その範囲の中での割合
+/// (`SliderState.coercedValueAsFraction`)
+fn snap(value: f32, start: f32, end: f32, steps: usize) -> (f32, f32) {
+    if end <= start {
+        return (start, 0.0);
+    }
+    let value = value.max(start).min(end);
+    let fraction = (value - start) / (end - start);
+    if steps == 0 {
+        return (value, fraction);
+    }
+    let step = (end - start) / (steps + 1) as f32;
+    let index = (fraction * (steps + 1) as f32).round();
+    // headless の Slider の段階で選べる値 (始まりから段階ごとの値と終わり) に合わせる。
+    // 最後の段階は、浮動小数点の誤差で終わりに届かないことがあるため終わりにする
+    let value = if index as usize > steps {
+        end
+    } else {
+        (start + step * index).min(end)
+    };
+    (value, index / (steps + 1) as f32)
+}
+
+/// 割合 `fraction` の値の位置の、スライダーの両端からの内側への寄せ。つまみの幅の半分に、
+/// 段階があり両端以外の値では角丸の半径を足す (`SliderImpl` と `drawTrack`)。
+/// スライダーの幅が `width` のとき、値の位置は左端から `width * fraction + inset * (1 - 2 * fraction)`
+fn value_inset(fraction: f32, steps: usize) -> Pixels {
+    dp(tokens::HANDLE_WIDTH) / 2.0
+        + if steps > 0 && fraction > 0.0 && fraction < 1.0 {
+            dp(tokens::INACTIVE_TRACK_HEIGHT) / 2.0
+        } else {
+            Pixels::ZERO
+        }
+}
+
+/// 押されている間とフォーカスを示す間に、つまみの左右から削る幅 (`ThumbContent`)
+fn narrow_inset() -> Pixels {
+    (dp(tokens::HANDLE_WIDTH) - dp(tokens::PRESSED_HANDLE_WIDTH)) / 2.0
+}
+
+/// 割合 `fraction` の位置に置いたつまみ。`focus_visible` ならフォーカスリングを描いて細くする。
+/// `narrow_on_press` なら、スライダー (group [`GROUP`]) が押されている間も細くする
+fn thumb(
+    theme: &SharedTheme,
+    colors: &Colors,
+    fraction: f32,
+    steps: usize,
+    focus_visible: bool,
+    narrow_on_press: bool,
+) -> Div {
+    let thumb_width = dp(tokens::HANDLE_WIDTH);
+    let handle_height = dp(tokens::HANDLE_HEIGHT);
+    let inset = value_inset(fraction, steps);
+    let outset = dp(focus_ring::OUTWARD_OFFSET) + dp(focus_ring::WIDTH);
+    // 細くする左右の余白は、group_active を付けられる id を持つ子に付ける。
+    // gpui は hitbox を持つ要素にだけ group_active の押下を登録するため、カーソルを指定して hitbox を持たせる
+    let handle = div()
+        .id("handle")
+        .size_full()
+        .cursor_pointer()
+        .when(focus_visible, |this| this.px(narrow_inset()))
+        .when(narrow_on_press, |this| {
+            this.group_active(GROUP, |style| style.px(narrow_inset()))
+        })
+        .child(Shaped::new(
+            div().size_full().bg(colors.thumb),
+            theme.clone(),
+            tokens::HANDLE_SHAPE,
+        ))
+        .when(focus_visible, |this| {
+            this.child(
+                Shaped::new(
+                    div()
+                        .absolute()
+                        .top(-outset)
+                        .left(-outset)
+                        .right(-outset)
+                        .bottom(-outset)
+                        .border(dp(focus_ring::WIDTH))
+                        .border_color(theme.color(focus_ring::COLOR)),
+                    theme.clone(),
+                    tokens::HANDLE_SHAPE,
+                )
+                .outset(outset),
+            )
+        });
+    div()
+        .absolute()
+        .top(relative(0.5))
+        .mt(-handle_height / 2.0)
+        .left(relative(fraction))
+        .ml(inset * (1.0 - 2.0 * fraction) - thumb_width / 2.0)
+        .w(thumb_width)
+        .h(handle_height)
+        .child(handle)
+}
+
+/// トラックの、有効な部分の範囲の決め方
+#[derive(Clone, Copy)]
+enum TrackKind {
+    /// 左端から値の位置まで
+    Standard,
+    /// 中央から値の位置まで (`CenteredTrack`)
+    Centered,
+    /// 割合 `start` の値の位置から値の位置まで (`RangeSlider` の `Track`)
+    Range { start: f32 },
+}
+
+/// 割合 `fraction` の値を示すトラック (`drawTrack`)。スライダーの箱いっぱいに広げて描く
+fn track(kind: TrackKind, fraction: f32, steps: usize, colors: Colors) -> impl IntoElement {
+    let thumb_width = dp(tokens::HANDLE_WIDTH);
+    let track_height = dp(tokens::INACTIVE_TRACK_HEIGHT);
+    // トラックの端の角丸は高さの半分 (`TrackImpl` の cornerSize)
+    let corner = track_height / 2.0;
+    let centered = matches!(kind, TrackKind::Centered);
+    let range_start = match kind {
+        TrackKind::Range { start } => Some(start),
+        _ => None,
+    };
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            // トラックはつまみの幅の半分だけ内側から始まる (`SliderImpl` の trackOffsetX)
+            let left = bounds.left() + thumb_width / 2.0;
+            let width = bounds.size.width - thumb_width;
+            let center_y = bounds.center().y;
+            let rect = |from: Pixels, to: Pixels| {
+                Bounds::new(
+                    point(left + from, center_y - track_height / 2.0),
+                    size(to - from, track_height),
+                )
+            };
+            let inside_corner = dp(supplement::slider::TRACK_INSIDE_CORNER_SIZE);
+            let dot = |x: Pixels, color: Hsla, window: &mut Window| {
+                let diameter = dp(tokens::STOP_INDICATOR_SIZE);
+                window.paint_quad(
+                    fill(
+                        Bounds::centered_at(point(left + x, center_y), size(diameter, diameter)),
+                        color,
+                    )
+                    .corner_radii(diameter / 2.0),
+                );
+            };
+            // トラックの左端から割合 `fraction` の値の位置までの距離
+            let position = |fraction: f32| {
+                let inset = value_inset(fraction, steps);
+                bounds.size.width * fraction + inset * (1.0 - 2.0 * fraction) - thumb_width / 2.0
+            };
+
+            let value_end = position(fraction);
+            let value_start = range_start.map(position);
+            let center = width / 2.0;
+            // 中央から伸びるトラックは、短くなると角丸を縮めて描く (`CenteredTrack` の enableCornerShrinking)。
+            // 段階があれば縮めない (`drawTrack` の tickFractions.isNotEmpty())
+            let shrink = centered && steps == 0;
+            let pad = if shrink { Pixels::ZERO } else { corner };
+            // 値の位置の左右に空ける幅。つまみの幅の半分と隙間の和。
+            // 中央から伸びるトラックでは、値の位置が中央のどちら側かでつまみの無い側を隙間だけにする
+            let space = dp(tokens::ACTIVE_HANDLE_LEADING_SPACE);
+            let start_gap = if centered {
+                space
+                    + if fraction <= 0.5 {
+                        thumb_width / 2.0
+                    } else {
+                        Pixels::ZERO
+                    }
+            } else if value_start.is_some() {
+                space + thumb_width / 2.0
+            } else {
+                Pixels::ZERO
+            };
+            let end_gap = space
+                + if !centered || fraction >= 0.5 {
+                    thumb_width / 2.0
+                } else {
+                    Pixels::ZERO
+                };
+            // 角丸の半径の和が幅を超えると、Skia と同じく比を保って縮める
+            let paint = |from: Pixels,
+                         to: Pixels,
+                         start: Pixels,
+                         end: Pixels,
+                         color: Hsla,
+                         window: &mut Window| {
+                let scale = ((to - from) / (start + end)).min(1.0);
+                let (start, end) = (start * scale, end * scale);
+                window.paint_quad(fill(rect(from, to), color).corner_radii(Corners {
+                    top_left: start,
+                    top_right: end,
+                    bottom_right: end,
+                    bottom_left: start,
+                }));
+            };
+
+            // 中央から伸びるトラックと範囲のトラックの、左にある無効な部分
+            let inactive_end = match value_start {
+                Some(value_start) => value_start,
+                None if centered => value_end.min(center),
+                None => Pixels::ZERO,
+            };
+            if (centered || value_start.is_some()) && inactive_end > start_gap + pad {
+                paint(
+                    Pixels::ZERO,
+                    inactive_end - start_gap,
+                    corner,
+                    inside_corner,
+                    colors.inactive_track,
+                    window,
+                );
+                dot(corner, colors.active_track, window);
+            }
+            let inactive_start = if centered {
+                value_end.max(center)
+            } else {
+                value_end
+            };
+            if inactive_start < width - end_gap - pad {
+                paint(
+                    inactive_start + end_gap,
+                    width,
+                    inside_corner,
+                    corner,
+                    colors.inactive_track,
+                    window,
+                );
+                // 終わりの印は有効な部分のトラックの色で描く
+                dot(width - corner, colors.active_track, window);
+            }
+            let (active_start, active_end, start_corner) = match value_start {
+                Some(value_start) => (value_start + start_gap, value_end - end_gap, inside_corner),
+                None if centered => (
+                    inactive_end
+                        + if inactive_end < center {
+                            start_gap
+                        } else {
+                            Pixels::ZERO
+                        },
+                    inactive_start
+                        - if inactive_start > center {
+                            end_gap
+                        } else {
+                            Pixels::ZERO
+                        },
+                    inside_corner,
+                ),
+                None => (Pixels::ZERO, value_end - end_gap, corner),
+            };
+            if active_end - active_start > if shrink { Pixels::ZERO } else { start_corner } {
+                paint(
+                    active_start,
+                    active_end,
+                    start_corner,
+                    inside_corner,
+                    colors.active_track,
+                    window,
+                );
+            }
+            // 目盛りは角丸の内側の範囲に等間隔に置く。終わりの印と重なる目盛り (最後と、中央から伸びるトラックと範囲のトラックの最初) は描かず、
+            // つまみの両側の空きと、中央から伸びるトラックの中央の空きに入る目盛りも描かない
+            let (center_gap, value_gap) = if value_end > center {
+                (start_gap, end_gap)
+            } else {
+                (end_gap, start_gap)
+            };
+            let value_gap = if centered { value_gap } else { end_gap };
+            let has_start_indicator = centered || value_start.is_some();
+            for index in
+                (0..=steps).filter(|&index| steps > 0 && !(has_start_indicator && index == 0))
+            {
+                let x = corner + (width - corner * 2.0) * (index as f32 / (steps + 1) as f32);
+                if (x - value_end).abs() <= value_gap
+                    || (centered && (x - center).abs() <= center_gap)
+                    || value_start.is_some_and(|start| (x - start).abs() <= start_gap)
+                {
+                    continue;
+                }
+                let color = if x >= active_start && x <= active_end {
+                    colors.active_tick
+                } else {
+                    colors.inactive_tick
+                };
+                dot(x, color, window);
+            }
+        },
+    )
+    .absolute()
+    .size_full()
+}
+
+type RangeChangeHandler = Box<dyn Fn(&RangeInclusive<f32>, &mut Window, &mut App)>;
+
+/// MD3 の、範囲の中から始まりと終わりの 2 つの値で区間を選ぶスライダー
+///
+/// 区間は呼び出し側が持ち、[`RangeSlider::new`] に毎回渡す。部品自身は値を変えない。
+/// 次の操作で [`RangeSlider::on_change`] のハンドラに新しい区間を求める
+///
+/// - マウスの左ボタンを押した位置に、近い方のつまみを動かす。押したまま動かすと、ボタンを離すまで部品の外でも位置を追う。
+///   2 つのつまみが重なった位置で押したときは、最初に動かした向きが左なら始まり、右なら終わりのつまみを動かす
+/// - フォーカス中のつまみで、[`Slider`] と同じキーで値を増減する
+/// - 支援技術からの増減と値の設定
+///
+/// 始まりのつまみは範囲の始まりから終わりの値まで、終わりのつまみは始まりの値から範囲の終わりまでの値を取る。
+///
+/// 支援技術には、2 つのつまみがそれぞれ role `slider` として、そのつまみの値と取れる最小・最大の値で公開される。
+/// ラベルは表示しないため、名前は必ず [`RangeSlider::aria_labels`] で与えること
+///
+/// トラックの左端が最小の値、右端が最大の値を表し、2 つのつまみの間を有効な部分として描く。
+/// [`Styled`] で指定したスタイルはスライダーの箱に付く。既定では親の幅いっぱいに広がり、高さはつまみと同じ 44dp。
+/// フォーカスリングはつまみの外側に、箱からはみ出して描く
+#[derive(IntoElement)]
+pub struct RangeSlider {
+    id: ElementId,
+    value: RangeInclusive<f32>,
+    range: RangeInclusive<f32>,
+    steps: usize,
+    on_change: Option<RangeChangeHandler>,
+    aria_labels: Option<(SharedString, SharedString)>,
+    disabled: bool,
+    focus_handles: Option<(FocusHandle, FocusHandle)>,
+    style: StyleRefinement,
+    theme: Option<SharedTheme>,
+}
+
+impl RangeSlider {
+    /// `value` の区間を表示するスライダーを作る。範囲は 0 から 1 で、範囲のどの値も選べる
+    ///
+    /// 区間の始まりは終わり以下にすること。範囲の外の値は範囲の端の値として、段階がある場合は最も近い段階の値として表示し、支援技術に公開する。
+    /// `id` は同じ親の中で一意にし、描画のたびに同じ値を渡すこと。[`RangeSlider::track_focus`] を指定しない場合、
+    /// `id` が変わるか 1 フレームでも描画されないとフォーカスが外れる
+    pub fn new(id: impl Into<ElementId>, value: RangeInclusive<f32>) -> Self {
+        Self {
+            id: id.into(),
+            value,
+            range: 0.0..=1.0,
+            steps: 0,
+            on_change: None,
+            aria_labels: None,
+            disabled: false,
+            focus_handles: None,
+            style: StyleRefinement::default(),
+            theme: None,
+        }
+    }
+
+    /// 選べる値の範囲を設定する。始まりは終わり以下にすること
+    pub fn range(mut self, range: RangeInclusive<f32>) -> Self {
+        self.range = range;
+        self
+    }
+
+    /// 範囲の両端の間に、等間隔に `steps` 個の選べる値を置く。既定の 0 では範囲のどの値も選べる
+    ///
+    /// 選べる値は両端と合わせて `steps + 2` 個になり、トラックの上に目盛りを描く
+    pub fn steps(mut self, steps: usize) -> Self {
+        self.steps = steps;
+        self
+    }
+
+    /// 区間を変える操作をされたときに `handler` を呼ぶ。複数回呼んだ場合は最後に渡した `handler` だけを呼ぶ
+    ///
+    /// `handler` には、片方のつまみの値を変えた新しい区間を渡す。今の区間と同じ区間では呼ばない。
+    /// 表示を変えるには、`handler` で呼び出し側の状態を更新し、次の描画で [`RangeSlider::new`] に渡すこと。
+    /// 設定しない場合、スライダーは操作されても何も呼ばず、支援技術に値を変える操作を公開しない
+    pub fn on_change(
+        mut self,
+        handler: impl Fn(&RangeInclusive<f32>, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_change = Some(Box::new(handler));
+        self
+    }
+
+    /// 始まりのつまみのアクセシブルな名前を `start`、終わりのつまみの名前を `end` にする
+    pub fn aria_labels(
+        mut self,
+        start: impl Into<SharedString>,
+        end: impl Into<SharedString>,
+    ) -> Self {
+        self.aria_labels = Some((start.into(), end.into()));
+        self
+    }
+
+    /// スライダーを無効にする。`false` を渡すと有効に戻す
+    ///
+    /// 無効なスライダーは無効の色で描かれ、操作されてもハンドラを呼ばず、Tab でも到達できない。
+    /// フォーカス中に無効になった場合は、フォーカスが外れるまでフォーカスを保つ
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    /// `start` を始まりのつまみの、`end` を終わりのつまみのフォーカスとして使う
+    ///
+    /// 呼び出し側からフォーカスの移動や判定ができる。どちらも Tab で到達できるように設定される
+    pub fn track_focus(mut self, start: &FocusHandle, end: &FocusHandle) -> Self {
+        self.focus_handles = Some((start.clone(), end.clone()));
+        self
+    }
+
+    /// テーマを指定する。指定しない場合はアプリ全体のテーマを使う
+    pub fn theme(mut self, theme: SharedTheme) -> Self {
+        self.theme = Some(theme);
+        self
+    }
+}
+
+impl RenderOnce for RangeSlider {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = self.theme.unwrap_or_else(|| cx.md3_theme().clone());
+        let (start_focus, end_focus) = self.focus_handles.unwrap_or_else(|| {
+            (
+                util::keyed_focus_handle(&(self.id.clone(), "start").into(), window, cx),
+                util::keyed_focus_handle(&(self.id.clone(), "end").into(), window, cx),
+            )
+        });
+        let colors = Colors::resolve(&theme, self.disabled);
+        let (start, end) = (*self.range.start(), *self.range.end());
+        let steps = self.steps;
+        let (low, low_fraction) = snap(*self.value.start(), start, end, steps);
+        let (high, high_fraction) = snap(self.value.end().max(low), start, end, steps);
+        let start_thumb = (
+            low_fraction,
+            start_focus.is_focused(window),
+            gpui_headless::is_focus_visible(&start_focus, window, cx),
+        );
+        let end_thumb = (
+            high_fraction,
+            end_focus.is_focused(window),
+            gpui_headless::is_focus_visible(&end_focus, window, cx),
+        );
+        let disabled = self.disabled;
+        let thumb_theme = theme.clone();
+        let thumb_colors = colors.clone();
+
+        let mut slider = HeadlessRangeSlider::new(self.id, low..=high)
+            .range(self.range)
+            .when(steps > 0, |this| {
+                this.step((end - start) / (steps + 1) as f32)
+            })
+            .track_inset(dp(tokens::HANDLE_WIDTH) / 2.0)
+            // 段階の値の位置は、つまみと同じく角丸の内側の範囲に置く (`value_inset`)
+            .step_inset(dp(tokens::INACTIVE_TRACK_HEIGHT) / 2.0)
+            .disabled(self.disabled)
+            .track_focus(&start_focus, &end_focus)
+            .when_some(self.aria_labels, |this, (start, end)| {
+                this.aria_labels(start, end)
+            })
+            .when_some(self.on_change, |this, on_change| this.on_change(on_change))
+            .thumb(move |which| {
+                let (fraction, focused, focus_visible) = match which {
+                    RangeSliderThumb::Start => start_thumb,
+                    RangeSliderThumb::End => end_thumb,
+                };
+                // 押している間は、押して動かしているつまみ (フォーカスを移したつまみ) を細くする
+                thumb(
+                    &thumb_theme,
+                    &thumb_colors,
+                    fraction,
+                    steps,
+                    focus_visible,
+                    focused && !disabled,
+                )
+            })
+            .group(GROUP)
+            .relative()
+            .w_full()
+            .h(dp(tokens::HANDLE_HEIGHT));
+        slider.style().refine(&self.style);
+        slider.child(track(
+            TrackKind::Range {
+                start: low_fraction,
+            },
+            high_fraction,
+            steps,
+            colors,
+        ))
+    }
+}
+
+impl Styled for RangeSlider {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
     }
 }
 
@@ -940,5 +1207,86 @@ mod tests {
         cx.simulate_keystrokes("tab end right");
         let changes = view.read_with(cx, |view, _| view.changes.clone());
         assert_eq!(*changes.borrow(), Vec::<f32>::new());
+    }
+
+    struct RangeView {
+        value: RangeInclusive<f32>,
+        steps: usize,
+    }
+
+    impl Render for RangeView {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            div().flex().flex_col().w(px(WIDTH)).child(
+                RangeSlider::new("range", self.value.clone())
+                    .steps(self.steps)
+                    .aria_labels("Minimum", "Maximum")
+                    .on_change(|_, _, _| {}),
+            )
+        }
+    }
+
+    fn add_range(
+        cx: &mut TestAppContext,
+        value: RangeInclusive<f32>,
+        steps: usize,
+    ) -> &mut VisualTestContext {
+        cx.update(crate::init);
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            cx.init_md3_theme(window);
+            RangeView { value, steps }
+        });
+        cx.simulate_mouse_move(point(px(900.), px(900.)), None, Modifiers::none());
+        cx
+    }
+
+    /// 期待値は Compose の `RangeSlider` の `Track` と `drawTrack` (isRangeSlider)。
+    /// 2 つの値の位置の間が有効な部分で、両端を `TrackInsideCornerSize` (2dp) の角丸にする。
+    /// 値の位置の両側に、つまみの幅の半分と隙間の和の 8dp を空ける。終わりの印はトラックの両端から 8dp 内側に描く
+    #[gpui::test]
+    fn 範囲のスライダーは_2_つのつまみの間を有効な部分として描く(
+        cx: &mut TestAppContext,
+    ) {
+        let cx = add_range(cx, 0.25..=0.75, 0);
+        let primary = color(cx, ColorRole::Primary).into();
+        let container = color(cx, ColorRole::SecondaryContainer).into();
+        assert_eq!(
+            fills(cx),
+            vec![
+                ((2.0, 14.0, 92.0, 16.0), (8.0, 2.0), container),
+                ((8.0, 20.0, 4.0, 4.0), (2.0, 2.0), primary),
+                // 値の位置 2 + 400 × 0.25 = 102dp
+                ((100.0, 0.0, 4.0, 44.0), (2.0, 2.0), primary),
+                ((110.0, 14.0, 184.0, 16.0), (2.0, 2.0), primary),
+                // 値の位置 2 + 400 × 0.75 = 302dp
+                ((300.0, 0.0, 4.0, 44.0), (2.0, 2.0), primary),
+                ((310.0, 14.0, 92.0, 16.0), (2.0, 8.0), container),
+                ((392.0, 20.0, 4.0, 4.0), (2.0, 2.0), primary),
+            ]
+        );
+    }
+
+    /// 目盛りは 8dp から 96dp おき。最初の目盛りは始まりの印と、つまみの両側の空きに入る目盛りは描かない
+    #[gpui::test]
+    fn 範囲のスライダーは始まりの印とつまみに重なる目盛りを描かない(
+        cx: &mut TestAppContext,
+    ) {
+        let cx = add_range(cx, 0.25..=0.75, 3);
+        let primary = color(cx, ColorRole::Primary).into();
+        let container = color(cx, ColorRole::SecondaryContainer).into();
+        assert_eq!(
+            fills(cx),
+            vec![
+                ((2.0, 14.0, 96.0, 16.0), (8.0, 2.0), container),
+                ((8.0, 20.0, 4.0, 4.0), (2.0, 2.0), primary),
+                // 値の位置 8 + 384 × 0.25 = 104dp
+                ((104.0, 0.0, 4.0, 44.0), (2.0, 2.0), primary),
+                ((114.0, 14.0, 176.0, 16.0), (2.0, 2.0), primary),
+                // 有効な部分の上の目盛り
+                ((200.0, 20.0, 4.0, 4.0), (2.0, 2.0), container),
+                ((296.0, 0.0, 4.0, 44.0), (2.0, 2.0), primary),
+                ((306.0, 14.0, 96.0, 16.0), (2.0, 8.0), container),
+                ((392.0, 20.0, 4.0, 4.0), (2.0, 2.0), primary),
+            ]
+        );
     }
 }

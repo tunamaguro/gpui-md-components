@@ -4,7 +4,7 @@ use gpui::{
     Context, InteractiveElement as _, IntoElement, ParentElement as _, Refineable as _, Render,
     SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
-use md3_components::{Slider, SliderVariant};
+use md3_components::{RangeSlider, Slider, SliderVariant};
 use md3_theme::md3_color::ColorRole;
 use md3_theme::md3_tokens::typography::TypeScale;
 use md3_theme::{Theme, ThemeExt as _};
@@ -15,6 +15,7 @@ pub struct SliderPage {
     brightness: f32,
     temperature: f32,
     balance: f32,
+    price: std::ops::RangeInclusive<f32>,
 }
 
 impl Default for SliderPage {
@@ -24,6 +25,7 @@ impl Default for SliderPage {
             brightness: 60.0,
             temperature: 22.0,
             balance: 0.3,
+            price: 20.0..=60.0,
         }
     }
 }
@@ -99,6 +101,27 @@ impl Render for SliderPage {
                         this.balance = *value;
                         cx.notify();
                     })),
+            )
+            .child(label(
+                &theme,
+                "range-slider",
+                format!(
+                    "Price (range, steps of 10): {:.0} - {:.0}",
+                    self.price.start(),
+                    self.price.end()
+                ),
+            ))
+            .child(
+                RangeSlider::new("price", self.price.clone())
+                    .range(0.0..=100.0)
+                    .steps(9)
+                    .aria_labels("Minimum price", "Maximum price")
+                    .on_change(cx.listener(
+                        |this, value: &std::ops::RangeInclusive<f32>, _, cx| {
+                            this.price = value.clone();
+                            cx.notify();
+                        },
+                    )),
             )
             .child(label(&theme, "disabled", "Disabled"))
             .child(
