@@ -52,10 +52,21 @@ fn set_keyboard(window: &mut Window, cx: &mut App, keyboard: bool) {
 /// クリックでフォーカスを得た場合は、キーが押されるまで `false` になる。
 /// マウスボタンの押下は、ルートを [`crate::root`] で包んだウィンドウでだけ記録される
 pub fn is_focus_visible(focus_handle: &FocusHandle, window: &Window, cx: &App) -> bool {
-    focus_handle.is_focused(window)
-        && cx
-            .try_global::<KeyboardWindows>()
-            .is_some_and(|windows| windows.0.contains(&window.window_handle().window_id()))
+    focus_handle.is_focused(window) && keyboard(window, cx)
+}
+
+/// `focus_handle` の要素か、その中の要素にフォーカスがあることを表示すべきかどうか
+///
+/// [`is_focus_visible`] と同じく、このウィンドウで最後に押されたのがマウスボタンではなくキーだった場合に限り、
+/// `focus_handle` の要素かその中の要素がフォーカスを持てば `true` を返す。中の要素かどうかは前の描画の要素の木で判定する
+pub fn is_focus_within_visible(focus_handle: &FocusHandle, window: &Window, cx: &App) -> bool {
+    focus_handle.contains_focused(window, cx) && keyboard(window, cx)
+}
+
+/// このウィンドウで最後に押されたのがマウスボタンではなくキーだったか
+fn keyboard(window: &Window, cx: &App) -> bool {
+    cx.try_global::<KeyboardWindows>()
+        .is_some_and(|windows| windows.0.contains(&window.window_handle().window_id()))
 }
 
 /// WCAG 2.4.7 Focus Visible の解説 (understanding/20/focus-visible.html) にある、
