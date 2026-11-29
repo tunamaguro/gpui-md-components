@@ -576,7 +576,8 @@ impl MenuItem {
 
     /// 操作されたときに `handler` を呼ぶ。複数回呼んだ場合は最後に渡した `handler` だけを呼ぶ
     ///
-    /// 切り替える項目の状態を変えるには、`handler` で呼び出し側の状態を更新し、次の描画で [`MenuItem::kind`] に渡すこと
+    /// 切り替える項目の状態を変えるには、`handler` で呼び出し側の状態を更新し、次の描画で [`MenuItem::kind`] に渡すこと。
+    /// 支援技術からのクリック操作では、位置が要素の位置を表さない、回数 1 のマウスのクリックを `handler` に渡す
     pub fn on_click(
         mut self,
         handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,

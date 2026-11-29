@@ -157,8 +157,9 @@ impl<E: Element> A11yInfoExt for E {}
 
 /// `element` のクリックと、支援技術からのクリック操作で `handler` を呼ぶ
 ///
-/// 支援技術からのクリック操作では、`focus_handle` にフォーカスを移してから、既定値の [`MouseClickEvent`] を持つ
-/// マウスのクリックとして `handler` を呼ぶ。この位置は要素の位置を表さない
+/// 支援技術からのクリック操作では、`focus_handle` にフォーカスを移してから、回数 1 のマウスのクリックとして `handler` を呼ぶ。
+/// そのクリックの位置 ([`ClickEvent::position`]) は要素の位置を表さない。
+/// キーボードでフォーカスを移した後の操作では、フォーカスリングを表示する状態 ([`crate::is_focus_visible`]) を保つ
 pub(crate) fn on_click_with_a11y<E: StatefulInteractiveElement>(
     element: E,
     focus_handle: &FocusHandle,
@@ -173,6 +174,9 @@ pub(crate) fn on_click_with_a11y<E: StatefulInteractiveElement>(
         .on_click(move |event, window, cx| handler(event, window, cx))
         .on_a11y_action(accesskit::Action::Click, move |_, window, cx| {
             window.focus(&focus_handle, cx);
-            action(&ClickEvent::Mouse(MouseClickEvent::default()), window, cx);
+            let mut click = MouseClickEvent::default();
+            click.down.click_count = 1;
+            click.up.click_count = 1;
+            action(&ClickEvent::Mouse(click), window, cx);
         })
 }
