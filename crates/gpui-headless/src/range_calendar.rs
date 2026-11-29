@@ -136,6 +136,9 @@ const WEEKS: usize = 6;
 /// 範囲の始まりか終わりなら選ばれていること、選べるかどうかとして公開される。
 /// フォーカスのある間は、操作日の日付がフォーカスのある要素として伝わる (active descendant)。
 /// カレンダー全体の role は `group` で、カレンダー・月・日付の名前は `aria_label` で与えること。
+/// フォーカスを受けても、囲む [`crate::scroll_area::ScrollArea`] の表示範囲には収めない。
+/// [`crate::scroll_area::ScrollArea`] の中に置く場合は、カレンダーにフォーカスが入るときにカレンダー全体が表示範囲に入るよう、
+/// 高さと配置を呼び出し側が決めること。
 /// 見た目は [`RangeCalendar::header`]・[`RangeCalendar::grid`]・[`RangeCalendar::week`]・[`RangeCalendar::day`]・
 /// [`RangeCalendar::blank`] と、[`Styled`] で呼び出し側が付ける。高さを指定すること
 #[derive(IntoElement)]

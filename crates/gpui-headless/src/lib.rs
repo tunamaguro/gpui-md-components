@@ -23,6 +23,7 @@ pub mod radio;
 pub mod range_calendar;
 mod root;
 mod roving;
+pub mod scroll_area;
 pub mod select;
 pub mod slider;
 pub mod snackbar;

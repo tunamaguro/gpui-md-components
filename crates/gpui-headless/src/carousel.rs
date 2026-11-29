@@ -2,6 +2,7 @@
 
 pub mod keylines;
 
+use crate::scroll_area::scroll_into_view_on_focus;
 use std::{rc::Rc, time::Duration};
 
 use gpui::{
@@ -396,6 +397,7 @@ impl RenderOnce for Carousel {
         );
 
         self.inner
+            .child(scroll_into_view_on_focus(&focus))
             .track_focus(&focus.tab_stop(true))
             .role(accesskit::Role::Group)
             .on_key_down(on_key_down)

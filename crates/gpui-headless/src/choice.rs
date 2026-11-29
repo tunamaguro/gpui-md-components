@@ -1,5 +1,6 @@
 //! オンとオフを切り替える、見た目を持たない部品
 
+use crate::scroll_area::scroll_into_view_on_focus;
 use gpui::{
     AnyElement, App, ClickEvent, Div, ElementId, FocusHandle, InteractiveElement, Interactivity,
     IntoElement, KeyboardButton, KeyboardClickEvent, MouseButton, ParentElement, RenderOnce,
@@ -257,7 +258,8 @@ impl<K: ChoiceKind> RenderOnce for Choice<K> {
                 })
             })
             .when(focusable, |this| {
-                this.track_focus(&focus_handle.tab_stop(true))
+                this.child(scroll_into_view_on_focus(&focus_handle))
+                    .track_focus(&focus_handle.tab_stop(true))
             })
             .when_some(on_change, |this, on_change| {
                 this.on_click(move |event, window, cx| {
