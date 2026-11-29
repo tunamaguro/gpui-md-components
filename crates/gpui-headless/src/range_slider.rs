@@ -243,18 +243,25 @@ impl RenderOnce for RangeSlider {
             Some(step) => {
                 // 段階の値は `start + step * 番号` で求め、今の値とそのまま比べる。
                 // 段階に乗る値は同じ式で求めた値と等しく、段階に乗らない値 (相手のつまみの値など) からは間にある段階の値へ動かす。
-                // 浮動小数点の誤差で番号の見当がずれても選べるよう、前後 2 つずつの番号を比べる
+                // 番号の見当は浮動小数点の誤差でずれ、大きな値では隣り合う段階の値が同じ f32 に丸まるため、
+                // 見当の 2 つ手前から、今の値と異なる値が見つかるまで番号を進める
                 let guess = ((value - scale.start) / step).floor();
-                let candidates =
-                    (-2..=2).map(|offset| scale.start + step * (guess + offset as f32));
-                if up {
-                    candidates
-                        .filter(|candidate| *candidate > value)
-                        .fold(scale.end, f32::min)
-                } else {
-                    candidates
-                        .filter(|candidate| *candidate < value)
-                        .fold(scale.start, f32::max)
+                let direction = if up { 1.0 } else { -1.0 };
+                let mut index = guess - direction * 2.0;
+                let mut found = None;
+                for _ in 0..1024 {
+                    let candidate = scale.start + step * index;
+                    if (up && candidate > value) || (!up && candidate < value) {
+                        found = Some(candidate);
+                        break;
+                    }
+                    index += direction;
+                }
+                match found {
+                    Some(candidate) if up => candidate.min(scale.end),
+                    Some(candidate) => candidate.max(scale.start),
+                    None if up => scale.end,
+                    None => scale.start,
                 }
             }
             None => {
@@ -501,17 +508,21 @@ impl RenderOnce for RangeSlider {
                       bounds: Bounds<Pixels>,
                       window: &mut Window,
                       cx: &mut App| {
-                    // 向きを決めずに離したときは、離した位置が始まりのつまみより左なら始まり、
-                    // 終わりのつまみより右なら終わりのつまみを選び、離した位置へ動かす
+                    // 向きを決めずに離したときは、押したときと同じ決め方で離した位置に近いつまみを選び、離した位置へ動かす
                     let (start_x, end_x) = (position_of(bounds, low), position_of(bounds, high));
+                    let x = position.x;
                     let undecided = drag.update(cx, |drag, _| {
                         drag.undecided_from.take()?;
-                        let thumb = if position.x < start_x {
+                        let (start_distance, end_distance) =
+                            ((start_x - x).abs(), (end_x - x).abs());
+                        let thumb = if start_distance < end_distance
+                            || (start_distance == end_distance && start_x > x)
+                        {
                             RangeSliderThumb::Start
-                        } else if position.x > end_x {
-                            RangeSliderThumb::End
-                        } else {
+                        } else if start_distance == end_distance && x == start_x {
                             drag.thumb?
+                        } else {
+                            RangeSliderThumb::End
                         };
                         drag.thumb = Some(thumb);
                         Some(thumb)
@@ -939,6 +950,52 @@ mod tests {
         cx.simulate_mouse_up(at(49.5), MouseButton::Left, Modifiers::none());
         assert_eq!(changes(&view, cx), vec![49.5..=50.0]);
         assert_eq!(focused(&view, cx), Some(RangeSliderThumb::Start));
+    }
+
+    /// 100 万前後では、隣り合う 0.01 の段階の値が同じ f32 に丸まる。今の値と異なる最も近い段階の値へ動かす
+    #[gpui::test]
+    fn 丸まって同じになる段階を飛ばして次の段階の値へ動かす(
+        cx: &mut TestAppContext,
+    ) {
+        let step = 1.0 / 100.0;
+        let value = |index: f32| 1_000_000.0 + step * index;
+        let (view, cx) = setup(cx, value(50.0)..=value(75.0), Some(step));
+        view.update(cx, |view, cx| {
+            view.range = 1_000_000.0..=1_000_001.0;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let start = view.read_with(cx, |view, _| view.start_focus.clone());
+        cx.update(|window, cx| window.focus(&start, cx));
+        cx.simulate_keystrokes("right");
+        let next = changes(&view, cx)[0].start().to_owned();
+        assert!(next > value(50.0), "{next}");
+        assert!(next < value(60.0), "隣の数段階のうちに収まること: {next}");
+    }
+
+    #[gpui::test]
+    fn 近いつまみの間で押して離すと離した位置に近いつまみを動かす(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = setup(cx, 48.0..=52.0, None);
+        // 始まり (106px) と終わり (114px) の間の 109px で押し、112px で離す
+        cx.simulate_mouse_down(
+            point(px(109.), px(10.)),
+            MouseButton::Left,
+            Modifiers::none(),
+        );
+        cx.simulate_mouse_move(
+            point(px(112.), px(10.)),
+            MouseButton::Left,
+            Modifiers::none(),
+        );
+        cx.simulate_mouse_up(
+            point(px(112.), px(10.)),
+            MouseButton::Left,
+            Modifiers::none(),
+        );
+        assert_eq!(changes(&view, cx), vec![48.0..=51.0]);
+        assert_eq!(focused(&view, cx), Some(RangeSliderThumb::End));
     }
 
     #[gpui::test]
