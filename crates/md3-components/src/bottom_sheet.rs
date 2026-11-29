@@ -258,14 +258,18 @@ type ValueChangeHandler = Box<dyn Fn(&BottomSheetValue, &mut Window, &mut App)>;
 /// - 子の要素にフォーカスがあるまま一部だけにすると、フォーカスをドラッグハンドルへ移す。
 ///   ドラッグハンドルが無ければ、Tab では到達しないシート自身へ移し、キーボードの操作の後ならシートにフォーカスリングを描く。
 ///   変わった描画の後にフォーカスが別の要素へ移されていれば移さない
-/// - ドラッグハンドルも peek の内容も無いと、一部だけのときのシートは高さ 0 になる。開く操作をシートの外に置くこと
+/// - ドラッグハンドルも peek の内容も無いと、一部だけのときのシートは高さ 0 になり、移したフォーカスが見えない。
+///   開く操作をシートの外に置き、一部だけにするよう状態を変えるときに、呼び出し側がフォーカスをその操作へ移すこと
+/// - シートはポインターの操作だけを遮り、シートに覆われた親の中の要素も Tab で到達できる。
+///   シートが覆う親の下端の範囲 (開いたときはシートの高さ) には、操作できる要素を置かないこと
 /// - シートの中の要素にフォーカスが移ると、その要素が表示範囲に収まるようシートの中をスクロールする。
 ///   対象は `gpui_headless::scroll_area::scroll_into_view_on_focus` を子に置いた要素で、
 ///   シートの内容との間に `gpui::deferred` で遅らせて描く要素が無いもの
 /// - 内容が収まらない間は、内容の領域が Tab で到達できる要素になり、フォーカス中は上下の矢印キー・Page Up・Page Down・
 ///   Home・End でスクロールする。キーボードでフォーカスした間は、領域の内側にフォーカスリングを描く
 ///
-/// 支援技術には、シートが [`StandardBottomSheet::new`] の `label` を名前とする領域として公開される。
+/// 支援技術には、シートが [`StandardBottomSheet::new`] の `label` を名前とする領域として、
+/// その中の内容の領域が同じ名前のスクロールの領域として公開される。
 /// ドラッグハンドルは、開いているかどうかを `aria-expanded` で持つボタンとして公開される。
 /// [`Styled`] で付けたスタイルはシートに適用する。シートの背景はシートの色の層で塗るため、背景を付けても色は変わらない
 #[derive(IntoElement)]
@@ -450,6 +454,7 @@ impl RenderOnce for StandardBottomSheet {
             .min_h_0()
             .child(
                 ScrollArea::new("content")
+                    .aria_label(self.label.clone())
                     .track_focus(&content_focus)
                     .min_h_0()
                     .children(self.peek)
@@ -470,7 +475,6 @@ impl RenderOnce for StandardBottomSheet {
             .absolute()
             .left_0()
             .right_0()
-            .bottom_0()
             .mx_auto()
             .flex()
             .flex_col()
@@ -495,11 +499,12 @@ impl RenderOnce for StandardBottomSheet {
             SpringAnimation::new(theme.spring(MotionSchemeKey::DefaultSpatial)).to(expanded),
             move |this, phase| {
                 let progress = phase.0.min(1.);
+                // 上端と下端の両方を決めると高さが移動量で決まるため、動く途中は上端だけで位置を決める
                 if expanded && progress < 1. {
                     let rise = partial + (sheet_height - partial).max(px(0.)) * progress;
                     this.top(relative(1.)).mt(-rise)
                 } else {
-                    this
+                    this.bottom_0()
                 }
             },
         );
