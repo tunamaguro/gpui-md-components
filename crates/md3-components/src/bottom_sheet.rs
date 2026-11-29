@@ -257,6 +257,8 @@ type ValueChangeHandler = Rc<dyn Fn(&BottomSheetValue, &mut Window, &mut App)>;
 /// - 一部だけを見せている間も、隠れた部分の要素は Tab で到達でき、支援技術にも公開される。
 ///   キーボードの操作で内容の中の要素にフォーカスが移ると、[`StandardBottomSheet::on_value_change`] のハンドラに
 ///   [`BottomSheetValue::Expanded`] を渡す。フォーカスが内容の中にある間は、1 度だけ渡す
+/// - 内容の中にフォーカスがあるまま [`BottomSheetValue::PartiallyExpanded`] に変わると、ドラッグハンドルがあれば
+///   フォーカスをドラッグハンドルへ移す。変わった描画の後にフォーカスが別の要素へ移されていれば移さない
 /// - シートの中の要素にフォーカスが移ると、その要素が表示範囲に収まるようシートの中をスクロールする。
 ///   対象は `gpui_headless::scroll_area::scroll_into_view_on_focus` を子に置いた要素で、
 ///   シートの内容との間に `gpui::deferred` で遅らせて描く要素が無いもの
@@ -351,14 +353,19 @@ impl RenderOnce for StandardBottomSheet {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = self.theme.unwrap_or_else(|| cx.md3_theme().clone());
         let expanded = self.value == BottomSheetValue::Expanded;
-        let (height, focus_requested) = window.with_element_namespace(self.id.clone(), |window| {
-            (
-                // 前の描画で測ったシートの高さ
-                window.use_keyed_state("height", cx, |_, _| px(0.)),
-                // 内容へのフォーカスで開くよう求めたか
-                window.use_keyed_state("focus-requested", cx, |_, _| false),
-            )
-        });
+        let (height, parent_height, focus_requested, was_expanded) =
+            window.with_element_namespace(self.id.clone(), |window| {
+                (
+                    // 前の描画で測ったシートの高さ
+                    window.use_keyed_state("height", cx, |_, _| px(0.)),
+                    // 前の描画で測った親の高さ
+                    window.use_keyed_state("parent-height", cx, |_, _| px(0.)),
+                    // 内容へのフォーカスで開くよう求めたか
+                    window.use_keyed_state("focus-requested", cx, |_, _| false),
+                    // 前の描画で開いていたか
+                    window.use_keyed_state("was-expanded", cx, |_, _| false),
+                )
+            });
         let measured = *height.read(cx);
         let measure = canvas(
             move |bounds, window, cx| {
@@ -371,9 +378,29 @@ impl RenderOnce for StandardBottomSheet {
         )
         .absolute()
         .size_full();
-        // 内容の中の要素にキーボードでフォーカスが移ったら、隠れた部分を見せるよう開くことを求める
         let content_scope =
             util::keyed_focus_handle(&(self.id.clone(), "content-scope").into(), window, cx);
+        let drag_focus = self.drag_handle.as_ref().map(|_| {
+            util::keyed_focus_handle(&(self.id.clone(), "drag-handle").into(), window, cx)
+        });
+        // 内容にフォーカスがあるまま一部だけにすると、フォーカスのある要素が隠れることがあるため、ハンドルへ移す。
+        // contains_focused は前の描画の要素の木で判定する
+        if *was_expanded.read(cx) != expanded {
+            was_expanded.update(cx, |was_expanded, _| *was_expanded = expanded);
+            if !expanded
+                && content_scope.contains_focused(window, cx)
+                && let Some(drag_focus) = drag_focus.clone()
+            {
+                let focused = window.focused(cx);
+                // 描画中のフォーカスの移動は再描画されないため、描き終えてから移す
+                window.defer(cx, move |window, cx| {
+                    if window.focused(cx) == focused {
+                        window.focus(&drag_focus, cx);
+                    }
+                });
+            }
+        }
+        // 内容の中の要素にキーボードでフォーカスが移ったら、隠れた部分を見せるよう開くことを求める
         let focus_within = gpui_headless::is_focus_within_visible(&content_scope, window, cx);
         if !focus_within {
             if *focus_requested.read(cx) {
@@ -402,9 +429,7 @@ impl RenderOnce for StandardBottomSheet {
             theme.clone(),
             tokens::DOCKED_CONTAINER_SHAPE,
         );
-        let drag_handle = self.drag_handle.map(|label| {
-            let focus =
-                util::keyed_focus_handle(&(self.id.clone(), "drag-handle").into(), window, cx);
+        let drag_handle = self.drag_handle.zip(drag_focus).map(|(label, focus)| {
             let focus_visible = gpui_headless::is_focus_visible(&focus, window, cx);
             let next = if expanded {
                 BottomSheetValue::PartiallyExpanded
@@ -479,7 +504,13 @@ impl RenderOnce for StandardBottomSheet {
                         .border_color(theme.color(focus_ring::COLOR)),
                 )
             });
-        let peek = self.peek_height;
+        // 親より高くするとシートの上端が切れるため、前の描画で測った親の高さまでにする
+        let parent = *parent_height.read(cx);
+        let peek = if parent > px(0.) {
+            self.peek_height.min(parent)
+        } else {
+            self.peek_height
+        };
         let mut sheet = div()
             .id(self.id.clone())
             .occlude()
@@ -529,6 +560,19 @@ impl RenderOnce for StandardBottomSheet {
             .right_0()
             .bottom_0()
             .overflow_hidden()
+            .child(
+                canvas(
+                    move |bounds, window, cx| {
+                        if *parent_height.read(cx) != bounds.size.height {
+                            parent_height.update(cx, |height, _| *height = bounds.size.height);
+                            window.request_animation_frame();
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            )
             .child(sheet)
     }
 }
@@ -755,6 +799,7 @@ mod tests {
         content: f32,
         width: f32,
         background_clicks: usize,
+        peek: f32,
     }
 
     impl Render for StandardView {
@@ -770,6 +815,7 @@ mod tests {
                 }))
                 .child(
                     StandardBottomSheet::new("standard", self.value, "Details")
+                        .peek_height(px(self.peek))
                         .drag_handle("Drag handle")
                         .on_value_change(cx.listener(|this, value: &BottomSheetValue, _, cx| {
                             this.requested.push(*value);
@@ -796,6 +842,7 @@ mod tests {
                 content,
                 width: 600.,
                 background_clicks: 0,
+                peek: 56.,
             }
         });
         standard_frame(cx);
@@ -940,7 +987,7 @@ mod tests {
             view.read_with(cx, |view, _| view.requested.clone()),
             vec![BottomSheetValue::Expanded]
         );
-        // 開いた後に閉じても、フォーカスが内容の中にある間は求め直さない
+        // 内容にフォーカスがあるまま一部だけにすると、フォーカスをハンドルへ移し、開くよう求め直さない
         view.update(cx, |view, cx| {
             view.value = BottomSheetValue::PartiallyExpanded;
             cx.notify();
@@ -950,5 +997,53 @@ mod tests {
             view.read_with(cx, |view, _| view.requested.clone()),
             vec![BottomSheetValue::Expanded]
         );
+        let ring = cx.update(|_, cx| cx.md3_theme().color(focus_ring::COLOR));
+        let rings: Vec<f32> = cx.update(|window, _| {
+            let scale = window.scale_factor();
+            window
+                .painted_quads()
+                .into_iter()
+                .filter(|quad| quad.border_color == ring)
+                .map(|quad| quad.bounds.origin.y.0 / scale)
+                .collect()
+        });
+        assert!(
+            !rings.is_empty() && rings.iter().all(|y| *y == 400. - 56.),
+            "フォーカスリングをハンドルに描くこと: {rings:?}"
+        );
+    }
+
+    #[gpui::test]
+    fn 見せる高さが親より高いと_親の高さまでにする(cx: &mut TestAppContext) {
+        let (view, cx) = open_standard(cx, 1000.);
+        view.update(cx, |view, cx| {
+            view.peek = 500.;
+            cx.notify();
+        });
+        standard_frame(cx);
+        assert_eq!(red_top(cx), HANDLE, "シートの上端は親の上端に揃うこと");
+    }
+
+    #[gpui::test]
+    fn 一部だけを見せる間に内容の高さが変わっても_同じ描画で見せる高さを保つ(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = open_standard(cx, 200.);
+        view.update(cx, |view, _| {
+            view.content = 50.;
+        });
+        // 測った高さによる描き直しを挟まず、高さが変わった 1 回の描画だけを確かめる
+        let top = cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+            let scale = window.scale_factor();
+            window
+                .painted_quads()
+                .into_iter()
+                .find(|quad| quad.background == gpui::red().into())
+                .map(|quad| quad.bounds.origin.y.0 / scale)
+                .expect("内容を描くこと")
+        });
+        assert_eq!(top, 400. - 56. + HANDLE);
     }
 }
