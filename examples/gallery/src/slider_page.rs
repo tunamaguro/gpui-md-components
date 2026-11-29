@@ -4,7 +4,7 @@ use gpui::{
     Context, InteractiveElement as _, IntoElement, ParentElement as _, Refineable as _, Render,
     SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
-use md3_components::Slider;
+use md3_components::{Slider, SliderVariant};
 use md3_theme::md3_color::ColorRole;
 use md3_theme::md3_tokens::typography::TypeScale;
 use md3_theme::{Theme, ThemeExt as _};
@@ -14,6 +14,7 @@ pub struct SliderPage {
     volume: f32,
     brightness: f32,
     temperature: f32,
+    balance: f32,
 }
 
 impl Default for SliderPage {
@@ -22,6 +23,7 @@ impl Default for SliderPage {
             volume: 0.4,
             brightness: 60.0,
             temperature: 22.0,
+            balance: 0.3,
         }
     }
 }
@@ -80,6 +82,21 @@ impl Render for SliderPage {
                     .aria_label("Temperature")
                     .on_change(cx.listener(|this, value: &f32, _, cx| {
                         this.temperature = *value;
+                        cx.notify();
+                    })),
+            )
+            .child(label(
+                &theme,
+                "centered",
+                format!("Balance (centered, -1 - 1): {:.2}", self.balance),
+            ))
+            .child(
+                Slider::new("balance", self.balance)
+                    .range(-1.0..=1.0)
+                    .variant(SliderVariant::Centered)
+                    .aria_label("Balance")
+                    .on_change(cx.listener(|this, value: &f32, _, cx| {
+                        this.balance = *value;
                         cx.notify();
                     })),
             )
