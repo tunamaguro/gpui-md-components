@@ -40,8 +40,8 @@ pub enum SliderVariant {
     /// トラックの左端から値の位置までを有効な部分として描く
     #[default]
     Standard,
-    /// トラックの中央から値の位置までを有効な部分として描く。中央を基準に増減する値に使う。
-    /// トラックの両端に終わりの印を描く
+    /// 範囲の中央の値 (`(始まり + 終わり) / 2`) の位置から値の位置までを有効な部分として描く。
+    /// 中央の値を基準に増減する値に使う。無効な部分を描く側では、トラックの端に終わりの印を描く
     Centered,
 }
 
@@ -286,7 +286,8 @@ impl RenderOnce for Slider {
 
                 let value_end = value_x(bounds.size.width) - thumb_width / 2.0;
                 let center = width / 2.0;
-                // 中央から伸びるトラックは、短くなると角丸を縮めて描く。段階があれば縮めない (`CenteredTrack`)
+                // 中央から伸びるトラックは、短くなると角丸を縮めて描く (`CenteredTrack` の enableCornerShrinking)。
+                // 段階があれば縮めない (`drawTrack` の tickFractions.isNotEmpty())
                 let shrink = centered && steps == 0;
                 let pad = if shrink { Pixels::ZERO } else { corner };
                 // 値の位置の左右に空ける幅。つまみの幅の半分と隙間の和。
@@ -593,7 +594,6 @@ mod tests {
         );
     }
 
-    /// 端の値では、有効な部分が角丸の半径より短いか、無効な部分が値の位置の空きと角丸に収まるため描かない
     /// 期待値は Compose の `CenteredTrack` の `drawTrack`。有効な部分は中央 (トラックの 200dp) から値の位置までで、
     /// 両端を `TrackInsideCornerSize` (2dp) の角丸にする。値の位置の、つまみのある側はつまみの幅の半分と隙間の 8dp、
     /// 中央の側は隙間の 6dp を空ける。終わりの印はトラックの両端から角丸の半径 (8dp) 内側に描く
@@ -649,6 +649,68 @@ mod tests {
         );
     }
 
+    /// 段階が無い中央から伸びるトラックは、角丸の半径より短くなっても描き、半径の和が幅を超えると比を保って縮める。
+    /// 標準のトラックも、半径の和が幅を超えると同じく縮める (Compose が描く Skia の RoundRect と同じ)
+    #[gpui::test]
+    fn 短いトラックは角丸の半径を比で縮める(cx: &mut TestAppContext) {
+        let (view, cx) = add_slider(cx, 0.5, 0, false);
+        let primary = color(cx, ColorRole::Primary).into();
+        let container = color(cx, ColorRole::SecondaryContainer).into();
+        let mut draw = |value: f32, variant: SliderVariant| {
+            view.update(cx, |view, cx| {
+                view.value = value;
+                view.variant = variant;
+                cx.notify();
+            });
+            cx.run_until_parked();
+            fills(cx)
+        };
+        let close = |actual: &Fill, expected: Fill| {
+            let (((x, y, w, h), (l, r), c), ((ex, ey, ew, eh), (el, er), ec)) = (*actual, expected);
+            [x - ex, y - ey, w - ew, h - eh, l - el, r - er]
+                .iter()
+                .all(|d| d.abs() < 0.01)
+                && c == ec
+        };
+        // 値の位置 2 + 400 × 0.525 = 212dp。有効な部分は中央の 202dp から値の位置の 8dp 手前の 204dp まで。
+        // 半径 2 と 2 の和 4 を幅 2 に合わせて半分にする
+        let fills = draw(0.525, SliderVariant::Centered);
+        assert!(
+            fills
+                .iter()
+                .any(|f| close(f, ((202.0, 14.0, 2.0, 16.0), (1.0, 1.0), primary))),
+            "{fills:?}"
+        );
+        // 値の位置が 206dp では、有効な部分の終わりが中央より手前になるため描かない
+        let fills = draw(0.51, SliderVariant::Centered);
+        assert!(
+            !fills.iter().any(|f| f.2 == primary && f.0.3 == 16.0),
+            "{fills:?}"
+        );
+        // 値の位置 392dp では、右の無効な部分は 400dp から幅 2dp。半径 2 と 8 の和 10 を幅 2 に合わせて 0.2 倍にする
+        let fills = draw(0.975, SliderVariant::Centered);
+        assert!(
+            fills
+                .iter()
+                .any(|f| close(f, ((400.0, 14.0, 2.0, 16.0), (0.4, 1.6), container))),
+            "{fills:?}"
+        );
+        assert!(
+            fills
+                .iter()
+                .any(|f| close(f, ((392.0, 20.0, 4.0, 4.0), (2.0, 2.0), primary))),
+            "終わりの印を描くこと: {fills:?}"
+        );
+        // 標準のトラックで有効な部分の幅が 9dp になる値 (値の位置 2 + 400 × 0.0425 = 19dp)。半径 8 と 2 を 0.9 倍にする
+        let fills = draw(0.0425, SliderVariant::Standard);
+        assert!(
+            fills
+                .iter()
+                .any(|f| close(f, ((2.0, 14.0, 9.0, 16.0), (7.2, 1.8), primary))),
+            "{fills:?}"
+        );
+    }
+
     /// 目盛りは 8dp から 48dp おきに置く。最初の目盛りは始まりの印と、中央 (200dp) の目盛りは中央の空きと重なるため描かない
     #[gpui::test]
     fn 中央から伸びるトラックは中央の空きと始まりの印に重なる目盛りを描かない(
@@ -683,6 +745,7 @@ mod tests {
         );
     }
 
+    /// 端の値では、有効な部分が角丸の半径より短いか、無効な部分が値の位置の空きと角丸に収まるため描かない
     #[gpui::test]
     fn 端の値では片側のトラックだけを描く(cx: &mut TestAppContext) {
         let (view, cx) = add_slider(cx, 0.0, 0, false);
