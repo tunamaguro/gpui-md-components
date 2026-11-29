@@ -254,8 +254,8 @@ type ValueChangeHandler = Box<dyn Fn(&BottomSheetValue, &mut Window, &mut App)>;
 ///
 /// - [`StandardBottomSheet::drag_handle`] を設定すると、シートの上端に開き具合を切り替えるボタン (ドラッグハンドル) を置く。
 ///   クリック・フォーカス中の Enter と Space・支援技術からのクリック操作で、[`StandardBottomSheet::on_value_change`] の
-///   ハンドラに、もう一方の開き具合を渡す
-/// - 子の要素にフォーカスがあるまま一部だけにすると、フォーカスをドラッグハンドルへ移す。
+///   ハンドラに、もう一方の開き具合を渡す。ハンドラを設定しない場合、ドラッグハンドルは無効のボタンになる
+/// - 子の要素か内容の領域にフォーカスがあるまま一部だけにすると、フォーカスをドラッグハンドルへ移す。
 ///   ドラッグハンドルが無ければ、Tab では到達しないシート自身へ移し、キーボードの操作の後ならシートにフォーカスリングを描く。
 ///   変わった描画の後にフォーカスが別の要素へ移されていれば移さない
 /// - ドラッグハンドルも peek の内容も無いと、一部だけのときのシートは高さ 0 になり、移したフォーカスが見えない。
@@ -355,14 +355,17 @@ impl RenderOnce for StandardBottomSheet {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = self.theme.unwrap_or_else(|| cx.md3_theme().clone());
         let expanded = self.value == BottomSheetValue::Expanded;
-        let (height, partial_height) = window.with_element_namespace(self.id.clone(), |window| {
-            (
-                // 前の描画で測ったシートの高さ
-                window.use_keyed_state("height", cx, |_, _| px(0.)),
-                // 一部だけのときに最後に測ったシートの高さ (ドラッグハンドルと peek の内容の高さ)
-                window.use_keyed_state("partial-height", cx, |_, _| px(0.)),
-            )
-        });
+        let (height, partial_height, was_expanded) =
+            window.with_element_namespace(self.id.clone(), |window| {
+                (
+                    // 前の描画で測ったシートの高さ
+                    window.use_keyed_state("height", cx, |_, _| px(0.)),
+                    // 一部だけのときに最後に測ったシートの高さ (ドラッグハンドルと peek の内容の高さ)
+                    window.use_keyed_state("partial-height", cx, |_, _| px(0.)),
+                    // 前の描画で開いていたか
+                    window.use_keyed_state("was-expanded", cx, |_, _| expanded),
+                )
+            });
         let measured = (*height.read(cx), *partial_height.read(cx));
         let measure = canvas(
             move |bounds, window, cx| {
@@ -422,6 +425,7 @@ impl RenderOnce for StandardBottomSheet {
                 .track_focus(&focus)
                 .aria_label(label)
                 .aria_expanded(expanded)
+                .disabled(self.on_value_change.is_none())
                 .when_some(self.on_value_change, |this, handler| {
                     this.on_click(move |_, window, cx| handler(&next, window, cx))
                 })
@@ -447,6 +451,21 @@ impl RenderOnce for StandardBottomSheet {
         let content_focus =
             util::keyed_focus_handle(&(self.id.clone(), "content").into(), window, cx);
         let content_focus_visible = gpui_headless::is_focus_visible(&content_focus, window, cx);
+        // 子の要素の中のフォーカスは DisclosurePanel が移す。内容の領域自身にフォーカスがあるまま一部だけにすると、
+        // 領域が小さくなりフォーカスが見えなくなることがあるため、同じ移り先へ移す
+        if *was_expanded.read(cx) != expanded {
+            was_expanded.update(cx, |was_expanded, _| *was_expanded = expanded);
+            if !expanded && content_focus.is_focused(window) {
+                let target = trigger.clone();
+                let focused = window.focused(cx);
+                // 描画中のフォーカスの移動は再描画されないため、描き終えてから移す
+                window.defer(cx, move |window, cx| {
+                    if window.focused(cx) == focused {
+                        window.focus(&target, cx);
+                    }
+                });
+            }
+        }
         let content = div()
             .relative()
             .flex()
@@ -1022,6 +1041,41 @@ mod tests {
         assert!(
             !rings.is_empty() && rings.iter().all(|ring| *ring == (400. - 50., 50.)),
             "フォーカスリングをシートに描くこと: {rings:?}"
+        );
+    }
+
+    #[gpui::test]
+    fn 内容の領域にフォーカスがあるまま一部だけにすると_ハンドルへフォーカスを移す(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = open_standard(cx);
+        // 開いたときに内容が親に収まらず、内容の領域が Tab で到達できるようにする
+        view.update(cx, |view, cx| {
+            view.peek = 300.;
+            view.value = BottomSheetValue::Expanded;
+            cx.notify();
+        });
+        standard_frame(cx);
+        cx.update(|window, _| window.activate_window());
+        // ドラッグハンドルの次に内容の領域へ移る
+        for _ in 0..2 {
+            cx.simulate_keystrokes("tab");
+            standard_frame(cx);
+        }
+        set_value(&view, cx, BottomSheetValue::PartiallyExpanded);
+        let ring = cx.update(|_, cx| cx.md3_theme().color(focus_ring::COLOR));
+        let rings: Vec<f32> = cx.update(|window, _| {
+            let scale = window.scale_factor();
+            window
+                .painted_quads()
+                .into_iter()
+                .filter(|quad| quad.border_color == ring)
+                .map(|quad| quad.bounds.origin.y.0 / scale)
+                .collect()
+        });
+        assert!(
+            !rings.is_empty() && rings.iter().all(|y| *y == 400. - 300. - HANDLE),
+            "フォーカスリングをハンドルに描くこと: {rings:?}"
         );
     }
 }
