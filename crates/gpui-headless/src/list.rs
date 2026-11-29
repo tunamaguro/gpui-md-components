@@ -12,7 +12,7 @@ use gpui::{
 
 use crate::{
     Availability,
-    accessibility::A11yInfoExt,
+    accessibility::{A11yInfoExt, on_click_with_a11y},
     choice::CheckedState,
     roving::{self, GroupChild, RovingItem},
 };
@@ -209,10 +209,10 @@ fn item_body(
             })
             .when(focusable, |this| {
                 this.child(scroll_into_view_on_focus(&focus_handle))
-                    .track_focus(&focus_handle.tab_stop(tab_stop))
+                    .track_focus(&focus_handle.clone().tab_stop(tab_stop))
             })
             .when_some(on_click, |this, on_click| {
-                this.on_click(move |event, window, cx| {
+                on_click_with_a11y(this, &focus_handle, move |event, window, cx| {
                     // APG は Checkbox パターンで Enter での操作を定義していない
                     if kind != ListItemKind::Action
                         && let ClickEvent::Keyboard(KeyboardClickEvent {

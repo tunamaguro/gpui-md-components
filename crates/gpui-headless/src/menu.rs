@@ -11,7 +11,7 @@ use gpui::{
 
 use crate::{
     Availability,
-    accessibility::A11yInfoExt,
+    accessibility::{A11yInfoExt, on_click_with_a11y},
     button::Button,
     choice::CheckedState,
     navigation::{FocusNext, FocusPrevious},
@@ -308,7 +308,7 @@ impl Menu {
             .when_some(request.filter(|_| !trigger_disabled), |this, request| {
                 let click_request = request.clone();
                 let click_state = state.clone();
-                this.on_click(move |_, window, cx| {
+                on_click_with_a11y(this, trigger_focus, move |_, window, cx| {
                     click_state.update(cx, |state, _| state.open_focus = OpenFocus::Default);
                     click_request(&!expanded, window, cx);
                 })
@@ -394,7 +394,7 @@ fn item_element(
         })
         .when(focusable, |this| {
             let hover_focus = focus_handle.clone();
-            this.track_focus(&focus_handle.tab_stop(false))
+            this.track_focus(&focus_handle.clone().tab_stop(false))
                 .on_hover(move |hovered, window, cx| {
                     if *hovered {
                         window.focus(&hover_focus, cx);
@@ -402,7 +402,7 @@ fn item_element(
                 })
         })
         .when(!disabled, |this| {
-            this.on_click(move |event, window, cx| {
+            on_click_with_a11y(this, &focus_handle, move |event, window, cx| {
                 let enter = matches!(
                     event,
                     ClickEvent::Keyboard(KeyboardClickEvent {

@@ -8,7 +8,10 @@ use gpui::{
     div, prelude::FluentBuilder,
 };
 
-use crate::{Availability, InteractionSource, accessibility::A11yInfoExt};
+use crate::{
+    Availability, InteractionSource,
+    accessibility::{A11yInfoExt, on_click_with_a11y},
+};
 
 /// チェックボックスの状態
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
@@ -259,10 +262,10 @@ impl<K: ChoiceKind> RenderOnce for Choice<K> {
             })
             .when(focusable, |this| {
                 this.child(scroll_into_view_on_focus(&focus_handle))
-                    .track_focus(&focus_handle.tab_stop(true))
+                    .track_focus(&focus_handle.clone().tab_stop(true))
             })
             .when_some(on_change, |this, on_change| {
-                this.on_click(move |event, window, cx| {
+                on_click_with_a11y(this, &focus_handle, move |event, window, cx| {
                     // APG は Enter での操作を、Checkbox パターンでは定義せず、Switch パターンでは任意としている
                     if let ClickEvent::Keyboard(KeyboardClickEvent {
                         button: KeyboardButton::Enter,
