@@ -8,7 +8,7 @@
 //         FloatMapping.kt (`DoubleMapper`、`linearMap`) @ 2a941dd11aabd9bb7d2016ed159764b220117c20
 // Copyright 2022, 2023 The Android Open Source Project. Licensed under the Apache License, Version 2.0.
 //
-// 移すのはローディングインジケーターの形を作って変形させる部分だけ。
+// 移すのはローディングインジケーターと波打つ円の進捗インジケーターの形を作って変形させる部分だけ。
 // 入力はこのモジュールの中で決めた形に限るため、移植元の入力検査 (`require`) は移していない。
 // 検査で例外になる箇所は、パニックせずに移植元の正常な場合と同じ値を返す
 
@@ -18,13 +18,13 @@ const DISTANCE_EPSILON: f32 = 1e-4;
 const ANGLE_EPSILON: f32 = 1e-6;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(super) struct Point {
-    pub(super) x: f32,
-    pub(super) y: f32,
+pub(crate) struct Point {
+    pub(crate) x: f32,
+    pub(crate) y: f32,
 }
 
 impl Point {
-    pub(super) const fn new(x: f32, y: f32) -> Self {
+    pub(crate) const fn new(x: f32, y: f32) -> Self {
         Self { x, y }
     }
 
@@ -109,7 +109,7 @@ fn convex(previous: Point, current: Point, next: Point) -> bool {
 
 /// 3 次ベジェ曲線。始点・制御点 2 つ・終点の順に x と y を並べる
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct Cubic {
+pub(crate) struct Cubic {
     points: [f32; 8],
 }
 
@@ -123,19 +123,19 @@ impl Cubic {
         }
     }
 
-    pub(super) fn anchor0(&self) -> Point {
+    pub(crate) fn anchor0(&self) -> Point {
         Point::new(self.points[0], self.points[1])
     }
 
-    pub(super) fn control0(&self) -> Point {
+    pub(crate) fn control0(&self) -> Point {
         Point::new(self.points[2], self.points[3])
     }
 
-    pub(super) fn control1(&self) -> Point {
+    pub(crate) fn control1(&self) -> Point {
         Point::new(self.points[4], self.points[5])
     }
 
-    pub(super) fn anchor1(&self) -> Point {
+    pub(crate) fn anchor1(&self) -> Point {
         Point::new(self.points[6], self.points[7])
     }
 
@@ -165,7 +165,7 @@ impl Cubic {
         Self::from_points(p0, p0 + rotated_p0 * k, p1 - rotated_p1 * k, p1)
     }
 
-    fn point_on_curve(&self, t: f32) -> Point {
+    pub(crate) fn point_on_curve(&self, t: f32) -> Point {
         let u = 1.0 - t;
         let [a0x, a0y, c0x, c0y, c1x, c1y, a1x, a1y] = self.points;
         Point::new(
@@ -258,15 +258,15 @@ impl Cubic {
 
 /// 角の丸め。`radius` は丸めの半径、`smoothing` は 0〜1 で、角の前後の辺へ丸めを広げる割合
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(super) struct CornerRounding {
-    pub(super) radius: f32,
-    pub(super) smoothing: f32,
+pub(crate) struct CornerRounding {
+    pub(crate) radius: f32,
+    pub(crate) smoothing: f32,
 }
 
 impl CornerRounding {
-    pub(super) const UNROUNDED: Self = Self::new(0.0, 0.0);
+    pub(crate) const UNROUNDED: Self = Self::new(0.0, 0.0);
 
-    pub(super) const fn new(radius: f32, smoothing: f32) -> Self {
+    pub(crate) const fn new(radius: f32, smoothing: f32) -> Self {
         Self { radius, smoothing }
     }
 }
@@ -298,7 +298,7 @@ impl Feature {
 
 /// 角を丸めた多角形
 #[derive(Clone, Debug)]
-pub(super) struct RoundedPolygon {
+pub(crate) struct RoundedPolygon {
     features: Vec<Feature>,
     center: Point,
     cubics: Vec<Cubic>,
@@ -357,7 +357,7 @@ impl RoundedPolygon {
     }
 
     /// 頂点とその丸めを順に結んだ多角形。`center` は形の中心
-    pub(super) fn from_vertices(vertices: &[(Point, CornerRounding)], center: Point) -> Self {
+    pub(crate) fn from_vertices(vertices: &[(Point, CornerRounding)], center: Point) -> Self {
         let n = vertices.len();
         if n == 0 {
             return Self::from_features(Vec::new(), center);
@@ -426,7 +426,7 @@ impl RoundedPolygon {
     }
 
     /// 半径 1 の円に近い形。頂点を `num_vertices` 個持つ正多角形の角を丸めて作る
-    pub(super) fn circle(num_vertices: usize) -> Self {
+    pub(crate) fn circle(num_vertices: usize) -> Self {
         let theta = std::f32::consts::PI / num_vertices as f32;
         let polygon_radius = 1.0 / theta.cos();
         let rounding = CornerRounding::new(1.0, 0.0);
@@ -439,11 +439,12 @@ impl RoundedPolygon {
         Self::from_vertices(&vertices, Point::default())
     }
 
-    /// 外側の半径 1、内側の半径 `inner_radius` の星形。すべての頂点を `rounding` で丸める
-    pub(super) fn star(
+    /// 外側の半径 1、内側の半径 `inner_radius` の星形。外側の頂点を `rounding`、内側の頂点を `inner_rounding` で丸める
+    pub(crate) fn star(
         num_vertices_per_radius: usize,
         inner_radius: f32,
         rounding: CornerRounding,
+        inner_rounding: CornerRounding,
     ) -> Self {
         let n = num_vertices_per_radius as f32;
         let pi = std::f32::consts::PI;
@@ -454,7 +455,7 @@ impl RoundedPolygon {
                     (radial_to_cartesian(1.0, pi / n * 2.0 * i), rounding),
                     (
                         radial_to_cartesian(inner_radius, pi / n * (2.0 * i + 1.0)),
-                        rounding,
+                        inner_rounding,
                     ),
                 ]
             })
@@ -462,19 +463,18 @@ impl RoundedPolygon {
         Self::from_vertices(&vertices, Point::default())
     }
 
-    #[cfg(test)]
-    fn cubics(&self) -> &[Cubic] {
+    pub(crate) fn cubics(&self) -> &[Cubic] {
         &self.cubics
     }
 
     /// すべての点を `f` で移した形
-    pub(super) fn transformed(&self, f: impl Fn(Point) -> Point) -> Self {
+    pub(crate) fn transformed(&self, f: impl Fn(Point) -> Point) -> Self {
         let features = self.features.iter().map(|ft| ft.transformed(&f)).collect();
         Self::from_features(features, f(self.center))
     }
 
     /// 縦横の比を保ったまま、長い方の辺が 0〜1 に収まるように移し、短い方を中央に寄せた形
-    pub(super) fn normalized(&self) -> Self {
+    pub(crate) fn normalized(&self) -> Self {
         let [left, top, right, bottom] = self.calculate_bounds();
         let width = right - left;
         let height = bottom - top;
@@ -485,7 +485,7 @@ impl RoundedPolygon {
     }
 
     /// 曲線の始点・制御点・終点をすべて囲む矩形。`[左, 上, 右, 下]` の順
-    pub(super) fn calculate_bounds(&self) -> [f32; 4] {
+    pub(crate) fn calculate_bounds(&self) -> [f32; 4] {
         // 移植元の初期値 (Kotlin の Float.MAX_VALUE と Float.MIN_VALUE) に合わせる
         let mut bounds = [f32::MAX, f32::MAX, f32::from_bits(1), f32::from_bits(1)];
         for cubic in &self.cubics {
@@ -501,7 +501,8 @@ impl RoundedPolygon {
     }
 
     /// 中心のまわりにどの角度で回しても収まる正方形。`[左, 上, 右, 下]` の順
-    pub(super) fn calculate_max_bounds(&self) -> [f32; 4] {
+    #[cfg(feature = "loading-indicator")]
+    pub(crate) fn calculate_max_bounds(&self) -> [f32; 4] {
         let max_dist_squared = self.cubics.iter().fold(0.0f32, |acc, cubic| {
             let anchor = (cubic.anchor0() - self.center).distance_squared();
             let middle = (cubic.point_on_curve(0.5) - self.center).distance_squared();
@@ -676,13 +677,13 @@ fn line_intersection(p0: Point, d0: Point, p1: Point, d1: Point) -> Option<Point
 
 /// 2 つの形の間を補間する変形
 #[derive(Clone, Debug)]
-pub(super) struct Morph {
+pub(crate) struct Morph {
     matched: Vec<(Cubic, Cubic)>,
 }
 
 impl Morph {
     /// `start` から `end` への変形を作る。両方の形の曲線を、輪郭の上の対応する位置で組にする
-    pub(super) fn new(start: &RoundedPolygon, end: &RoundedPolygon) -> Self {
+    pub(crate) fn new(start: &RoundedPolygon, end: &RoundedPolygon) -> Self {
         let measured1 = MeasuredPolygon::measure(start);
         let measured2 = MeasuredPolygon::measure(end);
         let mapper = feature_mapper(&measured1.features, &measured2.features);
@@ -733,7 +734,7 @@ impl Morph {
     /// 進み `progress` (0 で始めの形、1 で終わりの形) の形を表す閉じた曲線の列
     ///
     /// 0〜1 の外の値は、その外側へ補間を延ばした形になる
-    pub(super) fn as_cubics(&self, progress: f32) -> Vec<Cubic> {
+    pub(crate) fn as_cubics(&self, progress: f32) -> Vec<Cubic> {
         let mut cubics: Vec<Cubic> = self
             .matched
             .iter()

@@ -344,6 +344,40 @@ fn linear_bars(width: f32, height: f32, frame: Frame) -> Vec<Bar> {
     }
 }
 
+/// 不確定の円の、回転の角度 (度) と弧の長さ (一周に対する割合)
+///
+/// 角度は 3 時の位置を 0 として時計回りに増える、弧の始まりの位置。
+/// `time` は周期の始まりからの経過時間で、周期 ([`supplement::CIRCULAR_INDETERMINATE_DURATION`]) を超えないこと
+pub(crate) fn circular_indeterminate(time: Duration) -> (f32, f32) {
+    let cycle = supplement::CIRCULAR_INDETERMINATE_DURATION;
+    let global =
+        supplement::CIRCULAR_GLOBAL_ROTATION_DEGREES * time.as_secs_f32() / cycle.as_secs_f32();
+    // 追加の回転は、区間ごとに 90 度ずつ線形に回り、次の区間まで止まる。
+    // Compose は最初に回り終わる 300 ms のキーフレームに EmphasizedDecelerate のイージングを指定しているが、
+    // `using` はその時刻から始まる止まっている区間に効き、回る区間は既定の線形になる
+    let quarter = supplement::CIRCULAR_ADDITIONAL_ROTATION_DEGREES / 4.0;
+    let interval = supplement::CIRCULAR_ADDITIONAL_ROTATION_INTERVAL;
+    let step = (time.as_secs_f32() / interval.as_secs_f32())
+        .floor()
+        .min(3.0);
+    let moving = (time.as_secs_f32() - interval.as_secs_f32() * step)
+        / supplement::CIRCULAR_ADDITIONAL_ROTATION_DURATION.as_secs_f32();
+    let additional = quarter * (step + moving.min(1.0));
+    // 弧の長さは周期の前半に線形に伸び、後半にイージングで縮む
+    let (min, max) = (
+        supplement::CIRCULAR_INDETERMINATE_MIN_PROGRESS,
+        supplement::CIRCULAR_INDETERMINATE_MAX_PROGRESS,
+    );
+    let half = cycle.as_secs_f32() / 2.0;
+    let t = time.as_secs_f32();
+    let progress = if t < half {
+        min + (max - min) * t / half
+    } else {
+        max - (max - min) * easing(supplement::CIRCULAR_INDETERMINATE_EASING)((t - half) / half)
+    };
+    (global + additional, progress)
+}
+
 /// 直径 `diameter`、線の太さ `stroke` の円で描く弧。丸い端の分の間隔も含めて Compose と同じ角度にする
 fn circular_arcs(diameter: f32, stroke: f32, frame: Frame) -> Vec<Arc> {
     // 直線と同じく、丸い端の分だけ太さを足す
@@ -374,34 +408,8 @@ fn circular_arcs(diameter: f32, stroke: f32, frame: Frame) -> Vec<Arc> {
         // 12 時の位置から描く
         Frame::Determinate(progress) => arcs(270.0, progress * 360.0),
         Frame::Indeterminate(time) => {
-            let cycle = supplement::CIRCULAR_INDETERMINATE_DURATION;
-            let global = supplement::CIRCULAR_GLOBAL_ROTATION_DEGREES * time.as_secs_f32()
-                / cycle.as_secs_f32();
-            // 追加の回転は、区間ごとに 90 度ずつ線形に回り、次の区間まで止まる。
-            // Compose は最初に回り終わる 300 ms のキーフレームに EmphasizedDecelerate のイージングを指定しているが、
-            // `using` はその時刻から始まる止まっている区間に効き、回る区間は既定の線形になる
-            let quarter = supplement::CIRCULAR_ADDITIONAL_ROTATION_DEGREES / 4.0;
-            let interval = supplement::CIRCULAR_ADDITIONAL_ROTATION_INTERVAL;
-            let step = (time.as_secs_f32() / interval.as_secs_f32())
-                .floor()
-                .min(3.0);
-            let moving = (time.as_secs_f32() - interval.as_secs_f32() * step)
-                / supplement::CIRCULAR_ADDITIONAL_ROTATION_DURATION.as_secs_f32();
-            let additional = quarter * (step + moving.min(1.0));
-            // 弧の長さは周期の前半に線形に伸び、後半にイージングで縮む
-            let (min, max) = (
-                supplement::CIRCULAR_INDETERMINATE_MIN_PROGRESS,
-                supplement::CIRCULAR_INDETERMINATE_MAX_PROGRESS,
-            );
-            let half = cycle.as_secs_f32() / 2.0;
-            let t = time.as_secs_f32();
-            let progress = if t < half {
-                min + (max - min) * t / half
-            } else {
-                max - (max - min)
-                    * easing(supplement::CIRCULAR_INDETERMINATE_EASING)((t - half) / half)
-            };
-            arcs(global + additional, progress * 360.0)
+            let (rotation, progress) = circular_indeterminate(time);
+            arcs(rotation, progress * 360.0)
         }
     }
 }

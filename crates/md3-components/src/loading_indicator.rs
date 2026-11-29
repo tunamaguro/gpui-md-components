@@ -13,7 +13,6 @@
 //! MD3 Expressive のローディングインジケーター
 
 mod material_shapes;
-mod shapes;
 
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -30,8 +29,8 @@ use md3_theme::{SharedTheme, ThemeExt, dp, spring};
 
 use crate::Progress;
 use crate::shape::Shaped;
+use crate::shapes::{self, Morph, Point};
 use material_shapes::{MaterialShape, rotate};
-use shapes::{Morph, Point};
 
 /// ローディングインジケーターの見た目の種類
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]

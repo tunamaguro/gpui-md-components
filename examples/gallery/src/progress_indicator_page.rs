@@ -118,6 +118,23 @@ impl Render for ProgressIndicatorPage {
                             .aria_label("Circular indeterminate with track"),
                     ),
             )
+            .child(
+                row("Circular wavy").child(
+                    WavyProgressIndicator::new("circular-wavy", progress)
+                        .variant(ProgressIndicatorVariant::Circular)
+                        .aria_label("Circular wavy"),
+                ),
+            )
+            .child(
+                row("Circular wavy indeterminate").child(
+                    WavyProgressIndicator::new(
+                        "circular-wavy-indeterminate",
+                        Progress::Indeterminate,
+                    )
+                    .variant(ProgressIndicatorVariant::Circular)
+                    .aria_label("Circular wavy indeterminate"),
+                ),
+            )
             .child(row("Loading").child(
                 LoadingIndicator::new("loading", progress).aria_label("Loading determinate"),
             ))

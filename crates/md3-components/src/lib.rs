@@ -79,6 +79,8 @@ mod search_view;
 mod segmented_button;
 #[cfg(feature = "select")]
 mod select;
+#[cfg(any(feature = "loading-indicator", feature = "progress-indicator"))]
+mod shapes;
 #[cfg(feature = "side-sheet")]
 mod side_sheet;
 #[cfg(feature = "progress-indicator")]
