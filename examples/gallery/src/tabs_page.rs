@@ -5,7 +5,7 @@ use gpui::{
     Refineable as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
     div, px,
 };
-use md3_components::{Tab, TabPanel, TabRow, TabRowVariant};
+use md3_components::{Tab, TabPanel, TabRow, TabRowLayout, TabRowVariant};
 use md3_theme::md3_color::ColorRole;
 use md3_theme::md3_tokens::typography::TypeScale;
 use md3_theme::{Theme, ThemeExt as _};
@@ -23,12 +23,27 @@ const MEDIA: [(&str, md3_icons::Icon); 3] = [
 /// 商品の情報を切り替える Secondary の並びのラベル
 const DETAILS: [&str; 3] = ["Overview", "Specifications", "Reviews"];
 
+/// 横にスクロールする並びのラベル
+const TOPICS: [&str; 10] = [
+    "World",
+    "Business",
+    "Technology",
+    "Science",
+    "Health",
+    "Sports",
+    "Entertainment",
+    "Travel",
+    "Food",
+    "Opinion",
+];
+
 /// タブを並べるページ。各並びの選ばれているタブの位置と、パネルのフォーカスを持つ
 pub struct TabsPage {
     trip: usize,
     media: usize,
     detail: usize,
     narrow: usize,
+    topic: usize,
     trip_panel: FocusHandle,
     detail_panel: FocusHandle,
 }
@@ -40,6 +55,7 @@ impl TabsPage {
             media: 1,
             detail: 0,
             narrow: 0,
+            topic: 0,
             trip_panel: cx.focus_handle().tab_stop(true),
             detail_panel: cx.focus_handle().tab_stop(true),
         }
@@ -136,6 +152,23 @@ impl Render for TabsPage {
                             .map(|(index, name)| Tab::new(*name, index, *name)),
                     )
                     .w(px(240.)),
+            )
+            .child(label(&theme, "scrollable", "Scrollable, narrowed to 480px"))
+            .child(
+                TabRow::new("topics", Some(self.topic))
+                    .layout(TabRowLayout::Scrollable)
+                    .aria_label("Topics")
+                    .on_change(cx.listener(|this, topic: &usize, _, cx| {
+                        this.topic = *topic;
+                        cx.notify();
+                    }))
+                    .tabs(
+                        TOPICS
+                            .iter()
+                            .enumerate()
+                            .map(|(index, name)| Tab::new(*name, index, *name)),
+                    )
+                    .w(px(480.)),
             )
     }
 }

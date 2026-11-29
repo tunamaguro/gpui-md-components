@@ -1,6 +1,7 @@
 // Ported from Jetpack Compose Material 3 (https://android.googlesource.com/platform/frameworks/support)
 // Source: compose/material3/material3/src/commonMain/kotlin/androidx/compose/material3/Tab.kt
-//         (ファイル末尾の private と internal な定数)、TabRow.kt (`TabRowImpl`、`TabRowDefaults.PrimaryIndicator`)
+//         (ファイル末尾の private と internal な定数)、TabRow.kt (`TabRowImpl`、`TabRowDefaults.PrimaryIndicator`、
+//         `TabRowDefaults.ScrollableTabRowMinTabWidth`、`TabRowDefaults.ScrollableTabRowEdgeStartPadding`)
 //         @ 2a941dd11aabd9bb7d2016ed159764b220117c20
 // Copyright 2022 The Android Open Source Project. Licensed under the Apache License, Version 2.0.
 //
@@ -28,6 +29,10 @@ pub const DOUBLE_LINE_TEXT_BASELINE_WITH_ICON: Dp = Dp(6.0);
 pub const ICON_DISTANCE_FROM_BASELINE: Sp = Sp(20.0);
 /// Primary のインジケーターの最小の幅。`TabRowImpl` がタブの内容の幅に課す最小値
 pub const PRIMARY_INDICATOR_MIN_WIDTH: Dp = Dp(24.0);
+/// スクロールする並びのタブの最小の幅。`ScrollableTabRowMinTabWidth`
+pub const SCROLLABLE_TAB_ROW_MIN_TAB_WIDTH: Dp = Dp(90.0);
+/// スクロールする並びの、両端のタブの外に空ける幅。`ScrollableTabRowEdgeStartPadding`
+pub const SCROLLABLE_TAB_ROW_EDGE_PADDING: Dp = Dp(52.0);
 /// フォーカスリングの角丸の半径。Material Web の `md-focus-ring` の `shape`
 pub const FOCUS_RING_CORNER_RADIUS: Dp = Dp(8.0);
 /// 選ばれたタブで、インジケーターの上端からフォーカスリングの下端までの距離。

@@ -1,7 +1,8 @@
 // 寸法・色・タブの内容の配置・インジケーターの大きさと動き・内容の色の切り替えは Jetpack Compose Material 3 から移植している
 // (https://android.googlesource.com/platform/frameworks/support)
 // Source: compose/material3/material3/src/commonMain/kotlin/androidx/compose/material3/TabRow.kt
-//         (`PrimaryTabRow`、`SecondaryTabRow`、`TabRowImpl`、`TabRowDefaults`、`TabIndicatorOffsetNode`)、
+//         (`PrimaryTabRow`、`SecondaryTabRow`、`TabRowImpl`、`TabRowDefaults`、`TabIndicatorOffsetNode`、
+//         `ScrollableTabRowWithSubcomposeImpl`、`ScrollableTabData`)、
 //         Tab.kt (`Tab`、`TabTransition`、`TabBaselineLayout`、`placeTextAndIcon`)
 //         @ 2a941dd11aabd9bb7d2016ed159764b220117c20
 // Copyright 2022 The Android Open Source Project. Licensed under the Apache License, Version 2.0.
@@ -15,9 +16,9 @@
 
 use gpui::{
     AnimationExt, AnyElement, App, ElementId, FocusHandle, Hsla, InteractiveElement, Interactivity,
-    IntoElement, ParentElement, Pixels, Refineable, RenderOnce, SharedString, SpringAnimation,
-    StatefulInteractiveElement, StyleRefinement, Styled, Window, canvas, div,
-    prelude::FluentBuilder, px, relative, size, svg,
+    IntoElement, ParentElement, Pixels, Refineable, RenderOnce, ScrollHandle, SharedString,
+    SpringAnimation, StatefulInteractiveElement, StyleRefinement, Styled, Window, canvas, div,
+    point, prelude::FluentBuilder, px, relative, size, svg,
 };
 use gpui_headless::tabs::{Tab as HeadlessTab, TabList, TabPanel as HeadlessTabPanel};
 
@@ -45,9 +46,21 @@ pub enum TabRowVariant {
     Secondary,
 }
 
+/// タブの並べ方
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum TabRowLayout {
+    /// タブを同じ幅で並びの幅いっぱいに並べる
+    #[default]
+    Fixed,
+    /// タブをラベルに左右の余白を足した幅 (最小 90dp) で左から並べ、両端に 52dp を空ける。ラベルは折り返さない。
+    /// 並びの幅に収まらなければ横にスクロールし、最初の表示と選ばれたタブが変わったときに、
+    /// そのタブをできるだけ並びの中央に置くようスクロールする。フォーカスが別のタブに移ると、そのタブが見えるようスクロールする
+    Scrollable,
+}
+
 /// MD3 のタブの並び
 ///
-/// タブを同じ幅で横に並べ、選ばれているタブをインジケーターと内容の色で示す。
+/// タブを横に並べ、選ばれているタブをインジケーターと内容の色で示す。並べ方は [`TabRow::layout`] で決める。
 /// 選ばれたタブの内容は、呼び出し側が [`TabPanel`] に入れて並びの外に表示する。
 /// 状態 (選ばれているタブの値) は呼び出し側が持ち、[`TabRow::new`] に毎回渡す。並び自身は状態を変えない。
 /// タブは [`TabRow::tab`] で加え、加えた順に左から並ぶ
@@ -70,6 +83,7 @@ pub struct TabRow<T: PartialEq + 'static> {
     id: ElementId,
     selected: Option<T>,
     variant: TabRowVariant,
+    layout: TabRowLayout,
     on_change: Option<ChangeHandler<T>>,
     aria_label: Option<SharedString>,
     tabs: Vec<Tab<T>>,
@@ -87,6 +101,7 @@ impl<T: PartialEq + 'static> TabRow<T> {
             id: id.into(),
             selected,
             variant: TabRowVariant::default(),
+            layout: TabRowLayout::default(),
             on_change: None,
             aria_label: None,
             tabs: Vec::new(),
@@ -98,6 +113,12 @@ impl<T: PartialEq + 'static> TabRow<T> {
     /// 並びの種類を `variant` にする
     pub fn variant(mut self, variant: TabRowVariant) -> Self {
         self.variant = variant;
+        self
+    }
+
+    /// タブの並べ方を `layout` にする。既定は [`TabRowLayout::Fixed`]
+    pub fn layout(mut self, layout: TabRowLayout) -> Self {
+        self.layout = layout;
         self
     }
 
@@ -173,14 +194,93 @@ impl<T: PartialEq + 'static> RenderOnce for TabRow<T> {
         let tab_width = window.with_element_namespace(self.id.clone(), |window| {
             window.use_keyed_state("tab-width", cx, |_, _| None::<Pixels>)
         });
+        let scrollable = self.layout == TabRowLayout::Scrollable;
+        // スクロールする並びのタブは幅に上限が無く、ラベルを折り返さない
         let label_space = tab_width
             .read(cx)
+            .filter(|_| !scrollable)
             .map(|width| width - dp(supplement::tabs::HORIZONTAL_TEXT_PADDING) * 2.0);
+        let edge = dp(supplement::tabs::SCROLLABLE_TAB_ROW_EDGE_PADDING);
+        // スクロールする並びのスクロールの位置、最後に中央へ寄せたタブ、最後に見えるようにしたフォーカスのあるタブ、
+        // 前の描画で並べたタブの数
+        let (scroll, centered, revealed, laid_out) =
+            window.with_element_namespace(self.id.clone(), |window| {
+                (
+                    window
+                        .use_keyed_state("scroll", cx, |_, _| ScrollHandle::new())
+                        .read(cx)
+                        .clone(),
+                    window.use_keyed_state("centered", cx, |_, _| None::<usize>),
+                    window.use_keyed_state("revealed", cx, |_, _| None::<usize>),
+                    window.use_keyed_state("laid-out", cx, |_, _| None::<usize>),
+                )
+            });
+        // 前の描画でレイアウトしたタブの、内容の左端からの位置と幅。スクロールする箱の先頭の子は端の余白で、
+        // タブは 2 番目の子から並ぶ。タブの数が変わった直後は、前の描画の子とタブが対応しないため使わない
+        let laid_out_bounds = {
+            let scroll = scroll.clone();
+            move || {
+                let origin = scroll.bounds().left();
+                (0..count)
+                    .filter_map(|index| scroll.bounds_for_item(index + 1))
+                    .map(|bounds| (bounds.left() - origin, bounds.size.width))
+                    .collect::<Vec<_>>()
+            }
+        };
+        let tab_bounds = (scrollable && *laid_out.read(cx) == Some(count))
+            .then(&laid_out_bounds)
+            .filter(|bounds| bounds.len() == count);
+        let variant = self.variant;
+        let indicator_height = dp(primary::ACTIVE_INDICATOR_HEIGHT);
+        let indicator_color = theme.color(primary::ACTIVE_INDICATOR_COLOR);
+        // インジケーターは選ばれたタブの下端に置き、位置と幅を DefaultSpatial のバネで動かす
+        let spatial = theme.spring(MotionSchemeKey::DefaultSpatial);
+        // タブの幅の、高さがインジケーターの箱。`animate` ならラベルの幅の変化をバネで動かす
+        let indicator_slot = |label_width: Pixels, animate: bool| {
+            let slot = div().h(indicator_height);
+            match variant {
+                // Compose の Primary のインジケーターは、タブの幅から左右の余白を除いた幅を上限とするラベルの幅で、
+                // 最小 24dp にしてタブの中央に置く
+                TabRowVariant::Primary => {
+                    let min_width = dp(supplement::tabs::PRIMARY_INDICATOR_MIN_WIDTH);
+                    let radii = shape_radii(
+                        primary::ACTIVE_INDICATOR_SHAPE,
+                        size(min_width, indicator_height),
+                    );
+                    let bar = div()
+                        .flex_none()
+                        .h_full()
+                        .min_w(min_width)
+                        .max_w_full()
+                        .rounded_tl(radii.top_left)
+                        .rounded_tr(radii.top_right)
+                        .rounded_br(radii.bottom_right)
+                        .rounded_bl(radii.bottom_left)
+                        .bg(indicator_color);
+                    let bar = if animate {
+                        bar.with_spring(
+                            "indicator-width",
+                            SpringAnimation::new(spatial).to(label_width),
+                            |this, width| this.w(width),
+                        )
+                        .into_any_element()
+                    } else {
+                        bar.w(label_width).into_any_element()
+                    };
+                    slot.flex()
+                        .justify_center()
+                        .px(dp(supplement::tabs::HORIZONTAL_TEXT_PADDING))
+                        .child(bar)
+                }
+                TabRowVariant::Secondary => slot.bg(indicator_color),
+            }
+        };
 
         // 同じ値のタブが複数あっても、支援技術に公開する状態と同じく最初のタブだけを選ばれた見た目にする
         let mut selected = self.selected.as_ref();
         // 選ばれたタブの位置と、ラベルの幅
         let mut indicator = None;
+        let mut focused_index = None;
         let tabs: Vec<_> = self
             .tabs
             .into_iter()
@@ -208,6 +308,9 @@ impl<T: PartialEq + 'static> RenderOnce for TabRow<T> {
                 }
                 let focus_handle = tab.focus_handle(&self.id, window, cx);
                 let focused = focus_handle.is_focused(window);
+                if focused {
+                    focused_index = Some(index);
+                }
                 let focus_visible = gpui_headless::is_focus_visible(&focus_handle, window, cx);
                 let active_color = theme.color(active);
                 let rest_color = theme.color(if focused { inactive_hover } else { inactive });
@@ -232,6 +335,7 @@ impl<T: PartialEq + 'static> RenderOnce for TabRow<T> {
                     .debug_selector(|| format!("md3-tab-label-{index}"))
                     .px(dp(supplement::tabs::HORIZONTAL_TEXT_PADDING))
                     .text_center()
+                    .when(scrollable, |this| this.whitespace_nowrap())
                     .child(tab.label.clone());
                 let icon = tab.icon;
                 // 内容の色は、選ばれると DefaultEffects、選ばれなくなると FastEffects のバネで変える (`TabTransition`)
@@ -297,16 +401,20 @@ impl<T: PartialEq + 'static> RenderOnce for TabRow<T> {
                         style.bg(active_color.opacity(state::HOVER_STATE_LAYER_OPACITY))
                     });
 
-                let mut headless = HeadlessTab::new(tab.id, tab.value)
+                let headless = HeadlessTab::new(tab.id, tab.value)
                     .track_focus(&focus_handle)
                     .aria_label(tab.label)
                     .group(GROUP)
                     .relative()
-                    .flex_none()
-                    .w(relative(1.0 / count as f32))
-                    .flex()
-                    .flex_col()
-                    .justify_center();
+                    .flex_none();
+                let mut headless = if scrollable {
+                    headless.min_w(dp(supplement::tabs::SCROLLABLE_TAB_ROW_MIN_TAB_WIDTH))
+                } else {
+                    headless.w(relative(1.0 / count as f32))
+                }
+                .flex()
+                .flex_col()
+                .justify_center();
                 headless.text_style().refine(&label_font);
                 // Material Web はリングをタブの内側に描き、選ばれたタブではインジケーターの上まで下端を上げる。
                 // Material Web の区切り線はタブの下に並ぶため、選ばれていないタブでも区切り線の上で止める
@@ -328,7 +436,23 @@ impl<T: PartialEq + 'static> RenderOnce for TabRow<T> {
                         .border(dp(focus_ring::WIDTH))
                         .border_color(theme.color(focus_ring::COLOR))
                 });
-                headless.child(state_layer).child(content).children(ring)
+                // スクロールする並びでタブの位置をまだ知らない描画では、インジケーターを選ばれたタブの中に置く
+                let fallback = indicator
+                    .filter(|&(selected, _)| {
+                        selected == index && scrollable && tab_bounds.is_none()
+                    })
+                    .map(|(_, label_width)| {
+                        indicator_slot(label_width, false)
+                            .absolute()
+                            .left_0()
+                            .right_0()
+                            .bottom_0()
+                    });
+                headless
+                    .child(state_layer)
+                    .child(content)
+                    .children(ring)
+                    .children(fallback)
             })
             .collect();
 
@@ -341,6 +465,37 @@ impl<T: PartialEq + 'static> RenderOnce for TabRow<T> {
             .min_h(min_height)
             .bg(theme.color(container));
         outer.style().refine(&self.style);
+        let selected_index = indicator.map(|(index, _)| index);
+        if scrollable && *centered.read(cx) != selected_index {
+            match &tab_bounds {
+                // 選ばれたタブを並びの中央に置くようスクロールする (`calculateTabOffset`)。
+                // 両端では中央まで寄せられないため、スクロールできる範囲に収める
+                Some(bounds) => {
+                    centered.update(cx, |centered, _| *centered = selected_index);
+                    if let Some(&(left, width)) = selected_index.and_then(|index| bounds.get(index))
+                    {
+                        let visible = scroll.bounds().size.width;
+                        let total =
+                            bounds.last().map_or(px(0.), |&(left, width)| left + width) + edge;
+                        let offset = (left - (visible - width) / 2.0)
+                            .clamp(px(0.), (total - visible).max(px(0.)));
+                        scroll.set_offset(point(-offset, scroll.offset().y));
+                    }
+                }
+                // 位置を知るまでは、選ばれたタブが見えるようにだけスクロールする
+                None => {
+                    if let Some(index) = selected_index {
+                        scroll.scroll_to_item(index + 1);
+                    }
+                }
+            }
+        }
+        if scrollable && *revealed.read(cx) != focused_index {
+            revealed.update(cx, |revealed, _| *revealed = focused_index);
+            if let Some(index) = focused_index {
+                scroll.scroll_to_item(index + 1);
+            }
+        }
         let list = TabList::new(self.id, self.selected)
             .when_some(self.aria_label, |this, label| this.aria_label(label))
             .when_some(self.on_change, |this, on_change| this.on_change(on_change))
@@ -348,7 +503,10 @@ impl<T: PartialEq + 'static> RenderOnce for TabRow<T> {
             .flex()
             .w_full()
             .flex_grow_1()
-            .min_h(min_height);
+            .min_h(min_height)
+            .when(scrollable, |this| {
+                this.overflow_x_scroll().track_scroll(&scroll)
+            });
         let divider = div()
             .absolute()
             .left_0()
@@ -356,80 +514,90 @@ impl<T: PartialEq + 'static> RenderOnce for TabRow<T> {
             .bottom_0()
             .h(dp(divider::THICKNESS))
             .bg(theme.color(divider::COLOR));
-        let measure = canvas(
-            move |bounds, window, cx| {
-                let width = Some(bounds.size.width / count.max(1) as f32);
-                if *tab_width.read(cx) != width {
-                    tab_width.update(cx, |tab_width, _| *tab_width = width);
-                    // 測った幅で描き直す
-                    window.request_animation_frame();
-                }
-            },
-            |_, _, _, _| {},
-        )
-        .absolute()
-        .size_full();
-        let indicator = indicator.map(|(index, label_width)| {
-            let indicator_height = dp(primary::ACTIVE_INDICATOR_HEIGHT);
-            let color = theme.color(primary::ACTIVE_INDICATOR_COLOR);
-            // インジケーターは選ばれたタブの下端に置き、位置と幅を DefaultSpatial のバネで動かす
-            let spatial = theme.spring(MotionSchemeKey::DefaultSpatial);
-            let slot = div()
-                .absolute()
-                .bottom_0()
-                .w(relative(1.0 / count as f32))
-                .h(indicator_height);
-            let slot = match self.variant {
-                // Compose の Primary のインジケーターは、タブの幅から左右の余白を除いた幅を上限とするラベルの幅で、
-                // 最小 24dp にしてタブの中央に置く
-                TabRowVariant::Primary => {
-                    let min_width = dp(supplement::tabs::PRIMARY_INDICATOR_MIN_WIDTH);
-                    let radii = shape_radii(
-                        primary::ACTIVE_INDICATOR_SHAPE,
-                        size(min_width, indicator_height),
-                    );
-                    let bar = div()
-                        .flex_none()
-                        .h_full()
-                        .min_w(min_width)
-                        .max_w_full()
-                        .rounded_tl(radii.top_left)
-                        .rounded_tr(radii.top_right)
-                        .rounded_br(radii.bottom_right)
-                        .rounded_bl(radii.bottom_left)
-                        .bg(color);
-                    // 幅は上限に収めてからバネに渡す。タブの幅をまだ測っていない最初の描画では、上限をレイアウトで課し、
-                    // バネは測った後の描画で上限に収めた幅から始める
-                    let bar = if label_space.is_some() {
-                        bar.with_spring(
-                            "indicator-width",
-                            SpringAnimation::new(spatial).to(label_width),
-                            |this, width| this.w(width),
-                        )
-                        .into_any_element()
-                    } else {
-                        bar.w(label_width).into_any_element()
-                    };
-                    slot.flex()
-                        .justify_center()
-                        .px(dp(supplement::tabs::HORIZONTAL_TEXT_PADDING))
-                        .child(bar)
-                }
-                TabRowVariant::Secondary => slot.bg(color),
-            };
-            slot.with_spring(
-                "indicator-position",
-                SpringAnimation::new(spatial).to(index as f32),
-                move |this, position| this.left(relative(position / count as f32)),
+        let measure = {
+            let used = tab_bounds.clone();
+            canvas(
+                move |bounds, window, cx| {
+                    let width = Some(bounds.size.width / count.max(1) as f32);
+                    if *tab_width.read(cx) != width {
+                        tab_width.update(cx, |tab_width, _| *tab_width = width);
+                        // 測った幅で描き直す
+                        window.request_animation_frame();
+                    }
+                    if !scrollable {
+                        return;
+                    }
+                    // スクロールする箱は子より先に prepaint し、この描画のレイアウトでの子の位置を記録している。
+                    // 描画に使った位置と違えば、この位置で描き直す
+                    if *laid_out.read(cx) != Some(count) {
+                        laid_out.update(cx, |laid_out, _| *laid_out = Some(count));
+                    }
+                    if used.as_ref() != Some(&laid_out_bounds()) {
+                        window.request_animation_frame();
+                    }
+                },
+                |_, _, _, _| {},
             )
+            .absolute()
+            .size_full()
+        };
+        let indicator = indicator.and_then(|(index, label_width)| match &tab_bounds {
+            // スクロールする並びのインジケーターは、タブの位置と幅もバネで動かす
+            Some(bounds) => bounds.get(index).map(|&(left, width)| {
+                div()
+                    .absolute()
+                    .bottom_0()
+                    .child(indicator_slot(label_width, true).with_spring(
+                        "scrollable-indicator-width",
+                        SpringAnimation::new(spatial).to(width),
+                        |this, width| this.w(width),
+                    ))
+                    .with_spring(
+                        "scrollable-indicator-left",
+                        SpringAnimation::new(spatial).to(left),
+                        |this, left| this.left(left),
+                    )
+                    .into_any_element()
+            }),
+            None if scrollable => None,
+            // 幅は上限に収めてからバネに渡す。タブの幅をまだ測っていない最初の描画では、上限をレイアウトで課し、
+            // バネは測った後の描画で上限に収めた幅から始める
+            None => Some(
+                indicator_slot(label_width, label_space.is_some())
+                    .absolute()
+                    .bottom_0()
+                    .w(relative(1.0 / count as f32))
+                    .with_spring(
+                        "indicator-position",
+                        SpringAnimation::new(spatial).to(index as f32),
+                        move |this, position| this.left(relative(position / count as f32)),
+                    )
+                    .into_any_element(),
+            ),
         });
+        // スクロールする並びの両端に空ける幅
+        let edge_space = || scrollable.then(|| div().flex_none().w(edge));
+        let list = list
+            .children(edge_space())
+            .items(tabs)
+            .children(edge_space())
+            .child(measure);
         // Compose の `TabRowImpl` と同じく、タブ・区切り線・インジケーターの順に重ねる
-        outer.child(
-            list.items(tabs)
-                .child(measure)
-                .child(divider)
-                .children(indicator),
-        )
+        if scrollable {
+            // 区切り線はスクロールで動かず並びの幅いっぱいに引くよう、スクロールする箱の外の、箱より前に置く。
+            // このためタブの状態レイヤーは区切り線の上に重なる
+            outer.child(
+                div()
+                    .relative()
+                    .flex()
+                    .flex_col()
+                    .flex_grow_1()
+                    .child(divider)
+                    .child(list.children(indicator)),
+            )
+        } else {
+            outer.child(list.child(divider).children(indicator))
+        }
     }
 }
 
@@ -937,5 +1105,215 @@ mod tests {
         // 並びは選ばれた値を変えないため、フォーカスだけが選ばれていないタブへ移る。区切り線の 1dp だけ上げる
         cx.simulate_keystrokes("right");
         assert_eq!(rings(cx, ring), vec![((200.0, 0.0, 200.0, 47.0), 8.0)]);
+    }
+
+    /// 最小の幅に収まる短いラベル
+    const SHORT: [&str; 10] = ["T0", "T1", "T2", "T3", "T4", "T5", "T6", "T7", "T8", "T9"];
+
+    /// 幅 400 の親に置いた、Secondary のスクロールする並び
+    struct ScrollRowView {
+        selected: usize,
+        labels: &'static [&'static str],
+        /// 選ぶよう求められたタブを選ぶか
+        follow: bool,
+    }
+
+    impl Render for ScrollRowView {
+        fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div().w(px(400.)).child(
+                TabRow::new("row", Some(self.selected))
+                    .variant(TabRowVariant::Secondary)
+                    .layout(TabRowLayout::Scrollable)
+                    .aria_label("Tabs")
+                    .on_change(cx.listener(|this, value: &usize, _, cx| {
+                        if this.follow {
+                            this.selected = *value;
+                            cx.notify();
+                        }
+                    }))
+                    .tabs(
+                        self.labels
+                            .iter()
+                            .enumerate()
+                            .map(|(index, label)| Tab::new(index, index, *label)),
+                    ),
+            )
+        }
+    }
+
+    fn add_scroll_row(
+        cx: &mut TestAppContext,
+        view: ScrollRowView,
+        reduce_motion: bool,
+    ) -> (gpui::Entity<ScrollRowView>, &mut VisualTestContext) {
+        cx.update(crate::init);
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            cx.init_md3_theme(window);
+            cx.set_reduce_motion(reduce_motion);
+            view
+        });
+        cx.simulate_mouse_move(point(px(900.), px(900.)), None, Modifiers::none());
+        (view, cx)
+    }
+
+    /// 次のフレームを描く。タブを測る描画、測った位置でスクロールする描画、スクロールした位置で描く描画が続く
+    fn settle(cx: &mut VisualTestContext) {
+        for _ in 0..3 {
+            cx.update(|window, cx| window.simulate_next_frame(cx));
+            cx.run_until_parked();
+        }
+    }
+
+    /// インジケーターの左端と幅
+    fn indicator(cx: &mut VisualTestContext) -> Vec<(f32, f32)> {
+        let color = cx.update(|_, cx| cx.md3_theme().color(primary::ACTIVE_INDICATOR_COLOR));
+        filled(cx, color.into())
+            .into_iter()
+            .map(|((x, _, width, _), _)| (x, width))
+            .collect()
+    }
+
+    #[gpui::test]
+    fn スクロールする並びは最小幅のタブを端を空けて並べ_選ばれたタブを中央に寄せる(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = add_scroll_row(
+            cx,
+            ScrollRowView {
+                selected: 5,
+                labels: &SHORT,
+                follow: true,
+            },
+            true,
+        );
+        settle(cx);
+        // タブは最小の 90 で、5 番目の左端は 52 + 90 * 5 = 502。中央に置くと 502 - (400 - 90) / 2 = 347 だけスクロールする
+        assert_eq!(indicator(cx), [(502. - 347., 90.)]);
+        for (selected, expected) in [
+            // 先頭は中央まで寄せられず、スクロールしない
+            (0, 52.),
+            // 末尾はスクロールできる範囲 52 * 2 + 900 - 400 = 604 で止まる
+            (9, 52. + 810. - 604.),
+        ] {
+            view.update(cx, |view, cx| {
+                view.selected = selected;
+                cx.notify();
+            });
+            settle(cx);
+            assert_eq!(indicator(cx), [(expected, 90.)], "{selected} 番目");
+        }
+    }
+
+    #[gpui::test]
+    fn スクロールする並びはタブの位置を知る前の描画でもインジケーターを描く(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(crate::init);
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            cx.init_md3_theme(window);
+            ScrollRowView {
+                selected: 1,
+                labels: &SHORT,
+                follow: true,
+            }
+        });
+        assert_eq!(indicator(cx), [(52. + 90., 90.)]);
+        settle(cx);
+        assert_eq!(indicator(cx), [(52. + 90., 90.)]);
+    }
+
+    #[gpui::test]
+    fn スクロールする並びはフォーカスが移ったタブが見えるようスクロールする(
+        cx: &mut TestAppContext,
+    ) {
+        let (_, cx) = add_scroll_row(
+            cx,
+            ScrollRowView {
+                selected: 0,
+                labels: &SHORT,
+                follow: false,
+            },
+            true,
+        );
+        settle(cx);
+        // 選ばれたタブに Tab で入り、選ばれたタブを変えずに末尾のタブへフォーカスを移す
+        cx.update(|window, _| window.activate_window());
+        cx.simulate_keystrokes("tab");
+        settle(cx);
+        // フォーカスリングの左端と右端。すべてがスクロールで隠れたリングは描かれない
+        let ring = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                let color = cx.md3_theme().color(focus_ring::COLOR);
+                let scale = window.scale_factor();
+                let mut rings = window
+                    .painted_quads()
+                    .into_iter()
+                    .filter(|quad| quad.border_widths.top.0 > 0.0 && quad.border_color == color)
+                    .map(|quad| (quad.bounds.left().0 / scale, quad.bounds.right().0 / scale))
+                    .collect::<Vec<_>>();
+                // gpui はリングの枠を同じ矩形の複数の四角形に分けて描く
+                rings.dedup();
+                rings
+            })
+        };
+        // 先頭のタブは端の 52 の後ろに置かれる
+        let [(left, _)] = ring(cx)[..] else {
+            panic!("先頭のタブにリングを描く")
+        };
+        assert!(left >= 52.);
+        cx.simulate_keystrokes("end");
+        settle(cx);
+        let [(left, right)] = ring(cx)[..] else {
+            panic!("末尾のタブのリングが見える")
+        };
+        assert!(
+            0. <= left && right <= 400.,
+            "リングが並びに収まる: {left}..{right}"
+        );
+    }
+
+    #[gpui::test]
+    fn スクロールする並びのインジケーターは選ばれたタブの幅になる(
+        cx: &mut TestAppContext,
+    ) {
+        const LABELS: [&str; 2] = ["T", "A much longer label for the tab"];
+        let (view, cx) = add_scroll_row(
+            cx,
+            ScrollRowView {
+                selected: 0,
+                labels: &LABELS,
+                follow: true,
+            },
+            true,
+        );
+        settle(cx);
+        // 書体の無い環境 (nix のビルド) では文字の幅が 0 になり、タブの幅に差が出ない
+        let line = cx.update(|window, _| {
+            let style = window.text_style();
+            window.text_system().shape_line(
+                LABELS[1].into(),
+                px(14.),
+                &[style.to_run(LABELS[1].len())],
+                None,
+            )
+        });
+        if line.width / px(1.) == 0. {
+            eprintln!("skipped: no font is available to measure labels");
+            return;
+        }
+        assert_eq!(indicator(cx), [(52., 90.)]);
+        view.update(cx, |view, cx| {
+            view.selected = 1;
+            cx.notify();
+        });
+        settle(cx);
+        let [(left, width)] = indicator(cx)[..] else {
+            panic!("インジケーターは 1 つ")
+        };
+        assert!(
+            0. <= left && left + width <= 400.,
+            "インジケーターが見える: {left}"
+        );
+        assert!(width > 90., "長いラベルのタブは最小の幅より広い: {width}");
     }
 }
