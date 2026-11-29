@@ -168,7 +168,7 @@ pub use badge::{Badge, BadgeColors, BadgedBox};
 #[cfg(feature = "bottom-app-bar")]
 pub use bottom_app_bar::BottomAppBar;
 #[cfg(feature = "bottom-sheet")]
-pub use bottom_sheet::ModalBottomSheet;
+pub use bottom_sheet::{BottomSheetValue, ModalBottomSheet, StandardBottomSheet};
 #[cfg(feature = "button")]
 pub use button::{
     Button, ButtonColors, ButtonShape, ButtonSize, ButtonVariant, ToggleButton, ToggleButtonColors,
