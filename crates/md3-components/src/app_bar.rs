@@ -401,8 +401,9 @@ impl RenderOnce for TopAppBar {
             .opacity(easing(supplement::TOP_TITLE_ALPHA_EASING)(fraction));
             let color_fraction =
                 easing(supplement::CONTAINER_COLOR_EASING)(fraction).clamp(0.0, 1.0);
+            // 中の要素の id を折りたたまないバーと揃え、振る舞いを切り替えても状態を保つ
             let mut bar = div()
-                .id(self.id)
+                .id("container")
                 .w_full()
                 .flex()
                 .flex_col()
@@ -417,7 +418,7 @@ impl RenderOnce for TopAppBar {
                     .h(collapsed_height),
                 );
             bar.style().refine(&self.style);
-            return bar.into_any_element();
+            return div().id(self.id).w_full().child(bar).into_any_element();
         }
 
         // バネの要素がバーの id を持つため、中の要素には固定の id を付ける。
@@ -587,8 +588,7 @@ impl RenderOnce for TopAppBarScaffold {
         let content_focus_visible = gpui_headless::is_focus_visible(&content_focus, window, cx);
         // 内容の要素はスクロールの範囲を超えた位置を prepaint で戻すため、直前の prepaint で記録した最大量で抑える
         let offset = (-scroll.offset().y.max(-scroll.max_offset().y)).max(px(0.));
-        // 直前の prepaint で記録した内容の領域の高さ。最初の描画では 0 だが、下の行の高さを初めて測ったときに
-        // 描き直すため、次の描画で決まる
+        // 直前の prepaint で記録した内容の領域の高さ。変わったときは下の行で測って描き直す
         let viewport = scroll.bounds().size.height;
         let label = self.bar.title.clone();
         let collapsing = self.behavior == TopAppBarScrollBehavior::ExitUntilCollapsed
@@ -602,11 +602,18 @@ impl RenderOnce for TopAppBarScaffold {
             let container = theme.color(app_bar::CONTAINER_COLOR);
             let scrolled_container = theme.color(app_bar::ON_SCROLL_CONTAINER_COLOR);
             let measure = canvas(
-                move |bounds, window, cx| {
-                    let height = Some(bounds.size.height);
-                    if *row_height.read(cx) != height {
-                        row_height.update(cx, |row_height, _| *row_height = height);
-                        window.request_animation_frame();
+                {
+                    let scroll = scroll.clone();
+                    move |bounds, window, cx| {
+                        let height = Some(bounds.size.height);
+                        if *row_height.read(cx) != height {
+                            row_height.update(cx, |row_height, _| *row_height = height);
+                            window.request_animation_frame();
+                        }
+                        // 内容の末尾の余白は内容の領域の高さから決めるため、高さが変わったら描き直す
+                        if scroll.bounds().size.height != viewport {
+                            window.request_animation_frame();
+                        }
                     }
                 },
                 |_, _, _, _| {},
@@ -644,7 +651,8 @@ impl RenderOnce for TopAppBarScaffold {
             .size_full()
             .flex()
             .flex_col()
-            .child(div().flex_none().child(bar))
+            // バーと内容の中の要素の id がぶつからないよう、それぞれ別の id の下に置く
+            .child(div().id("bar").flex_none().child(bar))
             .child(
                 div()
                     .relative()
@@ -1034,16 +1042,19 @@ mod tests {
     struct ScaffoldView {
         behavior: TopAppBarScrollBehavior,
         content: f32,
+        height: f32,
     }
 
     impl Render for ScaffoldView {
         fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-            TopAppBarScaffold::new(
-                "scaffold",
-                TopAppBar::new("bar", "Title").variant(TopAppBarVariant::Large),
+            div().h(px(self.height)).child(
+                TopAppBarScaffold::new(
+                    "scaffold",
+                    TopAppBar::new("bar", "Title").variant(TopAppBarVariant::Large),
+                )
+                .scroll_behavior(self.behavior)
+                .child(div().flex_none().h(px(self.content)).bg(gpui::red())),
             )
-            .scroll_behavior(self.behavior)
-            .child(div().flex_none().h(px(self.content)).bg(gpui::red()))
         }
     }
 
@@ -1056,7 +1067,11 @@ mod tests {
         let (view, cx) = cx.add_window_view(move |window, cx| {
             cx.init_md3_theme(window);
             cx.set_reduce_motion(true);
-            ScaffoldView { behavior, content }
+            ScaffoldView {
+                behavior,
+                content,
+                height: 1080.,
+            }
         });
         frame(cx);
         frame(cx);
@@ -1070,7 +1085,7 @@ mod tests {
 
     fn wheel(cx: &mut VisualTestContext, y: f32) {
         cx.simulate_event(gpui::ScrollEvent {
-            position: gpui::point(px(500.), px(500.)),
+            position: gpui::point(px(500.), px(200.)),
             delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(y))),
             ..Default::default()
         });
@@ -1194,6 +1209,37 @@ mod tests {
         assert_eq!(content_top(cx), 64.);
         wheel(cx, 3000.);
         assert_eq!(top_row_color(cx), Some(container));
+    }
+
+    #[gpui::test]
+    fn 折りたたんだ後に領域が広がると_スクロールの位置に合わせて広げる(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = open_scaffold(cx, TopAppBarScrollBehavior::ExitUntilCollapsed, 100.);
+        let scrolled = cx.update(|_, cx| cx.md3_theme().color(ColorRole::SurfaceContainer));
+        view.update(cx, |view, cx| {
+            view.height = 400.;
+            cx.notify();
+        });
+        frame(cx);
+        frame(cx);
+        let row_height = expanded_row_height(cx);
+        wheel(cx, -1000.);
+        assert_eq!(top_row_color(cx), Some(scrolled));
+        // 広がった分だけ余白が足りず、スクロールの位置が戻って下の行が半分見える。
+        // 内容はまだ領域に収まらないため、スクロールできるかは変わらない
+        view.update(cx, |view, cx| {
+            view.height = 400. + row_height / 2.;
+            cx.notify();
+        });
+        frame(cx);
+        frame(cx);
+        assert_eq!(content_top(cx), 64. + row_height / 2.);
+        assert_ne!(
+            top_row_color(cx),
+            Some(scrolled),
+            "下の行が見える間は折りたたみきった色にしないこと"
+        );
     }
 
     #[gpui::test]
