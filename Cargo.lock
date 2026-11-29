@@ -1873,6 +1873,7 @@ name = "gpui-headless"
 version = "0.1.0"
 dependencies = [
  "gpui",
+ "web-time",
 ]
 
 [[package]]
