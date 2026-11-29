@@ -290,70 +290,18 @@ impl RenderOnce for RangeSlider {
         let bounds = Rc::new(Cell::new(None));
         let inset = self.track_inset;
         let step_inset = self.step_inset;
-        // 段階の値の位置を step_inset の分だけ内側に寄せるときの段階の数。
-        // 範囲が段階で割り切れないときは、最後の段階から範囲の終わりまでも 1 段階と数える
-        let step_count = scale
-            .step
-            .filter(|_| step_inset > px(0.0) && scale.end > scale.start)
-            .map(|step| ((scale.end - scale.start) / step).ceil().max(1.0));
-        // 部品の中での値 `value` の位置
         let position_of = move |bounds: Bounds<Pixels>, value: f32| {
-            let fraction = if scale.end > scale.start {
-                (value - scale.start) / (scale.end - scale.start)
-            } else {
-                0.0
-            };
-            let (left, width) = (bounds.left() + inset, bounds.size.width - inset * 2.0);
-            if step_count.is_some() && fraction > 0.0 && fraction < 1.0 {
-                left + step_inset + (width - step_inset * 2.0) * fraction
-            } else {
-                left + width * fraction
-            }
+            scale.position_of(bounds, inset, step_inset, value)
         };
         // つまみ `thumb` を位置 `x` へ動かすときの値。段階の値の位置を寄せるときは、
-        // 段階の値とそのつまみの最小・最大の値のうち、位置が最も近い値にする
+        // 段階の値とそのつまみの最小・最大の値のうち、位置が最も近い値にする。
+        // 寄せないときの段階と上下限には、要求するときに合わせる (`nearest`)
         let value_at = move |bounds: Bounds<Pixels>, x: Pixels, thumb: RangeSliderThumb| {
-            let (left, width) = (bounds.left() + inset, bounds.size.width - inset * 2.0);
-            let Some((count, step)) = step_count.zip(scale.step) else {
-                let fraction = if width > px(0.0) {
-                    ((x - left) / width).clamp(0.0, 1.0)
-                } else {
-                    0.0
-                };
-                // 段階と上下限には、要求するときに合わせる (`nearest`)
-                return scale.start + (scale.end - scale.start) * fraction;
+            let limits = match thumb {
+                RangeSliderThumb::Start => scale.start..=high,
+                RangeSliderThumb::End => low..=scale.end,
             };
-            // 位置から段階の番号の見当を付け、その前後と範囲の両端から最も近い位置の値を選ぶ。
-            // 番号は細かい段階でもあふれないよう f32 で扱う
-            let inner = width - step_inset * 2.0;
-            let guess = if inner > px(0.0) {
-                ((x - left - step_inset) / inner * count)
-                    .round()
-                    .clamp(0.0, count)
-            } else {
-                0.0
-            };
-            let value = |index: f32| (scale.start + step * index.clamp(0.0, count)).min(scale.end);
-            let (min, max) = match thumb {
-                RangeSliderThumb::Start => (scale.start, high),
-                RangeSliderThumb::End => (low, scale.end),
-            };
-            [
-                scale.start,
-                scale.end,
-                min,
-                max,
-                value(guess - 1.0),
-                value(guess),
-                value(guess + 1.0),
-            ]
-            .into_iter()
-            .filter(|value| (min..=max).contains(value))
-            .min_by(|a, b| {
-                f32::from((position_of(bounds, *a) - x).abs())
-                    .total_cmp(&f32::from((position_of(bounds, *b) - x).abs()))
-            })
-            .unwrap_or(scale.start)
+            scale.value_at(bounds, inset, step_inset, x, limits)
         };
 
         let thumbs = [

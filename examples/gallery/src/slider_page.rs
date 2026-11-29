@@ -144,7 +144,16 @@ impl Render for SliderPage {
                             label(
                                 &theme,
                                 label_id,
-                                format!("{name} with icon: {:.2}", self.sized[index]),
+                                format!(
+                                    "{name}{}: {:.2}",
+                                    // アイコンは Medium 以上の大きさだけが描く
+                                    if matches!(size, SliderSize::XSmall | SliderSize::Small) {
+                                        ""
+                                    } else {
+                                        " with icon"
+                                    },
+                                    self.sized[index]
+                                ),
                             )
                             .into_any_element(),
                             Slider::new(("sized", index), self.sized[index])

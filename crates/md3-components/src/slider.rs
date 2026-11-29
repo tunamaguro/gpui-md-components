@@ -8,7 +8,7 @@
 // フォーカスリングをつまみの外側に描くことは Material Web に合わせている
 // (https://github.com/material-components/material-web)
 // Source: slider/internal/slider.ts (つまみの中の `md-focus-ring`) @ de5470f
-// トラックの中のアイコンの置き方と色は Compose のサンプル (`SliderWithTrackIconsSample`) に合わせている
+// トラックの中のアイコンの色と、区間に収まるかの判定は Compose のサンプル (`SliderWithTrackIconsSample`) に合わせている
 // Source: compose/material3/material3/samples/src/main/java/androidx/compose/material3/samples/SliderSamples.kt
 //         @ 2a941dd11aabd9bb7d2016ed159764b220117c20
 // トークンの値と版は md3-tokens の各ファイルにある
@@ -279,7 +279,9 @@ impl RenderOnce for Slider {
         let (value, fraction) = snap(self.value, start, end, steps);
         let dimensions = self.size.tokens();
         let kind = match self.variant {
-            SliderVariant::Standard => TrackKind::Standard,
+            SliderVariant::Standard => TrackKind::Standard {
+                shrink_corners: self.size != SliderSize::XSmall,
+            },
             SliderVariant::Centered => TrackKind::Centered,
         };
         let thumb_width = dp(tokens::HANDLE_WIDTH);
@@ -304,6 +306,8 @@ impl RenderOnce for Slider {
             })
             // ポインタの位置はトラックの範囲で値に対応させる (`SliderState` の thumbWidth / 2 から)
             .track_inset(thumb_width / 2.0)
+            // 段階の値の位置は、つまみと目盛りと同じく角丸の内側の範囲に置く (`value_inset`)
+            .step_inset(dp(dimensions.track_corner))
             .disabled(self.disabled)
             .track_focus(&focus_handle)
             .when_some(self.aria_label, |this, label| this.aria_label(label))
@@ -420,8 +424,9 @@ fn thumb(
 /// トラックの、有効な部分の範囲の決め方
 #[derive(Clone, Copy)]
 enum TrackKind {
-    /// 左端から値の位置まで
-    Standard,
+    /// 左端から値の位置まで。`shrink_corners` なら、段階が無いときに短い区間の角丸を縮めて描く
+    /// (角丸の半径を指定した `Track` の enableCornerShrinking)
+    Standard { shrink_corners: bool },
     /// 中央から値の位置まで (`CenteredTrack`)
     Centered,
     /// 割合 `start` の値の位置から値の位置まで (`RangeSlider` の `Track`)
@@ -429,7 +434,8 @@ enum TrackKind {
 }
 
 /// 割合 `fraction` の値を示すトラック (`drawTrack`)。スライダーの箱いっぱいに広げて描く。
-/// `icon` は大きさがアイコンの寸法を持つときだけ、[`TrackKind::Standard`] のトラックに描く
+/// `icon` は大きさがアイコンの寸法を持つときだけ、[`TrackKind::Standard`] のトラックに描く。
+/// 目盛りと終わりの印は、アイコンに重なるものを描かない
 fn track(
     kind: TrackKind,
     dimensions: SliderSizeTokens,
@@ -443,6 +449,13 @@ fn track(
     let corner = dp(dimensions.track_corner);
     let icon = icon.zip(dimensions.icon);
     let centered = matches!(kind, TrackKind::Centered);
+    let shrink_corners = matches!(
+        kind,
+        TrackKind::Centered
+            | TrackKind::Standard {
+                shrink_corners: true
+            }
+    );
     let range_start = match kind {
         TrackKind::Range { start } => Some(start),
         _ => None,
@@ -480,9 +493,9 @@ fn track(
             let value_end = position(fraction);
             let value_start = range_start.map(position);
             let center = width / 2.0;
-            // 中央から伸びるトラックは、短くなると角丸を縮めて描く (`CenteredTrack` の enableCornerShrinking)。
-            // 段階があれば縮めない (`drawTrack` の tickFractions.isNotEmpty())
-            let shrink = centered && steps == 0;
+            // 中央から伸びるトラックと角丸の半径を指定したトラックは、短くなると角丸を縮めて描く
+            // (`CenteredTrack` と `Track` の enableCornerShrinking)。段階があれば縮めない (`drawTrack` の tickFractions.isNotEmpty())
+            let shrink = shrink_corners && steps == 0;
             let pad = if shrink { Pixels::ZERO } else { corner };
             // 値の位置の左右に空ける幅。つまみの幅の半分と隙間の和。
             // 中央から伸びるトラックでは、値の位置が中央のどちら側かでつまみの無い側を隙間だけにする
@@ -544,6 +557,26 @@ fn track(
             } else {
                 value_end
             };
+            // アイコンは有効な部分の左端に、収まらなければ無効な部分の左端に、トラックの端から余白を空けて置く
+            let icon = icon.and_then(|(icon, (icon_size, padding))| {
+                let (icon_size, padding) = (dp(icon_size), dp(padding));
+                let fits = |from: Pixels, to: Pixels| icon_size < to - from - padding * 2.0;
+                let (x, color) = if fits(Pixels::ZERO, value_end - end_gap) {
+                    (padding, colors.active_tick)
+                } else if fits(inactive_start + end_gap, width) {
+                    (inactive_start + end_gap + padding, colors.inactive_tick)
+                } else {
+                    return None;
+                };
+                Some((icon, x, icon_size, color))
+            });
+            // 位置 `x` の点がアイコンに重なるか
+            let under_icon = |x: Pixels| {
+                let radius = dp(tokens::STOP_INDICATOR_SIZE) / 2.0;
+                icon.is_some_and(|(_, icon_x, icon_size, _)| {
+                    x + radius > icon_x && x - radius < icon_x + icon_size
+                })
+            };
             if inactive_start < width - end_gap - pad {
                 paint(
                     inactive_start + end_gap,
@@ -554,7 +587,9 @@ fn track(
                     window,
                 );
                 // 終わりの印は有効な部分のトラックの色で描く
-                dot(width - corner, colors.active_track, window);
+                if !under_icon(width - corner) {
+                    dot(width - corner, colors.active_track, window);
+                }
             }
             let (active_start, active_end, start_corner) = match value_start {
                 Some(value_start) => (value_start + start_gap, value_end - end_gap, inside_corner),
@@ -585,19 +620,6 @@ fn track(
                     window,
                 );
             }
-            // アイコンは有効な部分の左端に、収まらなければ無効な部分の左端に、トラックの端から余白を空けて置く
-            let icon = icon.and_then(|(icon, (icon_size, padding))| {
-                let (icon_size, padding) = (dp(icon_size), dp(padding));
-                let fits = |from: Pixels, to: Pixels| icon_size < to - from - padding * 2.0;
-                let (x, color) = if fits(Pixels::ZERO, value_end - end_gap) {
-                    (padding, colors.active_tick)
-                } else if fits(inactive_start + end_gap, width) {
-                    (inactive_start + end_gap + padding, colors.inactive_tick)
-                } else {
-                    return None;
-                };
-                Some((icon, x, icon_size, color))
-            });
             if let Some((icon, x, icon_size, color)) = icon {
                 let data = icon.svg().as_bytes();
                 // gpui の `svg().data()` と同じ規則で、SVG の内容からキャッシュの鍵を作る
@@ -636,9 +658,7 @@ fn track(
                 if (x - value_end).abs() <= value_gap
                     || (centered && (x - center).abs() <= center_gap)
                     || value_start.is_some_and(|start| (x - start).abs() <= start_gap)
-                    || icon.is_some_and(|(_, icon_x, icon_size, _)| {
-                        x >= icon_x && x <= icon_x + icon_size
-                    })
+                    || under_icon(x)
                 {
                     continue;
                 }
@@ -1024,7 +1044,7 @@ mod tests {
     }
 
     /// Medium のアイコンは 24dp で、トラックの端から 6dp 空ける。19 個の段階の目盛りはトラックの 12dp から 18.8dp おきに並ぶ。
-    /// 値が中央なら有効な部分の左端 (トラックの 6〜30dp) に描き、最初の目盛りに重なる。
+    /// 値が中央なら有効な部分の左端 (トラックの 6〜30dp) に描き、直径 4dp の目盛りのうち最初と 2 つ目 (28.8〜32.8dp) に重なる。
     /// 値が最小なら有効な部分に収まらず、無効な部分の左端 (つまみの後ろの 8dp から 6dp 空けた 14〜38dp) に描き、2 つ目の目盛りに重なる。
     /// SVG はテストで観察できないため、アイコンに重なる目盛りだけが消えることで位置を確かめる。目盛りの位置は描画で画素に揃う
     #[gpui::test]
@@ -1042,22 +1062,67 @@ mod tests {
             fills(cx)
         };
         let icon = Some(StyledIcon::from(md3_icons::VOLUME_DOWN));
-        for (value, hidden) in [(0.5, 12.0), (0.0, 30.8)] {
+        for (value, hidden) in [(0.5, vec![12.0, 30.8]), (0.0, vec![30.8])] {
             let without = draw(value, None);
             let with = draw(value, icon);
-            let removed: Vec<_> = without.iter().filter(|fill| !with.contains(fill)).collect();
+            let removed: Vec<_> = without
+                .iter()
+                .filter(|fill| !with.contains(fill))
+                .map(|fill| fill.0)
+                .collect();
             assert_eq!(
                 removed.len(),
-                1,
-                "値 {value} で消える目盛りは 1 つ: {removed:?}"
-            );
-            let (x, _, width, _) = removed[0].0;
-            assert!(
-                (x - hidden).abs() <= 0.5 && width == 4.0,
+                hidden.len(),
                 "値 {value} で消える目盛り: {removed:?}"
             );
-            assert_eq!(with.len(), without.len() - 1);
+            for ((x, _, width, _), hidden) in removed.iter().zip(&hidden) {
+                assert!(
+                    (x - hidden).abs() <= 0.5 && *width == 4.0,
+                    "値 {value} で消える目盛り: {removed:?}"
+                );
+            }
+            assert_eq!(with.len(), without.len() - hidden.len());
         }
+    }
+
+    /// 期待値は Compose の角丸の半径を指定した `Track` (enableCornerShrinking)。
+    /// Large で値 0.05 の有効な部分は、値の位置 (20dp) からつまみ側の 8dp を除いた 12dp で、角丸の半径の和 (16dp + 2dp) より短い。
+    /// 半径を比で縮め、12 / 18 倍の 10.67dp と 1.33dp で描く
+    #[gpui::test]
+    fn 大きいスライダーは短い有効な部分の角丸を縮めて描く(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = add_slider(cx, 0.05, 0, false);
+        view.update(cx, |view, cx| {
+            view.size = SliderSize::Large;
+            cx.notify();
+        });
+        let primary: gpui::Background = color(cx, ColorRole::Primary).into();
+        let ((x, y, width, height), (start, end), _) = fills(cx)
+            .into_iter()
+            .find(|fill| fill.2 == primary && fill.0.3 == 56.0)
+            .expect("有効な部分を描くこと");
+        assert_eq!((x, y, height), (2.0, 6.0, 56.0));
+        assert!((width - 12.0).abs() <= 0.5, "幅: {width}");
+        assert!(
+            (start - 10.67).abs() < 0.01 && (end - 1.33).abs() < 0.01,
+            "角丸: {start}, {end}"
+        );
+    }
+
+    /// XLarge の段階の値は、角丸の半径 28dp の内側の範囲に置く。値 0.1 の目盛りはトラックの 28 + 344 × 0.1 = 62.4dp
+    /// (スライダーの 64.4dp) に描かれ、その位置を押すと 0.1 を求める
+    #[gpui::test]
+    fn 目盛りの位置を押すとその段階の値を求める(cx: &mut TestAppContext) {
+        let (view, cx) = add_slider(cx, 0.5, 9, false);
+        view.update(cx, |view, cx| {
+            view.size = SliderSize::XLarge;
+            cx.notify();
+        });
+        cx.simulate_click(point(px(64.4), px(54.)), Modifiers::none());
+        let changes = view.read_with(cx, |view, _| view.changes.borrow().clone());
+        assert_eq!(changes.len(), 1);
+        assert!((changes[0] - 0.1).abs() < 1e-6, "{changes:?}");
     }
 
     /// アイコンの寸法を持たない大きさと、中央から伸びるトラックでは、アイコンを描かない
