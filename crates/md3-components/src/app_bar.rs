@@ -22,7 +22,7 @@ use md3_theme::md3_tokens::focus_ring;
 use md3_theme::md3_tokens::motion::MotionSchemeKey;
 use md3_theme::md3_tokens::supplement::app_bar as supplement;
 use md3_theme::md3_tokens::typography::TypeScale;
-use md3_theme::{SharedTheme, Theme, ThemeExt, dp};
+use md3_theme::{SharedTheme, Theme, ThemeExt, dp, easing};
 
 use crate::{IconButton, util};
 
@@ -208,17 +208,19 @@ fn title_row(centered: bool, leading: Div, title: Option<Div>, trailing: Div) ->
     }
 }
 
-/// タイトルと補足の文を縦に並べた要素。Small では 1 行に収め、Medium と Large では折り返す
+/// タイトルと補足の文を縦に並べた要素。`single_line` なら 1 行に収め、そうでなければ折り返す。
+/// `exposed` が偽なら、文字を支援技術に公開しない
 fn title_block(
     theme: &Theme,
-    variant: TopAppBarVariant,
+    (title_font, subtitle_font): (TypeScale, TypeScale),
+    single_line: bool,
     centered: bool,
+    exposed: bool,
     title: SharedString,
     subtitle: Option<SharedString>,
 ) -> Div {
-    let (title_font, subtitle_font) = fonts(variant);
-    let small = variant == TopAppBarVariant::Small;
-    // Small は 1 行に収める。truncate は幅による折り返しだけを止めるため、改行も空白にする
+    let small = single_line;
+    // 1 行に収める。truncate は幅による折り返しだけを止めるため、改行も空白にする
     let one_line = |content: SharedString| -> SharedString {
         if small && content.contains('\n') {
             content.replace('\n', " ").into()
@@ -226,7 +228,7 @@ fn title_block(
             content
         }
     };
-    let text = |font: TypeScale, color: Hsla, content: gpui::Text| {
+    let text = |font: TypeScale, color: Hsla, content: AnyElement| {
         let mut element = div().text_color(color);
         element.text_style().refine(&theme.text_style(font));
         element
@@ -242,16 +244,25 @@ fn title_block(
         .px(dp(app_bar::LEADING_SPACE))
         .when(centered, |this| this.items_center())
         // 文字列の ID は呼び出し位置から作られ、利用者が子の要素に付ける ID とぶつからない
+        // 文字列をそのまま子にすると支援技術に公開されない
         .child(text(
             title_font,
             theme.color(app_bar::TITLE_COLOR),
-            gpui::text!(one_line(title)),
+            if exposed {
+                gpui::text!(one_line(title)).into_any_element()
+            } else {
+                one_line(title).into_any_element()
+            },
         ))
         .when_some(subtitle, |this, subtitle| {
             this.child(text(
                 subtitle_font,
                 theme.color(app_bar::SUBTITLE_COLOR),
-                gpui::text!(one_line(subtitle)),
+                if exposed {
+                    gpui::text!(one_line(subtitle)).into_any_element()
+                } else {
+                    one_line(subtitle).into_any_element()
+                },
             ))
         })
 }
@@ -271,11 +282,13 @@ fn fonts(variant: TopAppBarVariant) -> (TypeScale, TypeScale) {
     }
 }
 
-/// Medium と Large の、大きなタイトルを置く下の行
+/// Medium と Large の、大きなタイトルを置く下の行。タイトルを不透明度 `title_opacity` で描き、
+/// 不透明度が 0.5 より大きい間だけ支援技術に公開する
 fn expanded_title_row(
     theme: &Theme,
     variant: TopAppBarVariant,
     centered: bool,
+    title_opacity: f32,
     title: SharedString,
     subtitle: Option<SharedString>,
     window: &Window,
@@ -317,7 +330,18 @@ fn expanded_title_row(
         .child(title_row(
             centered,
             leading_box(),
-            Some(title_block(theme, variant, centered, title, subtitle)),
+            Some(
+                title_block(
+                    theme,
+                    fonts(variant),
+                    false,
+                    centered,
+                    title_opacity > 0.5,
+                    title,
+                    subtitle,
+                )
+                .opacity(title_opacity),
+            ),
             trailing_box(),
         ))
         .child(div().flex_grow_1().flex_basis(px(0.0)).max_h(gap))
@@ -362,31 +386,32 @@ impl RenderOnce for TopAppBar {
             .filter(|_| self.variant != TopAppBarVariant::Small)
         {
             // 上の行だけを描く。下の行は TopAppBarScaffold が内容の先頭に置く。
-            // Compose の `TwoRowsTopAppBar` と同じく、上の行のタイトルは折りたたんだ割合で現れ、
-            // 容器の色も割合で変える。途中の色は Compose の Oklab ではなく、sRGB で重ねて求める
-            let mut title = div()
-                .min_w_0()
-                .px(edge)
-                .truncate()
-                .text_color(theme.color(app_bar::TITLE_COLOR))
-                .opacity(supplement::TOP_TITLE_ALPHA_EASING.transform(fraction))
-                .when(centered, |this| this.text_center());
-            title
-                .text_style()
-                .refine(&theme.text_style(app_bar_small::TITLE_FONT));
-            // 支援技術には下の行のタイトルだけを公開するため、文字列をそのまま子にして公開しない
-            let title = title.child(SharedString::from(self.title.replace('\n', " ")));
+            // Compose の `TwoRowsTopAppBar` と同じく、上の行に Small の書体のタイトルを置いて折りたたんだ割合で
+            // 現し、半分以上折りたたむと下の行の代わりに支援技術に公開する。
+            // 途中の色は Compose の Oklab ではなく、sRGB で重ねて求める
+            let title = title_block(
+                &theme,
+                fonts(TopAppBarVariant::Small),
+                true,
+                centered,
+                fraction >= 0.5,
+                self.title,
+                self.subtitle,
+            )
+            .opacity(easing(supplement::TOP_TITLE_ALPHA_EASING)(fraction));
+            let color_fraction =
+                easing(supplement::CONTAINER_COLOR_EASING)(fraction).clamp(0.0, 1.0);
             let mut bar = div()
                 .id(self.id)
                 .w_full()
                 .flex()
                 .flex_col()
-                .bg(container.blend(scrolled_container.opacity(fraction.clamp(0.0, 1.0))))
+                .bg(container.blend(scrolled_container.opacity(color_fraction)))
                 .child(
                     title_row(
                         centered,
                         leading(self.navigation_icon),
-                        Some(div().flex().flex_col().min_w_0().child(title)),
+                        Some(title),
                         trailing(self.actions),
                     )
                     .h(collapsed_height),
@@ -405,8 +430,10 @@ impl RenderOnce for TopAppBar {
                     leading(self.navigation_icon),
                     Some(title_block(
                         &theme,
-                        self.variant,
+                        fonts(self.variant),
+                        true,
                         centered,
+                        true,
                         self.title,
                         self.subtitle,
                     )),
@@ -428,6 +455,7 @@ impl RenderOnce for TopAppBar {
                     &theme,
                     self.variant,
                     centered,
+                    1.,
                     self.title,
                     self.subtitle,
                     window,
@@ -471,8 +499,10 @@ pub enum TopAppBarScrollBehavior {
     #[default]
     Pinned,
     /// Medium と Large のバーで、内容を下へスクロールすると、大きなタイトルの行を内容と一緒にスクロールして
-    /// 上の行の高さまで折りたたむ。折りたたむにつれて、上の行に小さなタイトルを表示し、バーをスクロール中の色に変える。
-    /// 内容を先頭まで戻すと元の高さに戻る。Small のバーでは [`TopAppBarScrollBehavior::Pinned`] と同じ
+    /// 上の行の高さまで折りたたむ。折りたたむにつれて、上の行に小さなタイトルと補足の文を表示し、
+    /// バーをスクロール中の色に変える。内容を先頭まで戻すと元の高さに戻る。
+    /// 内容が短くても折りたためるよう、内容の末尾に、内容の領域の高さに足りない分の余白を空ける。
+    /// Small のバーでは [`TopAppBarScrollBehavior::Pinned`] と同じ
     ExitUntilCollapsed,
 }
 
@@ -483,14 +513,16 @@ pub enum TopAppBarScrollBehavior {
 /// バーの [`TopAppBar::scrolled`] は内容のスクロールの位置から決めるため、渡した値は使わない
 ///
 /// - 内容の中の要素にフォーカスが移ると、その要素が表示範囲に収まるよう内容をスクロールする。対象は
-///   `gpui_headless::scroll_area::ScrollArea` の表示範囲に収める要素 (`scroll_into_view_on_focus` を置いた要素) で、
-///   内容との間に `gpui::deferred` で遅らせて描く要素が無いもの
+///   `gpui_headless::scroll_area::scroll_into_view_on_focus` を子に置いた要素で、内容との間に `gpui::deferred` で遅らせて描く要素が無いもの
 /// - 内容が収まらない間は、内容の領域が Tab で到達できる要素になり、フォーカス中は上下の矢印キー・Page Up・Page Down・
 ///   Home・End でスクロールする。キーボードでフォーカスした間は、領域の内側にフォーカスリングを描く
-/// - 折りたたむ振る舞いでも、バーのタイトルと補足の文は支援技術に 1 度だけ公開される
+/// - 折りたたむ振る舞いでも、バーのタイトルと補足の文は支援技術に 1 度だけ公開される。
+///   半分以上折りたたむと、上の行の小さなタイトルを公開する
 ///
 /// 支援技術には、内容の領域がバーのタイトルを名前とするスクロールの領域として公開される。
-/// [`Styled`] で付けたスタイルは、バーと内容の領域を包む要素に適用する
+/// バーに [`Styled`] で付けたスタイルは、上端に固定される部分に適用する。ただし背景は、
+/// 折りたたむ振る舞いで内容と一緒にスクロールする大きなタイトルの行にも適用する。
+/// この要素に [`Styled`] で付けたスタイルは、バーと内容の領域を包む要素に適用する
 #[derive(IntoElement)]
 pub struct TopAppBarScaffold {
     id: ElementId,
@@ -555,6 +587,9 @@ impl RenderOnce for TopAppBarScaffold {
         let content_focus_visible = gpui_headless::is_focus_visible(&content_focus, window, cx);
         // 内容の要素はスクロールの範囲を超えた位置を prepaint で戻すため、直前の prepaint で記録した最大量で抑える
         let offset = (-scroll.offset().y.max(-scroll.max_offset().y)).max(px(0.));
+        // 直前の prepaint で記録した内容の領域の高さ。最初の描画では 0 だが、下の行の高さを初めて測ったときに
+        // 描き直すため、次の描画で決まる
+        let viewport = scroll.bounds().size.height;
         let label = self.bar.title.clone();
         let collapsing = self.behavior == TopAppBarScrollBehavior::ExitUntilCollapsed
             && self.bar.variant != TopAppBarVariant::Small;
@@ -578,18 +613,25 @@ impl RenderOnce for TopAppBarScaffold {
             )
             .absolute()
             .size_full();
-            let row = expanded_title_row(
+            let color_fraction =
+                easing(supplement::CONTAINER_COLOR_EASING)(fraction).clamp(0.0, 1.0);
+            // 下の行のタイトルは Compose と同じく 1 - 割合で消え、上の行のタイトルを公開する間は公開しない
+            let mut row = expanded_title_row(
                 &theme,
                 self.bar.variant,
                 self.bar.alignment == TopAppBarTitleAlignment::Center,
+                1. - fraction,
                 self.bar.title.clone(),
                 self.bar.subtitle.clone(),
                 window,
             )
             .relative()
             .flex_none()
-            .bg(container.blend(scrolled_container.opacity(fraction)))
+            .bg(container.blend(scrolled_container.opacity(color_fraction)))
             .child(measure);
+            if let Some(background) = self.bar.style.background.clone() {
+                row.style().background = Some(background);
+            }
             let mut bar = self.bar;
             bar.collapsed = Some(fraction);
             (bar, Some(row))
@@ -598,6 +640,7 @@ impl RenderOnce for TopAppBarScaffold {
             (self.bar.scrolled(offset / px(1.) > 0.), None)
         };
         let mut scaffold = div()
+            .id(self.id)
             .size_full()
             .flex()
             .flex_col()
@@ -610,14 +653,21 @@ impl RenderOnce for TopAppBarScaffold {
                     .flex_1()
                     .min_h_0()
                     .child(
-                        ScrollArea::new((self.id, "content"))
+                        ScrollArea::new("content")
                             .aria_label(label)
                             .track_scroll(&scroll)
                             .track_focus(&content_focus)
                             .flex_1()
                             .min_h_0()
                             .children(expanded_row)
-                            .children(self.children),
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .flex_none()
+                                    .when(collapsing, |this| this.min_h(viewport))
+                                    .children(self.children),
+                            ),
                     )
                     .when(content_focus_visible, |this| {
                         this.child(
@@ -980,9 +1030,10 @@ mod tests {
         );
     }
 
-    /// Large のバーと高さ 2000 の赤い内容を持つ `TopAppBarScaffold` を描くビュー
+    /// Large のバーと、高さ `content` の赤い内容を持つ `TopAppBarScaffold` を描くビュー
     struct ScaffoldView {
         behavior: TopAppBarScrollBehavior,
+        content: f32,
     }
 
     impl Render for ScaffoldView {
@@ -992,22 +1043,24 @@ mod tests {
                 TopAppBar::new("bar", "Title").variant(TopAppBarVariant::Large),
             )
             .scroll_behavior(self.behavior)
-            .child(div().flex_none().h(px(2000.)).bg(gpui::red()))
+            .child(div().flex_none().h(px(self.content)).bg(gpui::red()))
         }
     }
 
     fn open_scaffold(
         cx: &mut TestAppContext,
         behavior: TopAppBarScrollBehavior,
-    ) -> &mut VisualTestContext {
+        content: f32,
+    ) -> (Entity<ScaffoldView>, &mut VisualTestContext) {
         cx.update(crate::init);
-        let (_, cx) = cx.add_window_view(move |window, cx| {
+        let (view, cx) = cx.add_window_view(move |window, cx| {
             cx.init_md3_theme(window);
             cx.set_reduce_motion(true);
-            ScaffoldView { behavior }
+            ScaffoldView { behavior, content }
         });
         frame(cx);
-        cx
+        frame(cx);
+        (view, cx)
     }
 
     fn frame(cx: &mut VisualTestContext) {
@@ -1021,6 +1074,7 @@ mod tests {
             delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(y))),
             ..Default::default()
         });
+        frame(cx);
         frame(cx);
     }
 
@@ -1037,21 +1091,47 @@ mod tests {
         })
     }
 
+    /// 上端の高さ 64 の行を塗った色
+    fn top_row_color(cx: &mut VisualTestContext) -> Option<Hsla> {
+        cx.update(|window, _| {
+            let scale = window.scale_factor();
+            let width = window.viewport_size().width;
+            window
+                .painted_quads()
+                .into_iter()
+                .find(|quad| {
+                    quad.bounds.origin.y.0 == 0.
+                        && quad.bounds.size.height.0 / scale == 64.
+                        && quad.bounds.size.width.0 / scale == width / px(1.)
+                })
+                .and_then(|quad| quad.background.as_solid())
+        })
+    }
+
+    /// 大きなタイトルの行の高さ
+    fn expanded_row_height(cx: &mut VisualTestContext) -> f32 {
+        filled(cx, ColorRole::Surface)
+            .into_iter()
+            .find(|rect| rect.1 == 64.)
+            .map(|rect| rect.3)
+            .expect("大きなタイトルの行を描くこと")
+    }
+
     #[gpui::test]
     fn 折りたたむ振る舞いでは大きなタイトルの行を内容と一緒にスクロールし_上の行の色を変える(
         cx: &mut TestAppContext,
     ) {
-        let cx = open_scaffold(cx, TopAppBarScrollBehavior::ExitUntilCollapsed);
-        let width = cx.update(|window, _| window.viewport_size().width / px(1.));
-        let surface = filled(cx, ColorRole::Surface);
+        let (_, cx) = open_scaffold(cx, TopAppBarScrollBehavior::ExitUntilCollapsed, 2000.);
+        let (container, scrolled) = cx.update(|_, cx| {
+            let theme = cx.md3_theme();
+            (
+                theme.color(ColorRole::Surface),
+                theme.color(ColorRole::SurfaceContainer),
+            )
+        });
         // 上の行の高さは 64 で、その下に大きなタイトルの行が続き、内容はその下から始まる
-        assert!(surface.contains(&(0., 0., width, 64.)), "{surface:?}");
-        let row = surface
-            .iter()
-            .find(|rect| rect.1 == 64.)
-            .copied()
-            .expect("大きなタイトルの行を描くこと");
-        let row_height = row.3;
+        assert_eq!(top_row_color(cx), Some(container));
+        let row_height = expanded_row_height(cx);
         assert_eq!(content_top(cx), 64. + row_height);
         wheel(cx, -(row_height / 2.));
         assert_eq!(
@@ -1059,14 +1139,16 @@ mod tests {
             64. + row_height / 2.,
             "内容はスクロールの量だけ動くこと"
         );
-        assert!(
-            !filled(cx, ColorRole::Surface).contains(&(0., 0., width, 64.))
-                && !filled(cx, ColorRole::SurfaceContainer).contains(&(0., 0., width, 64.)),
-            "途中では 2 つの色の間で塗ること"
+        let half = easing(supplement::CONTAINER_COLOR_EASING)(0.5);
+        assert_eq!(
+            top_row_color(cx),
+            Some(container.blend(scrolled.opacity(half))),
+            "途中では折りたたんだ割合で色を重ねること"
         );
         wheel(cx, -1000.);
-        assert!(
-            filled(cx, ColorRole::SurfaceContainer).contains(&(0., 0., width, 64.)),
+        assert_eq!(
+            top_row_color(cx),
+            Some(scrolled),
             "折りたたむとスクロール中の色で塗ること"
         );
         wheel(cx, 2000.);
@@ -1075,14 +1157,50 @@ mod tests {
             64. + row_height,
             "先頭に戻ると元の高さに戻ること"
         );
-        assert!(filled(cx, ColorRole::Surface).contains(&(0., 0., width, 64.)));
+        assert_eq!(top_row_color(cx), Some(container));
+    }
+
+    #[gpui::test]
+    fn 折りたたむ振る舞いでは内容が短くても最後まで折りたためる(
+        cx: &mut TestAppContext,
+    ) {
+        let (_, cx) = open_scaffold(cx, TopAppBarScrollBehavior::ExitUntilCollapsed, 100.);
+        let scrolled = cx.update(|_, cx| cx.md3_theme().color(ColorRole::SurfaceContainer));
+        wheel(cx, -1000.);
+        assert_eq!(top_row_color(cx), Some(scrolled));
+        assert_eq!(content_top(cx), 64., "内容は上の行の直下まで動くこと");
+    }
+
+    #[gpui::test]
+    fn 折りたたんだ後に内容が縮んでも_折りたたんだまま内容を上の行の直下に置く(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = open_scaffold(cx, TopAppBarScrollBehavior::ExitUntilCollapsed, 2000.);
+        let (container, scrolled) = cx.update(|_, cx| {
+            let theme = cx.md3_theme();
+            (
+                theme.color(ColorRole::Surface),
+                theme.color(ColorRole::SurfaceContainer),
+            )
+        });
+        wheel(cx, -3000.);
+        view.update(cx, |view, cx| {
+            view.content = 10.;
+            cx.notify();
+        });
+        frame(cx);
+        frame(cx);
+        assert_eq!(top_row_color(cx), Some(scrolled));
+        assert_eq!(content_top(cx), 64.);
+        wheel(cx, 3000.);
+        assert_eq!(top_row_color(cx), Some(container));
     }
 
     #[gpui::test]
     fn 固定の振る舞いではバーの高さを変えずにスクロール中の色で塗る(
         cx: &mut TestAppContext,
     ) {
-        let cx = open_scaffold(cx, TopAppBarScrollBehavior::Pinned);
+        let (view, cx) = open_scaffold(cx, TopAppBarScrollBehavior::Pinned, 2000.);
         let width = cx.update(|window, _| window.viewport_size().width / px(1.));
         let [(_, _, _, height)] = filled(cx, ColorRole::Surface)[..] else {
             panic!("バーを 1 つの矩形で塗ること")
@@ -1096,5 +1214,13 @@ mod tests {
             vec![(0., 0., width, height)],
             "高さを変えずにスクロール中の色で塗ること"
         );
+        // 内容が縮んでスクロールできなくなると、位置が先頭に戻り、元の色に戻る
+        view.update(cx, |view, cx| {
+            view.content = 10.;
+            cx.notify();
+        });
+        frame(cx);
+        frame(cx);
+        assert_eq!(filled(cx, ColorRole::SurfaceContainer), vec![]);
     }
 }

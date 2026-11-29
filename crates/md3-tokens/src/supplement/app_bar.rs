@@ -1,6 +1,8 @@
 // Ported from Jetpack Compose Material 3 (https://android.googlesource.com/platform/frameworks/support)
 // Source: compose/material3/material3/src/commonMain/kotlin/androidx/compose/material3/AppBar.kt
-//         (ファイル末尾の private な値と internal な `TopTitleAlphaEasing`) と InteractiveComponentSize.kt (`minimumInteractiveComponentSize`)
+//         (ファイル末尾の private な値と internal な `TopTitleAlphaEasing`)、
+//         compose/animation/animation-core/src/commonMain/kotlin/androidx/compose/animation/core/Easing.kt
+//         (`FastOutLinearInEasing`) と InteractiveComponentSize.kt (`minimumInteractiveComponentSize`)
 //         @ 2a941dd11aabd9bb7d2016ed159764b220117c20
 // Copyright 2021 The Android Open Source Project. Licensed under the Apache License, Version 2.0.
 
@@ -31,3 +33,7 @@ pub const BOTTOM_FAB_VERTICAL_PADDING: Dp = Dp(8.0);
 
 /// 2 行のバーを折りたたむとき、折りたたんだ割合から上の行のタイトルの不透明度を求めるイージング。`TopTitleAlphaEasing`
 pub const TOP_TITLE_ALPHA_EASING: CubicBezier = CubicBezier::new(0.8, 0.0, 0.8, 0.15);
+
+/// 2 行のバーを折りたたむとき、折りたたんだ割合から容器の色の進み具合を求めるイージング。
+/// Compose の `TopAppBarColors.containerColor` が使う `FastOutLinearInEasing`
+pub const CONTAINER_COLOR_EASING: CubicBezier = CubicBezier::new(0.4, 0.0, 1.0, 1.0);
