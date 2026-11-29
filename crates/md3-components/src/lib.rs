@@ -276,7 +276,7 @@ pub use split_button::{SplitButton, SplitButtonVariant};
 #[cfg(feature = "switch")]
 pub use switch::Switch;
 #[cfg(feature = "tabs")]
-pub use tabs::{Tab, TabPanel, TabRow, TabRowVariant};
+pub use tabs::{Tab, TabPanel, TabRow, TabRowLayout, TabRowVariant};
 #[cfg(feature = "text-field")]
 pub use text_field::{TextField, TextFieldVariant};
 #[cfg(any(feature = "time-input", feature = "time-picker"))]
