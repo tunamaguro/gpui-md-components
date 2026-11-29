@@ -1,7 +1,12 @@
 //! 1 行の文字列を編集する、見た目を持たない部品
 
 use crate::scroll_area::scroll_into_view_on_focus;
-use std::{cell::RefCell, ops::Range, rc::Rc};
+use std::{
+    cell::RefCell,
+    ops::Range,
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 use gpui::{
     App, Bounds, ClipboardItem, ContentMask, Context, CursorStyle, DispatchPhase, Div, Element,
@@ -9,8 +14,8 @@ use gpui::{
     InspectorElementId, InteractiveElement, Interactivity, IntoElement, KeyBinding, LayoutId,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, ParentElement, Pixels,
     Point, RenderOnce, ShapedLine, SharedString, Stateful, StatefulInteractiveElement, Style,
-    StyleRefinement, Styled, TextAlign, UTF16Selection, UnderlineStyle, Window, accesskit, actions,
-    div, fill, point, prelude::FluentBuilder, px, relative, size,
+    StyleRefinement, Styled, Task, TextAlign, UTF16Selection, UnderlineStyle, Window, accesskit,
+    actions, div, fill, point, prelude::FluentBuilder, px, relative, size,
 };
 
 use crate::{Availability, InteractionSource, accessibility::A11yInfoExt};
@@ -315,6 +320,10 @@ impl TextField {
     }
 
     /// カーソルを `color` で描く。既定では文字の色
+    ///
+    /// カーソルはフォーカスがあり何も選択していない間に描き、0.5 秒ごとに表示と非表示を繰り返す。
+    /// 文字列・選択・フォーカスが変わると表示から始め直し、変わらないまま 10 秒経つと表示したまま止める。
+    /// 動きを減らす設定 ([`App::reduce_motion`]) のときは点滅させない
     pub fn caret_color(mut self, color: impl Into<Hsla>) -> Self {
         self.caret_color = Some(color.into());
         self
@@ -408,6 +417,39 @@ impl RenderOnce for TextField {
         if synced {
             window.notify_text_input_changed(&focus_handle);
         }
+        let caret_visible = {
+            let now = cx.background_executor().now();
+            let blink =
+                window.use_keyed_state((self.id.clone(), "caret-blink"), cx, |_, _| CaretBlink {
+                    epoch: now,
+                    snapshot: None,
+                    timer: None,
+                });
+            let snapshot = (model.text.clone(), model.selection.clone(), focused);
+            let reduce_motion = cx.reduce_motion();
+            blink.update(cx, |blink, cx| {
+                if blink.snapshot.as_ref() != Some(&snapshot) {
+                    blink.snapshot = Some(snapshot);
+                    blink.epoch = now;
+                }
+                let elapsed = now.saturating_duration_since(blink.epoch);
+                // 動きを減らす設定のとき、フォーカスが無いとき、最後の操作から時間が経ったときは点滅させない
+                if reduce_motion || !focused || elapsed >= CARET_BLINK_TIMEOUT {
+                    blink.timer = None;
+                    return true;
+                }
+                let interval = CARET_BLINK_INTERVAL.as_nanos();
+                let phase = elapsed.as_nanos() / interval;
+                let remaining =
+                    Duration::from_nanos((interval - elapsed.as_nanos() % interval) as u64);
+                // 前の描画で予約した処理は捨て、次に表示を切り替える時刻に描き直す
+                blink.timer = Some(window.spawn(cx, async move |cx| {
+                    cx.background_executor().timer(remaining).await;
+                    cx.update(|window, _| window.refresh()).ok();
+                }));
+                phase.is_multiple_of(2)
+            })
+        };
 
         let runs: Rc<[A11yRun]> = a11y_runs(&model.text).into();
         // 支援技術に公開した TextRun の id。a11y ツリーを組み立てるときに書き、選択の設定で読む
@@ -614,7 +656,7 @@ impl RenderOnce for TextField {
                 state,
                 selection_color: self.selection_color,
                 caret_color: self.caret_color,
-                show_caret: !disabled && focus_handle.is_focused(window),
+                show_caret: !disabled && focused && caret_visible,
             })
             .a11y_synthetic_children({
                 let text = model.text.clone();
@@ -991,6 +1033,22 @@ fn remap_cursor(edited: &str, cursor: usize, value: &str) -> usize {
     } else {
         value.len() - suffix
     }
+}
+
+/// カーソルの点滅の半周期 (表示と非表示のそれぞれの長さ)
+const CARET_BLINK_INTERVAL: Duration = Duration::from_millis(500);
+
+/// 最後の操作からカーソルの点滅を止めるまでの長さ。GTK の `gtk-cursor-blink-timeout` の既定値 (10 秒) に合わせる
+const CARET_BLINK_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// 描画をまたいで保つ、カーソルの点滅の状態
+struct CaretBlink {
+    /// 点滅を始めた時刻
+    epoch: Instant,
+    /// 点滅を始めたときの文字列・選択・フォーカス。変わったら点滅を始め直す
+    snapshot: Option<(String, Range<usize>, bool)>,
+    /// 次に表示を切り替える時刻に描き直す処理
+    timer: Option<Task<()>>,
 }
 
 /// 描画をまたいで保つ、編集の状態
@@ -2631,6 +2689,51 @@ mod tests {
         let node = node(&view, cx);
         assert_eq!(node.invalid(), Some(accesskit::Invalid::True));
         assert_eq!(node.description(), Some("Required Full name"));
+    }
+
+    #[gpui::test]
+    fn カーソルは点滅し_編集すると表示から始め直し_操作が無いまま時間が経つと点滅を止める(
+        cx: &mut TestAppContext,
+    ) {
+        let (_, cx) = setup(cx, "");
+        focus(cx);
+        let caret_shown = |cx: &mut VisualTestContext| !filled(cx, CARET_COLOR()).is_empty();
+        assert!(
+            caret_shown(cx),
+            "フォーカスを受けた直後はカーソルを描くこと"
+        );
+        cx.executor().advance_clock(CARET_BLINK_INTERVAL);
+        cx.run_until_parked();
+        assert!(!caret_shown(cx), "半周期が経つとカーソルを隠すこと");
+        cx.simulate_input("a");
+        assert!(caret_shown(cx), "編集した直後はカーソルを描くこと");
+        cx.executor().advance_clock(CARET_BLINK_INTERVAL);
+        cx.run_until_parked();
+        assert!(!caret_shown(cx));
+        cx.executor().advance_clock(CARET_BLINK_INTERVAL);
+        cx.run_until_parked();
+        assert!(caret_shown(cx), "1 周期が経つとカーソルを再び描くこと");
+        cx.executor().advance_clock(CARET_BLINK_TIMEOUT);
+        cx.run_until_parked();
+        assert!(
+            caret_shown(cx),
+            "操作が無いまま時間が経つとカーソルを描いたまま止めること"
+        );
+        cx.executor().advance_clock(CARET_BLINK_INTERVAL);
+        cx.run_until_parked();
+        assert!(caret_shown(cx));
+    }
+
+    #[gpui::test]
+    fn 動きを減らす設定のときはカーソルを点滅させない(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (_, cx) = setup(cx, "");
+        focus(cx);
+        cx.executor().advance_clock(CARET_BLINK_INTERVAL);
+        cx.run_until_parked();
+        assert!(!filled(cx, CARET_COLOR()).is_empty());
     }
 
     #[gpui::test]
