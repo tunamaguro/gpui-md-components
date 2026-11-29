@@ -5,8 +5,10 @@ use gpui::{
     Window, div, px,
 };
 use md3_components::{
-    Button, ButtonVariant, IconButton, List, ListItem, ListItemKind, ModalBottomSheet,
+    BottomSheetValue, Button, ButtonVariant, IconButton, List, ListItem, ListItemKind,
+    ModalBottomSheet, StandardBottomSheet,
 };
+use md3_theme::md3_color::ColorRole;
 use md3_theme::md3_tokens::typography::TypeScale;
 use md3_theme::{Theme, ThemeExt as _};
 
@@ -22,6 +24,8 @@ const ACTIONS: [(&str, md3_icons::Icon); 4] = [
 pub struct BottomSheetPage {
     open: bool,
     last_action: Option<SharedString>,
+    /// 標準のシートの開き具合
+    standard: BottomSheetValue,
 }
 
 impl BottomSheetPage {
@@ -29,6 +33,7 @@ impl BottomSheetPage {
         Self {
             open: false,
             last_action: None,
+            standard: BottomSheetValue::default(),
         }
     }
 }
@@ -88,6 +93,47 @@ impl Render for BottomSheetPage {
             )
             .child(label(&theme, "sheet-status", status))
             .child(sheet)
+            .child(
+                // 標準のシートは親の中に重なるため、親を relative にして大きさを決める
+                div()
+                    .relative()
+                    .w(px(480.))
+                    .h(px(360.))
+                    .p(px(16.))
+                    .bg(theme.color(ColorRole::SurfaceContainerHighest))
+                    .child(label(
+                        &theme,
+                        "standard-content",
+                        "Content behind the standard bottom sheet",
+                    ))
+                    .child(
+                        StandardBottomSheet::new("standard", self.standard, "Location details")
+                            .drag_handle("Drag handle")
+                            .on_value_change(cx.listener(|this, value, _, cx| {
+                                this.standard = *value;
+                                cx.notify();
+                            }))
+                            .child(
+                                div()
+                                    .px(px(16.))
+                                    .pb(px(16.))
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(8.))
+                                    .child(label(&theme, "standard-title", "Golden Gate Park"))
+                                    .child(label(
+                                        &theme,
+                                        "standard-body",
+                                        "Open 5 AM – 12 AM · 1,017 acres of gardens, lakes and trails",
+                                    ))
+                                    .child(
+                                        Button::new("directions")
+                                            .variant(ButtonVariant::Filled)
+                                            .child(gpui::text!("Directions")),
+                                    ),
+                            ),
+                    ),
+            )
     }
 }
 
