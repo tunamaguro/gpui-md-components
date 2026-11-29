@@ -6,7 +6,7 @@ use gpui::{
 };
 use md3_components::{
     Button, ButtonVariant, LoadingIndicator, LoadingIndicatorVariant, Progress, ProgressIndicator,
-    ProgressIndicatorColors, ProgressIndicatorVariant,
+    ProgressIndicatorColors, ProgressIndicatorVariant, WavyProgressIndicator,
 };
 use md3_theme::md3_color::ColorRole;
 use md3_theme::md3_tokens::typography::TypeScale;
@@ -80,6 +80,18 @@ impl Render for ProgressIndicatorPage {
                 row("Linear indeterminate").child(
                     ProgressIndicator::new("linear-indeterminate", Progress::Indeterminate)
                         .aria_label("Linear indeterminate"),
+                ),
+            )
+            .child(row("Linear wavy").child(
+                WavyProgressIndicator::new("linear-wavy", progress).aria_label("Linear wavy"),
+            ))
+            .child(
+                row("Linear wavy indeterminate").child(
+                    WavyProgressIndicator::new(
+                        "linear-wavy-indeterminate",
+                        Progress::Indeterminate,
+                    )
+                    .aria_label("Linear wavy indeterminate"),
                 ),
             )
             .child(
