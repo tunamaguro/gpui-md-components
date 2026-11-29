@@ -12,7 +12,7 @@ use gpui::{
 
 use crate::{
     Availability,
-    accessibility::A11yInfoExt,
+    accessibility::{A11yInfoExt, on_click_with_a11y},
     navigation::{FocusNext, FocusPrevious},
     popup::{self, Anchor, ExpandedChangeHandler, FocusTarget, OpenFocus},
     roving::{GroupChild, RovingItem},
@@ -415,7 +415,7 @@ impl<T: PartialEq + 'static> RenderOnce for Select<T> {
             .when_some(request.filter(|_| !disabled), |this, request| {
                 let click_request = request.clone();
                 let click_state = state.clone();
-                this.on_click(move |_, window, cx| {
+                on_click_with_a11y(this, &focus_handle, move |_, window, cx| {
                     click_state.update(cx, |state, _| state.open_focus = OpenFocus::Default);
                     click_request(&!expanded, window, cx);
                 })
@@ -503,7 +503,7 @@ where
         })
         .when(focusable, |this| {
             let hover_focus = focus_handle.clone();
-            this.track_focus(&focus_handle.tab_stop(false))
+            this.track_focus(&focus_handle.clone().tab_stop(false))
                 .on_hover(move |hovered, window, cx| {
                     if *hovered {
                         window.focus(&hover_focus, cx);
@@ -511,7 +511,9 @@ where
                 })
         })
         .when(!disabled, |this| {
-            this.on_click(move |_, window, cx| on_select(window, cx))
+            on_click_with_a11y(this, &focus_handle, move |_, window, cx| {
+                on_select(window, cx)
+            })
         })
         .child(
             canvas(

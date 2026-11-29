@@ -1,4 +1,9 @@
-use gpui::{Element, InteractiveElement, IntoElement, Styled};
+use std::rc::Rc;
+
+use gpui::{
+    App, ClickEvent, Element, FocusHandle, InteractiveElement, IntoElement, MouseClickEvent,
+    StatefulInteractiveElement, Styled, Window, accesskit,
+};
 
 pub(crate) trait A11yInfoWriter: 'static {
     fn write(&self, node: &mut gpui::accesskit::Node);
@@ -149,3 +154,29 @@ pub(crate) trait A11yInfoExt: Sized {
 }
 
 impl<E: Element> A11yInfoExt for E {}
+
+/// `element` のクリックと、支援技術からのクリック操作で `handler` を呼ぶ
+///
+/// 支援技術からのクリック操作では、`focus_handle` にフォーカスを移してから、回数 1 のマウスのクリックとして `handler` を呼ぶ。
+/// そのクリックの位置 ([`ClickEvent::position`]) は要素の位置を表さない。
+/// フォーカスリングを表示するかどうか ([`crate::is_focus_visible`]) は変えない
+pub(crate) fn on_click_with_a11y<E: StatefulInteractiveElement>(
+    element: E,
+    focus_handle: &FocusHandle,
+    handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> E {
+    let handler = Rc::new(handler);
+    let action = handler.clone();
+    let focus_handle = focus_handle.clone();
+    // gpui は支援技術のクリック操作を、受けなければノードの中央へのマウス操作として配送する。
+    // スクロールで隠れた要素や手前に重なった要素には届かず、その位置の別の要素を押すため、直接受ける
+    element
+        .on_click(move |event, window, cx| handler(event, window, cx))
+        .on_a11y_action(accesskit::Action::Click, move |_, window, cx| {
+            window.focus(&focus_handle, cx);
+            let mut click = MouseClickEvent::default();
+            click.down.click_count = 1;
+            click.up.click_count = 1;
+            action(&ClickEvent::Mouse(click), window, cx);
+        })
+}

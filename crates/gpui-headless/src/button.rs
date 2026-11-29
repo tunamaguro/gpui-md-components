@@ -7,7 +7,11 @@ use gpui::{
     StyleRefinement, Styled, Window, accesskit, div, prelude::FluentBuilder,
 };
 
-use crate::{Availability, accessibility::A11yInfoExt, menu::Menu};
+use crate::{
+    Availability,
+    accessibility::{A11yInfoExt, on_click_with_a11y},
+    menu::Menu,
+};
 
 type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
@@ -47,7 +51,8 @@ impl Button {
 
     /// 押されたときに `handler` を呼ぶ。複数回呼んだ場合は最後に渡した `handler` だけを呼ぶ
     ///
-    /// 設定しない場合、ボタンは押されても何も呼ばず、支援技術にクリック操作を公開しない
+    /// 設定しない場合、ボタンは押されても何も呼ばず、支援技術にクリック操作を公開しない。
+    /// 支援技術からのクリック操作では、位置が要素の位置を表さない、回数 1 のマウスのクリックを `handler` に渡す
     pub fn on_click(
         mut self,
         handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
@@ -136,7 +141,9 @@ impl RenderOnce for Button {
                 this.track_focus(&focus_handle.clone().tab_stop(self.tab_stop))
                     .child(scroll_into_view_on_focus(&focus_handle))
             })
-            .when_some(on_click, |this, on_click| this.on_click(on_click))
+            .when_some(on_click, |this, on_click| {
+                on_click_with_a11y(this, &focus_handle, on_click)
+            })
             .when_some(self.menu, |this, menu| {
                 // 同じ親に並ぶ別のボタンのメニューと状態を分けるため、ボタンの id の下に置く
                 window.with_element_namespace(id, |window| {

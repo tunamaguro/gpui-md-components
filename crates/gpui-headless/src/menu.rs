@@ -11,7 +11,7 @@ use gpui::{
 
 use crate::{
     Availability,
-    accessibility::A11yInfoExt,
+    accessibility::{A11yInfoExt, on_click_with_a11y},
     button::Button,
     choice::CheckedState,
     navigation::{FocusNext, FocusPrevious},
@@ -308,7 +308,7 @@ impl Menu {
             .when_some(request.filter(|_| !trigger_disabled), |this, request| {
                 let click_request = request.clone();
                 let click_state = state.clone();
-                this.on_click(move |_, window, cx| {
+                on_click_with_a11y(this, trigger_focus, move |_, window, cx| {
                     click_state.update(cx, |state, _| state.open_focus = OpenFocus::Default);
                     click_request(&!expanded, window, cx);
                 })
@@ -394,7 +394,7 @@ fn item_element(
         })
         .when(focusable, |this| {
             let hover_focus = focus_handle.clone();
-            this.track_focus(&focus_handle.tab_stop(false))
+            this.track_focus(&focus_handle.clone().tab_stop(false))
                 .on_hover(move |hovered, window, cx| {
                     if *hovered {
                         window.focus(&hover_focus, cx);
@@ -402,7 +402,7 @@ fn item_element(
                 })
         })
         .when(!disabled, |this| {
-            this.on_click(move |event, window, cx| {
+            on_click_with_a11y(this, &focus_handle, move |event, window, cx| {
                 let enter = matches!(
                     event,
                     ClickEvent::Keyboard(KeyboardClickEvent {
@@ -576,7 +576,8 @@ impl MenuItem {
 
     /// 操作されたときに `handler` を呼ぶ。複数回呼んだ場合は最後に渡した `handler` だけを呼ぶ
     ///
-    /// 切り替える項目の状態を変えるには、`handler` で呼び出し側の状態を更新し、次の描画で [`MenuItem::kind`] に渡すこと
+    /// 切り替える項目の状態を変えるには、`handler` で呼び出し側の状態を更新し、次の描画で [`MenuItem::kind`] に渡すこと。
+    /// 支援技術からのクリック操作では、位置が要素の位置を表さない、回数 1 のマウスのクリックを `handler` に渡す
     pub fn on_click(
         mut self,
         handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,

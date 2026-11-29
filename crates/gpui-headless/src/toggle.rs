@@ -11,7 +11,7 @@ use gpui::{
 
 use crate::{
     Availability,
-    accessibility::A11yInfoExt,
+    accessibility::{A11yInfoExt, on_click_with_a11y},
     roving::{self, GroupChild, RovingItem},
 };
 
@@ -139,10 +139,12 @@ impl ToggleButton {
             })
             .when(focusable, |this| {
                 this.child(scroll_into_view_on_focus(&focus_handle))
-                    .track_focus(&focus_handle.tab_stop(tab_stop))
+                    .track_focus(&focus_handle.clone().tab_stop(tab_stop))
             })
             .when_some(on_change, |this, on_change| {
-                this.on_click(move |_, window, cx| on_change(&next, window, cx))
+                on_click_with_a11y(this, &focus_handle, move |_, window, cx| {
+                    on_change(&next, window, cx)
+                })
             })
             .a11y_info(move |node: &mut accesskit::Node| {
                 if disabled {

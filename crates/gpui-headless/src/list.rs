@@ -12,7 +12,7 @@ use gpui::{
 
 use crate::{
     Availability,
-    accessibility::A11yInfoExt,
+    accessibility::{A11yInfoExt, on_click_with_a11y},
     choice::CheckedState,
     roving::{self, GroupChild, RovingItem},
 };
@@ -209,10 +209,10 @@ fn item_body(
             })
             .when(focusable, |this| {
                 this.child(scroll_into_view_on_focus(&focus_handle))
-                    .track_focus(&focus_handle.tab_stop(tab_stop))
+                    .track_focus(&focus_handle.clone().tab_stop(tab_stop))
             })
             .when_some(on_click, |this, on_click| {
-                this.on_click(move |event, window, cx| {
+                on_click_with_a11y(this, &focus_handle, move |event, window, cx| {
                     // APG は Checkbox パターンで Enter での操作を定義していない
                     if kind != ListItemKind::Action
                         && let ClickEvent::Keyboard(KeyboardClickEvent {
@@ -289,7 +289,8 @@ impl ListItem {
     /// 操作されたときに `handler` を呼ぶ。複数回呼んだ場合は最後に渡した `handler` だけを呼ぶ
     ///
     /// [`ListItemKind::Text`] の項目では呼ばない。設定しない場合、項目は支援技術にクリック操作を公開しない。
-    /// 切り替える項目の状態を変えるには、`handler` で呼び出し側の状態を更新し、次の描画で [`ListItem::kind`] に渡すこと
+    /// 切り替える項目の状態を変えるには、`handler` で呼び出し側の状態を更新し、次の描画で [`ListItem::kind`] に渡すこと。
+    /// 支援技術からのクリック操作では、位置が要素の位置を表さない、回数 1 のマウスのクリックを `handler` に渡す
     pub fn on_click(
         mut self,
         handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
