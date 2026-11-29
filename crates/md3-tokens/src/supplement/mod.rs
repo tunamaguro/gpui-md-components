@@ -21,6 +21,7 @@ pub mod progress_indicator;
 pub mod radio_button;
 pub mod segmented_button;
 pub mod select;
+pub mod sheet_side;
 pub mod slider;
 pub mod snackbar;
 pub mod split_button;

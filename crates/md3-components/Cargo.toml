@@ -52,6 +52,7 @@ default = [
   "search-view",
   "segmented-button",
   "select",
+  "side-sheet",
   "slider",
   "snackbar",
   "split-button",
@@ -75,6 +76,7 @@ floating-toolbar = ["icon-button"]
 # 操作に置くアイコンボタンに使う
 docked-toolbar = ["icon-button"]
 bottom-sheet = []
+side-sheet = []
 button-group = []
 connected-button-group = ["button"]
 card = []
