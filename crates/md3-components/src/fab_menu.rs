@@ -16,7 +16,7 @@ use gpui::{
 };
 use gpui_headless::button::Button as HeadlessButton;
 use gpui_headless::disclosure::DisclosurePanel;
-use gpui_headless::scroll_area::ScrollArea;
+use gpui_headless::scroll_area::{ScrollArea, scroll_into_view_on_focus};
 use md3_icons::StyledIcon;
 use md3_theme::md3_tokens::component::fab_menu_baseline as tokens;
 use md3_theme::md3_tokens::typography::TypeScale;
@@ -176,7 +176,7 @@ impl RenderOnce for FabMenu {
                     let focus_visible = gpui_headless::is_focus_visible(&focus_handle, window, cx);
                     let mut label = div();
                     label.text_style().refine(&label_font);
-                    HeadlessButton::new(item.id)
+                    let button = HeadlessButton::new(item.id)
                         .track_focus(&focus_handle)
                         .group(fab::GROUP)
                         .relative()
@@ -207,7 +207,18 @@ impl RenderOnce for FabMenu {
                             this.child(fab::focus_ring(&theme, tokens::LIST_ITEM_CONTAINER_SHAPE))
                         })
                         .aria_label(item.label)
-                        .when_some(item.on_click, |this, on_click| this.on_click(on_click))
+                        .when_some(item.on_click, |this, on_click| this.on_click(on_click));
+                    // ボタンが自身の範囲で求める表示を、フォーカスリングの張り出しを含めた範囲で上書きする。
+                    // 後に prepaint した求めが使われるため、ボタンの後に置く
+                    div().relative().child(button).child(
+                        div()
+                            .absolute()
+                            .top(-ring_outset)
+                            .left(-ring_outset)
+                            .right(-ring_outset)
+                            .bottom(-ring_outset)
+                            .child(scroll_into_view_on_focus(&focus_handle)),
+                    )
                 }))
         });
 
@@ -499,7 +510,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn 項目が収まらないとき_tabでフォーカスした項目が見えるよう項目の列をスクロールする(
+    fn 項目が収まらないとき_tabでフォーカスした項目がリングまで見えるよう項目の列をスクロールする(
         cx: &mut TestAppContext,
     ) {
         let (view, cx) = setup(cx);
@@ -509,27 +520,76 @@ mod tests {
         });
         cx.run_until_parked();
         let height = cx.update(|window, _| f32::from(window.viewport_size().height));
+        let toggle_top = height - 16.0 - 56.0;
+        let ring_color = cx.update(|_, cx| cx.md3_theme().color(focus_ring::COLOR));
+        let rings = |cx: &mut VisualTestContext| -> Vec<(f32, f32, f32, f32)> {
+            let rects = cx.update(|window, _| {
+                let scale = window.scale_factor();
+                window
+                    .painted_quads()
+                    .into_iter()
+                    .filter(|quad| quad.border_color == ring_color)
+                    .map(|quad| {
+                        let b = quad.bounds;
+                        (
+                            b.origin.x.0 / scale,
+                            b.origin.y.0 / scale,
+                            b.size.width.0 / scale,
+                            b.size.height.0 / scale,
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            });
+            // 同じ範囲に重ねて描く分を 1 つにまとめる
+            let mut unique: Vec<(f32, f32, f32, f32)> = Vec::new();
+            for rect in rects {
+                if !unique.contains(&rect) {
+                    unique.push(rect);
+                }
+            }
+            unique
+        };
+        let frames = |cx: &mut VisualTestContext| {
+            // スクロールと Tab の順への登録は描画をまたいで反映される
+            for _ in 0..3 {
+                cx.update(|window, cx| {
+                    window.refresh();
+                    window.draw(cx).clear(cx);
+                });
+            }
+        };
         press(cx, "tab");
         press(cx, "enter");
-        // 開閉ボタンから、項目の列、32 個の項目を順に進み、最後の項目にフォーカスする
-        for _ in 0..33 {
+        frames(cx);
+        press(cx, "tab");
+        frames(cx);
+        let region = rings(cx);
+        assert_eq!(
+            region.len(),
+            1,
+            "項目の列にフォーカスしリングを描くこと: {region:?}"
+        );
+        let (_, y, _, h) = region[0];
+        assert_eq!(y + h, toggle_top, "項目の列のリングは表示範囲に付くこと");
+        // 32 個の項目を順に進み、最後の項目にフォーカスする
+        for _ in 0..32 {
             press(cx, "tab");
         }
-        // スクロールは描画をまたいで反映される
-        for _ in 0..3 {
-            cx.update(|window, cx| {
-                window.refresh();
-                window.draw(cx).clear(cx);
-            });
-        }
+        frames(cx);
+        // フォーカスした項目は状態レイヤーを重ねた色で描くため、容器の色の矩形はそれより上の項目になる
         let quads = item_quads(cx);
-        let toggle_top = height - 16.0 - 56.0;
-        let (_, y, _, h) = *quads.last().expect("項目を描くこと");
-        // 項目は表示範囲 (開閉ボタンの上端まで) に収め、項目の列の下の余白は表示範囲の外に残る
+        let (_, above_y, ..) = *quads.last().expect("項目を描くこと");
+        let ring = rings(cx);
+        assert_eq!(ring.len(), 1, "最後の項目のリングを描くこと: {ring:?}");
+        let (_, ring_y, _, ring_h) = ring[0];
+        assert!(
+            ring_y > above_y,
+            "リングは最後の項目に付くこと: {ring:?} {quads:?}"
+        );
         assert_eq!(
-            y + h,
+            ring_y + ring_h,
             toggle_top,
-            "最後の項目を表示範囲の下端に揃えて描くこと: {quads:?}"
+            "最後の項目のリングを表示範囲の下端に揃えて描くこと: {ring:?}"
         );
     }
 }
