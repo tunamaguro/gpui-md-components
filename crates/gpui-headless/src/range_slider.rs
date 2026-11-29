@@ -224,12 +224,47 @@ impl RenderOnce for RangeSlider {
         let low = self.value.start().max(scale.start).min(scale.end);
         let high = self.value.end().max(low).min(scale.end);
         // 求める区間が今の区間と同じなら呼ばない
+        // つまみ `thumb` が取れる範囲で、`target` に最も近い選べる値。
+        // 選べる値は、段階の値 (範囲の終わりを含む) と、そのつまみの最小・最大の値
+        let nearest = move |thumb: RangeSliderThumb, target: f32| {
+            let (min, max) = match thumb {
+                RangeSliderThumb::Start => (scale.start, high),
+                RangeSliderThumb::End => (low, scale.end),
+            };
+            let snapped = scale.snap(target).max(min).min(max);
+            [snapped, min, max]
+                .into_iter()
+                .min_by(|a, b| (a - target).abs().total_cmp(&(b - target).abs()))
+                .unwrap_or(snapped)
+        };
+        // `value` の隣の段階の値。`up` なら大きい方。段階が無ければ矢印キーで増減する量だけ動かす
+        let neighbor = move |value: f32, up: bool| match scale.step {
+            Some(step) => {
+                // 段階に乗らない値 (相手のつまみの値など) からは、間にある段階の値へ動かす
+                let index = (value - scale.start) / step;
+                let index = if up {
+                    (index + 1e-4).floor() + 1.0
+                } else {
+                    (index - 1e-4).ceil() - 1.0
+                };
+                scale.start + step * index
+            }
+            None => {
+                value
+                    + if up {
+                        scale.key_delta()
+                    } else {
+                        -scale.key_delta()
+                    }
+            }
+        };
         let request = self.on_change.filter(|_| !disabled).map(|on_change| {
             Rc::new(
-                move |thumb: RangeSliderThumb, next: f32, window: &mut Window, cx: &mut App| {
+                move |thumb: RangeSliderThumb, target: f32, window: &mut Window, cx: &mut App| {
+                    let next = nearest(thumb, target);
                     let next = match thumb {
-                        RangeSliderThumb::Start => next.min(high)..=high,
-                        RangeSliderThumb::End => low..=next.max(low),
+                        RangeSliderThumb::Start => next..=high,
+                        RangeSliderThumb::End => low..=next,
                     };
                     if next != (low..=high) {
                         on_change(&next, window, cx);
@@ -240,11 +275,12 @@ impl RenderOnce for RangeSlider {
         let bounds = Rc::new(Cell::new(None));
         let inset = self.track_inset;
         let step_inset = self.step_inset;
-        // 区間の両端の段階の数。段階の値の位置は step_inset の分だけ内側に寄せる
+        // 段階の値の位置を step_inset の分だけ内側に寄せるときの段階の数。
+        // 範囲が段階で割り切れないときは、最後の段階から範囲の終わりまでも 1 段階と数える
         let step_count = scale
             .step
             .filter(|_| step_inset > px(0.0) && scale.end > scale.start)
-            .map(|step| ((scale.end - scale.start) / step).round().max(1.0) as usize);
+            .map(|step| ((scale.end - scale.start) / step).ceil().max(1.0));
         // 部品の中での値 `value` の位置
         let position_of = move |bounds: Bounds<Pixels>, value: f32| {
             let fraction = if scale.end > scale.start {
@@ -259,8 +295,9 @@ impl RenderOnce for RangeSlider {
                 left + width * fraction
             }
         };
-        // 位置 `x` に最も近い位置にある、選べる値
-        let value_at = move |bounds: Bounds<Pixels>, x: Pixels| {
+        // つまみ `thumb` を位置 `x` へ動かすときの値。段階の値の位置を寄せるときは、
+        // 段階の値とそのつまみの最小・最大の値のうち、位置が最も近い値にする
+        let value_at = move |bounds: Bounds<Pixels>, x: Pixels, thumb: RangeSliderThumb| {
             let (left, width) = (bounds.left() + inset, bounds.size.width - inset * 2.0);
             let Some((count, step)) = step_count.zip(scale.step) else {
                 let fraction = if width > px(0.0) {
@@ -268,23 +305,40 @@ impl RenderOnce for RangeSlider {
                 } else {
                     0.0
                 };
-                return scale.snap(scale.start + (scale.end - scale.start) * fraction);
+                // 段階と上下限には、要求するときに合わせる (`nearest`)
+                return scale.start + (scale.end - scale.start) * fraction;
             };
+            // 位置から段階の番号の見当を付け、その前後と範囲の両端から最も近い位置の値を選ぶ。
+            // 番号は細かい段階でもあふれないよう f32 で扱う
             let inner = width - step_inset * 2.0;
             let guess = if inner > px(0.0) {
-                ((x - left - step_inset) / inner * count as f32).round() as usize
+                ((x - left - step_inset) / inner * count)
+                    .round()
+                    .clamp(0.0, count)
             } else {
-                0
+                0.0
             };
-            let value = |index: usize| (scale.start + step * index as f32).min(scale.end);
-            [0, count, guess.saturating_sub(1), guess, guess + 1]
-                .into_iter()
-                .map(|index| value(index.min(count)))
-                .min_by(|a, b| {
-                    f32::from((position_of(bounds, *a) - x).abs())
-                        .total_cmp(&f32::from((position_of(bounds, *b) - x).abs()))
-                })
-                .map_or(scale.start, |value| scale.snap(value))
+            let value = |index: f32| (scale.start + step * index.clamp(0.0, count)).min(scale.end);
+            let (min, max) = match thumb {
+                RangeSliderThumb::Start => (scale.start, high),
+                RangeSliderThumb::End => (low, scale.end),
+            };
+            [
+                scale.start,
+                scale.end,
+                min,
+                max,
+                value(guess - 1.0),
+                value(guess),
+                value(guess + 1.0),
+            ]
+            .into_iter()
+            .filter(|value| (min..=max).contains(value))
+            .min_by(|a, b| {
+                f32::from((position_of(bounds, *a) - x).abs())
+                    .total_cmp(&f32::from((position_of(bounds, *b) - x).abs()))
+            })
+            .unwrap_or(scale.start)
         };
 
         let thumbs = [
@@ -333,14 +387,6 @@ impl RenderOnce for RangeSlider {
                         .track_focus(&focus_handle.clone().tab_stop(true))
                 })
                 .when_some(request.clone(), |this, request| {
-                    // そのつまみが取れる範囲に収め、段階の値とそのつまみの最小・最大の値のうち最も近い値にする
-                    let clamp = move |next: f32| {
-                        let snapped = scale.snap(next).max(min).min(max);
-                        [snapped, min, max]
-                            .into_iter()
-                            .min_by(|a, b| (a - next).abs().total_cmp(&(b - next).abs()))
-                            .unwrap_or(snapped)
-                    };
                     let on_key_down = {
                         let request = request.clone();
                         move |event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut App| {
@@ -348,8 +394,8 @@ impl RenderOnce for RangeSlider {
                                 return;
                             }
                             let next = match event.keystroke.key.as_str() {
-                                "right" | "up" => value + scale.key_delta(),
-                                "left" | "down" => value - scale.key_delta(),
+                                "right" | "up" => neighbor(value, true),
+                                "left" | "down" => neighbor(value, false),
                                 "pageup" => value + scale.page_delta(),
                                 "pagedown" => value - scale.page_delta(),
                                 "home" => min,
@@ -357,21 +403,21 @@ impl RenderOnce for RangeSlider {
                                 _ => return,
                             };
                             cx.stop_propagation();
-                            request(thumb, clamp(next), window, cx);
+                            request(thumb, next, window, cx);
                         }
                     };
                     let increment = request.clone();
                     let decrement = request.clone();
                     this.on_key_down(on_key_down)
                         .on_a11y_action(accesskit::Action::Increment, move |_, window, cx| {
-                            increment(thumb, clamp(value + scale.key_delta()), window, cx);
+                            increment(thumb, neighbor(value, true), window, cx);
                         })
                         .on_a11y_action(accesskit::Action::Decrement, move |_, window, cx| {
-                            decrement(thumb, clamp(value - scale.key_delta()), window, cx);
+                            decrement(thumb, neighbor(value, false), window, cx);
                         })
                         .on_a11y_action(accesskit::Action::SetValue, move |data, window, cx| {
                             if let Some(accesskit::ActionData::NumericValue(next)) = data {
-                                request(thumb, clamp(*next as f32), window, cx);
+                                request(thumb, *next as f32, window, cx);
                             }
                         })
                 })
@@ -433,7 +479,7 @@ impl RenderOnce for RangeSlider {
                         pointer.update(cx, |pointer, _| pointer.dragging = true);
                         window.focus(&focus_of(thumb), cx);
                         if !undecided {
-                            request(thumb, value_at(bounds, x), window, cx);
+                            request(thumb, value_at(bounds, x, thumb), window, cx);
                         }
                     },
                 )
@@ -441,15 +487,30 @@ impl RenderOnce for RangeSlider {
 
         let release = request.clone().map(|request| {
             let drag = drag.clone();
+            let focus_of = focus_of.clone();
             Rc::new(
                 move |position: Point<Pixels>,
                       bounds: Bounds<Pixels>,
                       window: &mut Window,
                       cx: &mut App| {
-                    let undecided =
-                        drag.update(cx, |drag, _| drag.undecided_from.take().and(drag.thumb));
+                    // 向きを決めずに離したときは、押した位置から離した位置の向きでつまみを選び、離した位置へ動かす
+                    let undecided = drag.update(cx, |drag, _| {
+                        let from = drag.undecided_from.take()?;
+                        let thumb = if position.x < from {
+                            RangeSliderThumb::Start
+                        } else if position.x > from {
+                            RangeSliderThumb::End
+                        } else {
+                            drag.thumb?
+                        };
+                        drag.thumb = Some(thumb);
+                        Some(thumb)
+                    });
                     if let Some(thumb) = undecided {
-                        request(thumb, value_at(bounds, position.x), window, cx);
+                        if !focus_of(thumb).is_focused(window) {
+                            window.focus(&focus_of(thumb), cx);
+                        }
+                        request(thumb, value_at(bounds, position.x, thumb), window, cx);
                     }
                 },
             ) as DragHandler
@@ -483,7 +544,7 @@ impl RenderOnce for RangeSlider {
                         if !focus_of(thumb).is_focused(window) {
                             window.focus(&focus_of(thumb), cx);
                         }
-                        request(thumb, value_at(bounds, position.x), window, cx);
+                        request(thumb, value_at(bounds, position.x, thumb), window, cx);
                     },
                 ) as DragHandler
             }),
@@ -528,6 +589,7 @@ mod tests {
 
     struct RangeView {
         value: RangeInclusive<f32>,
+        range: RangeInclusive<f32>,
         step: Option<f32>,
         step_inset: f32,
         disabled: bool,
@@ -539,7 +601,7 @@ mod tests {
     impl Render for RangeView {
         fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             RangeSlider::new("range", self.value.clone())
-                .range(0.0..=100.0)
+                .range(self.range.clone())
                 .when_some(self.step, |this, step| this.step(step))
                 .track_inset(px(INSET))
                 .step_inset(px(self.step_inset))
@@ -565,6 +627,7 @@ mod tests {
     ) -> (Entity<RangeView>, &mut VisualTestContext) {
         add_test_window(cx, |_, cx| RangeView {
             value,
+            range: 0.0..=100.0,
             step,
             step_inset: 0.0,
             disabled: false,
@@ -764,6 +827,73 @@ mod tests {
         assert_eq!(focused(&view, cx), Some(RangeSliderThumb::End));
         cx.simulate_keystrokes("shift-tab");
         assert_eq!(focused(&view, cx), Some(RangeSliderThumb::Start));
+    }
+
+    #[gpui::test]
+    fn 範囲が段階で割り切れなくても右端を押すと範囲の終わりにする(
+        cx: &mut TestAppContext,
+    ) {
+        for step_inset in [0.0, 8.0] {
+            let (view, cx) = setup(cx, 0.0..=10.0, Some(10.0));
+            view.update(cx, |view, cx| {
+                view.range = 0.0..=24.0;
+                view.step_inset = step_inset;
+                cx.notify();
+            });
+            cx.run_until_parked();
+            let position = point(px(INSET + 200.0), px(10.));
+            cx.simulate_mouse_down(position, MouseButton::Left, Modifiers::none());
+            cx.simulate_mouse_up(position, MouseButton::Left, Modifiers::none());
+            assert_eq!(changes(&view, cx), vec![0.0..=24.0], "{step_inset}");
+        }
+    }
+
+    #[gpui::test]
+    fn 段階に乗らない相手のつまみの値までドラッグで動かす(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = setup(cx, 26.0..=74.0, Some(10.0));
+        // 始まりのつまみを押すと、最も近い段階の 30 にする
+        cx.simulate_mouse_down(at(26.0), MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(at(74.0), MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(at(74.0), MouseButton::Left, Modifiers::none());
+        assert_eq!(changes(&view, cx), vec![30.0..=74.0, 74.0..=74.0]);
+    }
+
+    #[gpui::test]
+    fn 段階に乗らない値から矢印キーで隣の段階の値へ動かす(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = setup(cx, 26.0..=74.0, Some(10.0));
+        let (start, end) = view.read_with(cx, |view, _| {
+            (view.start_focus.clone(), view.end_focus.clone())
+        });
+        cx.update(|window, cx| window.focus(&start, cx));
+        cx.simulate_keystrokes("end left");
+        cx.update(|window, cx| window.focus(&end, cx));
+        // 終わりのつまみの 74 から上は 80
+        cx.simulate_keystrokes("right");
+        assert_eq!(
+            changes(&view, cx),
+            vec![74.0..=74.0, 70.0..=74.0, 70.0..=80.0]
+        );
+    }
+
+    #[gpui::test]
+    fn 重なったつまみの近くで押して反対側で離すと離した側のつまみを動かす(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = setup(cx, 50.0..=50.0, None);
+        // 重なったつまみの中心の 1px 左で押し、4px 右 (値 52) で離す
+        cx.simulate_mouse_down(
+            at(50.0) - point(px(1.), px(0.)),
+            MouseButton::Left,
+            Modifiers::none(),
+        );
+        cx.simulate_mouse_move(at(52.0), MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(at(52.0), MouseButton::Left, Modifiers::none());
+        assert_eq!(changes(&view, cx), vec![50.0..=52.0]);
+        assert_eq!(focused(&view, cx), Some(RangeSliderThumb::End));
     }
 
     #[gpui::test]
