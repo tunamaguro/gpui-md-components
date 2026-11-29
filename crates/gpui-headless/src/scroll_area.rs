@@ -59,7 +59,7 @@ struct ScrollState {
 
 /// 子の内容を縦に並べ、収まらない内容を縦にスクロールする、見た目を持たない領域
 ///
-/// 内容が収まらない間は、Tab で到達できる要素として、フォーカスを受ける。
+/// 内容が収まらず、表示範囲の大きさが 0 でない間は、Tab で到達できる要素として、フォーカスを受ける。
 /// フォーカスを受けている間は、修飾キーなしの次のキーでスクロールする。
 /// 内容の中の要素にフォーカスがある間と、内容が収まっている間は、キーを受けずに伝える
 ///
@@ -79,6 +79,7 @@ struct ScrollState {
 ///
 /// 支援技術には role `scroll view` として、縦のスクロールの位置と範囲 (px) とともに公開される。
 /// 支援技術からのスクロールの操作 (AccessKit の ScrollUp・ScrollDown) では、Page Up と Page Down と同じ量だけスクロールする。
+/// 内容が収まっている間は、これらの操作を公開しない。
 /// これらの操作を支援技術に示すかは、AccessKit のプラットフォームごとのアダプタによる。
 /// 支援技術から内容の中の要素に ScrollIntoView を求めても、スクロールしない。
 /// 支援技術が子をたどるときは表示範囲の外の子も含み、座標から要素を探すときは描画で切り取った子も返す。
@@ -141,6 +142,12 @@ impl Styled for ScrollArea {
     }
 }
 
+/// 直前の prepaint で、`scroll` の表示範囲が見えていて、内容が収まらなかったか。
+/// Pixels の比較は -0 を 0 より小さいとするため、f32 で比べる
+fn overflows(scroll: &ScrollHandle) -> bool {
+    scroll.max_offset().y / px(1.) > 0. && !scroll.bounds().is_empty()
+}
+
 /// `scroll` を `y` だけ動かした位置。範囲の外は範囲に収める
 fn scrolled_by(scroll: &ScrollHandle, y: Pixels) -> Pixels {
     (scroll.offset().y + y).clamp(-scroll.max_offset().y, px(0.))
@@ -165,10 +172,8 @@ impl RenderOnce for ScrollArea {
                 .clone()
         });
         let scroll = state.scroll.clone();
-        // スクロールの最大量は直前の prepaint で記録した値。
-        // Pixels の比較は -0 を 0 より小さいとするため、f32 で比べる
-        let max_y = scroll.max_offset().y / px(1.);
-        let scrollable = max_y > 0.;
+        // 大きさが 0 の表示範囲では、フォーカスを受けても見えないため Tab で到達させない
+        let scrollable = overflows(&scroll);
         // 内容が収まった後も、フォーカス中はフォーカスを保つ
         let focusable = scrollable || focus_handle.is_focused(window);
         let scope = Rc::new(Cell::new(None));
@@ -200,7 +205,7 @@ impl RenderOnce for ScrollArea {
                     let outer = scopes.last().cloned();
                     let scroll = &state.scroll;
                     // 内容があふれたかが描画時と変わったら、Tab で到達できるかを描き直す
-                    if (scroll.max_offset().y / px(1.) > 0.) != scrollable {
+                    if overflows(scroll) != scrollable {
                         window.request_animation_frame();
                     }
                     // フォーカスが移った後、最初に表示を求められた描画でだけ応じる。
@@ -311,6 +316,10 @@ impl RenderOnce for ScrollArea {
                     node.set_scroll_y(f64::from(-laid_out.get() / px(1.)));
                     node.set_scroll_y_min(0.);
                     node.set_scroll_y_max(f64::from(scroll.max_offset().y / px(1.)));
+                    if !overflows(&scroll) {
+                        node.remove_action(accesskit::Action::ScrollUp);
+                        node.remove_action(accesskit::Action::ScrollDown);
+                    }
                 }
             })
             .child(enter)
@@ -447,6 +456,8 @@ mod tests {
         inner: FocusHandle,
         inner_area: FocusHandle,
         content: f32,
+        /// 外側の領域の高さ
+        height: f32,
         /// ルートまで伝わったキーの数
         bubbled: usize,
     }
@@ -464,7 +475,8 @@ mod tests {
                 .child(
                     ScrollArea::new("area")
                         .track_focus(&self.area)
-                        .h(px(200.))
+                        .flex_none()
+                        .h(px(self.height))
                         .child(div().flex_none().h(px(self.content)))
                         .child(
                             ScrollArea::new("inner")
@@ -493,6 +505,7 @@ mod tests {
             inner: cx.focus_handle(),
             inner_area: cx.focus_handle(),
             content,
+            height: 200.,
             bubbled: 0,
         })
     }
@@ -607,6 +620,22 @@ mod tests {
         assert!(cx.update(|window, _| area.is_focused(window)));
         press(cx, "end");
         assert_eq!(top(cx, 0), Some(400. - 300.));
+    }
+
+    #[gpui::test]
+    fn 高さ_0_の領域には_tab_で到達しない(cx: &mut TestAppContext) {
+        let (view, cx) = setup_nested(cx, 400.);
+        let (outside, area) =
+            view.read_with(cx, |view, _| (view.outside.clone(), view.area.clone()));
+        view.update(cx, |view, cx| {
+            view.height = 0.;
+            cx.notify();
+        });
+        cx.update(|window, cx| window.focus(&outside, cx));
+        next_frame(cx);
+        next_frame(cx);
+        cx.simulate_keystrokes("tab");
+        assert!(!cx.update(|window, _| area.is_focused(window)));
     }
 
     #[gpui::test]
