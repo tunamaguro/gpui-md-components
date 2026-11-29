@@ -94,13 +94,15 @@ pub struct ScrollArea {
     children: Vec<AnyElement>,
     aria_label: Option<SharedString>,
     focus_handle: Option<FocusHandle>,
+    scroll_handle: Option<ScrollHandle>,
 }
 
 impl ScrollArea {
     /// 子を持たない領域を作る
     ///
     /// `id` は id を持つ最も近い祖先の中で一意にし、描画のたびに同じ値を渡すこと。
-    /// `id` が変わるか 1 フレームでも描画されないと、スクロールの位置が先頭に戻り、
+    /// `id` が変わるか 1 フレームでも描画されないと、スクロールの位置が先頭に戻り
+    /// ([`ScrollArea::track_scroll`] でハンドルを渡した場合を除く)、
     /// 型の doc に書いた表示範囲に収める要素にフォーカスがあれば、その要素を収め直す
     pub fn new(id: impl Into<ElementId>) -> Self {
         Self {
@@ -110,12 +112,25 @@ impl ScrollArea {
             children: Vec::new(),
             aria_label: None,
             focus_handle: None,
+            scroll_handle: None,
         }
     }
 
     /// 支援技術に公開するアクセシブルな名前を設定する
     pub fn aria_label(mut self, label: impl Into<SharedString>) -> Self {
         self.aria_label = Some(label.into());
+        self
+    }
+
+    /// `scroll_handle` で領域のスクロールの位置を追う
+    ///
+    /// 呼び出し側から `scroll_handle` で、スクロールの位置と範囲を読める。
+    /// 範囲 (`max_offset`) は直前の描画で決まった値。位置 (`offset`) はホイールやキーで描画の前に変わり、
+    /// 範囲を超えた値は次の描画で範囲に収める。
+    /// 描画のたびに同じハンドルを渡すこと。位置はハンドルが持つため、領域の `id` を変えても描かない間があっても、
+    /// 同じハンドルを渡せば前の位置から始まる。指定しない場合は領域が内部でハンドルを持つ
+    pub fn track_scroll(mut self, scroll_handle: &ScrollHandle) -> Self {
+        self.scroll_handle = Some(scroll_handle.clone());
         self
     }
 
@@ -171,7 +186,7 @@ impl RenderOnce for ScrollArea {
                 .read(cx)
                 .clone()
         });
-        let scroll = state.scroll.clone();
+        let scroll = self.scroll_handle.unwrap_or_else(|| state.scroll.clone());
         // 大きさが 0 の表示範囲では、フォーカスを受けても見えないため Tab で到達させない
         let scrollable = overflows(&scroll);
         // 内容が収まった後も、フォーカス中はフォーカスを保つ
@@ -197,13 +212,14 @@ impl RenderOnce for ScrollArea {
         // 内容より後に prepaint し、内容の中の要素が求めた表示に応じる
         let leave = {
             let state = state.clone();
+            let scroll_in_leave = scroll.clone();
             let focus_handle = focus_handle.clone();
             canvas(
                 move |_, window, cx| {
                     let scopes = &mut cx.default_global::<RevealScopes>().0;
                     scopes.pop();
                     let outer = scopes.last().cloned();
-                    let scroll = &state.scroll;
+                    let scroll = &scroll_in_leave;
                     // 内容があふれたかが描画時と変わったら、Tab で到達できるかを描き直す
                     if overflows(scroll) != scrollable {
                         window.request_animation_frame();
