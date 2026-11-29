@@ -16,7 +16,8 @@ type DismissHandler = Box<dyn Fn(&DismissReason, &mut Window, &mut App)>;
 ///
 /// 開いているかどうかは呼び出し側が持ち、[`FullScreenDialog::new`] に毎回渡す。
 /// 置いた場所のレイアウトには影響せず、開いている間は、ウィンドウ全体を覆うダイアログを、ほかの要素より手前に描く。
-/// ウィンドウのルートの近くに置くこと。ウィンドウのルートを [`crate::root`] で包むと、開いている間はダイアログ以外を支援技術から隠す
+/// ダイアログはウィンドウを覆い幕を持たないため、[`FullScreenDialog::navigation_icon`] に閉じるボタンを置き、
+/// そのハンドラで呼び出し側の状態を閉じた状態にすること
 ///
 /// 上端に Small の [`TopAppBar`] を置き、ナビゲーションのアイコン (閉じるボタン)、見出し、確定するボタンを並べる。
 /// その下の残りの高さに子の内容を置き、収まらない内容は縦にスクロールする。
@@ -26,10 +27,16 @@ type DismissHandler = Box<dyn Fn(&DismissReason, &mut Window, &mut App)>;
 /// - 開いたとき、[`FullScreenDialog::initial_focus`] の要素か、ダイアログの中で Tab で到達できる最初の要素にフォーカスを移す。
 ///   Tab の順は、ナビゲーションのアイコン、確定するボタン、内容の順になる
 /// - Tab と Shift+Tab は、ダイアログの中だけを巡る
+/// - フォーカスが表示範囲の外の要素に移っても、内容はスクロールしない。
+///   キーボードで内容をスクロールする操作も無いため、フォーカスできる要素の無い内容は、ポインターでしかスクロールできない
 /// - 修飾キーなしの Escape で、[`FullScreenDialog::on_dismiss`] のハンドラを呼ぶ
 /// - 閉じたとき、フォーカスがダイアログの中にあれば、開く前にフォーカスのあった要素へ戻す
 ///
-/// 支援技術には、見出しを名前とする modal の `dialog` として公開される
+/// 支援技術には、見出しを名前とする modal の `dialog` として公開される。
+/// ウィンドウのルートを [`crate::root`] で包むと、開いている間はダイアログ以外を支援技術から隠す。
+/// ただし、一覧のように子を遅れてレイアウトする要素や、キャッシュされたビューの中に置くと、隠すかどうかの判定に含まれない。
+/// ほかの部品がウィンドウの手前に描く要素 (開いているメニューなど) は隠れないため、開く前に閉じること。
+/// アプリ全体のキー割り当てと、置いた場所の祖先のキーのハンドラは開いている間も働くため、ウィンドウのルートの近くに置くこと
 #[derive(IntoElement)]
 pub struct FullScreenDialog {
     id: ElementId,
@@ -65,7 +72,8 @@ impl FullScreenDialog {
     ///
     /// `handler` には、閉じるよう求めた操作を渡す。
     /// 閉じるには、`handler` で呼び出し側の状態を更新し、次の描画で [`FullScreenDialog::new`] に渡すこと。
-    /// ボタンが押されたときには呼ばないため、閉じるボタンと確定するボタンのハンドラでも状態を更新すること
+    /// ボタンが押されたときには呼ばないため、閉じるボタンと確定するボタンのハンドラでも状態を更新すること。
+    /// 設定しない場合、Escape では閉じない
     pub fn on_dismiss(
         mut self,
         handler: impl Fn(&DismissReason, &mut Window, &mut App) + 'static,
@@ -124,8 +132,12 @@ impl RenderOnce for FullScreenDialog {
             .use_keyed_state((self.id, "scroll"), cx, |_, _| ScrollHandle::new())
             .read(cx)
             .clone();
+        // 内容の要素はスクロールの範囲を超えた位置を prepaint で戻す。ホイールで範囲を超えた位置を受けた直後の描画でも
+        // 戻した後の位置で判定するよう、直前の prepaint で記録したスクロールの最大量で抑える。
+        // Pixels の比較は -0 を 0 より小さいとするため、f32 で比べる
+        let scrolled = scroll.offset().y.max(-scroll.max_offset().y) / px(1.) < 0.;
         let mut bar = TopAppBar::new("bar", self.headline.clone())
-            .scrolled(scroll.offset().y < px(0.))
+            .scrolled(scrolled)
             .theme(theme.clone());
         if let Some(icon) = self.navigation_icon {
             bar = bar.navigation_icon(icon);
@@ -172,10 +184,14 @@ mod tests {
     use super::*;
     use gpui_headless::button::Button;
 
-    /// 開いているかと、閉じるよう求められた操作と、押されたボタンを持ち、高さ 2000 の赤い内容を入れたダイアログを描くビュー
+    /// 開いているかと、閉じるよう求められた操作と、押されたボタンを持ち、赤い内容を入れたダイアログを描くビュー
     struct DialogView {
         open: bool,
         events: Rc<RefCell<Vec<&'static str>>>,
+        /// `on_dismiss` に渡された操作
+        reasons: Vec<crate::DismissReason>,
+        /// 赤い内容の高さ
+        content_height: f32,
         close: FocusHandle,
         confirm: FocusHandle,
         /// 内容の中のボタンのフォーカス
@@ -188,8 +204,9 @@ mod tests {
             let confirm = self.events.clone();
             div().size_full().child(
                 FullScreenDialog::new("dialog", self.open, "New event")
-                    .on_dismiss(cx.listener(|this, _: &DismissReason, _, cx| {
+                    .on_dismiss(cx.listener(|this, reason: &crate::DismissReason, _, cx| {
                         this.events.borrow_mut().push("dismiss");
+                        this.reasons.push(*reason);
                         this.open = false;
                         cx.notify();
                     }))
@@ -204,19 +221,24 @@ mod tests {
                             .size(px(40.))
                             .on_click(move |_, _, _| confirm.borrow_mut().push("save")),
                     )
-                    .child(div().flex_none().h(px(2000.)).bg(gpui::red()))
+                    .child(div().flex_none().h(px(self.content_height)).bg(gpui::red()))
                     .child(Button::new("field").track_focus(&self.field).size(px(40.))),
             )
         }
     }
 
-    fn setup(cx: &mut TestAppContext) -> (gpui::Entity<DialogView>, &mut VisualTestContext) {
+    fn setup(
+        cx: &mut TestAppContext,
+        content_height: f32,
+    ) -> (gpui::Entity<DialogView>, &mut VisualTestContext) {
         cx.update(crate::init);
         let (view, cx) = cx.add_window_view(|window, cx| {
             cx.init_md3_theme(window);
             DialogView {
                 open: true,
                 events: Rc::default(),
+                reasons: Vec::new(),
+                content_height,
                 close: cx.focus_handle(),
                 confirm: cx.focus_handle(),
                 field: cx.focus_handle(),
@@ -285,7 +307,7 @@ mod tests {
     fn バーの下に内容を置き_収まらない内容をスクロールする(
         cx: &mut TestAppContext,
     ) {
-        let (_, cx) = setup(cx);
+        let (_, cx) = setup(cx, 2000.);
         let size = cx.update(|window, _| window.viewport_size());
         let (width, height) = (size.width / px(1.), size.height / px(1.));
         assert!(
@@ -311,7 +333,7 @@ mod tests {
     fn 閉じるボタンから_tab_で確定するボタンへ移り_escape_で閉じるよう求める(
         cx: &mut TestAppContext,
     ) {
-        let (view, cx) = setup(cx);
+        let (view, cx) = setup(cx, 2000.);
         let (close, confirm) =
             view.read_with(cx, |view, _| (view.close.clone(), view.confirm.clone()));
         assert!(
@@ -330,11 +352,35 @@ mod tests {
         press(cx, "space");
         cx.simulate_keystrokes("shift-tab");
         press(cx, "space");
+        cx.simulate_keystrokes("shift-escape");
+        assert!(
+            view.read_with(cx, |view, _| view.open),
+            "Shift+Escape では閉じない"
+        );
         cx.simulate_keystrokes("escape");
         assert_eq!(
             *view.read_with(cx, |view, _| view.events.clone()).borrow(),
             ["save", "close", "dismiss"]
         );
         assert_eq!(content(cx), None, "閉じると描かない");
+        assert_eq!(
+            view.read_with(cx, |view, _| view.reasons.clone()),
+            [crate::DismissReason::Escape]
+        );
+    }
+
+    #[gpui::test]
+    fn スクロールできない内容へのホイールではバーの色を変えない(
+        cx: &mut TestAppContext,
+    ) {
+        let (_, cx) = setup(cx, 100.);
+        cx.simulate_event(ScrollEvent {
+            position: point(px(500.), px(500.)),
+            delta: ScrollDelta::Pixels(point(px(0.), px(-100.))),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+        assert_eq!(content(cx), Some((0., 64.)));
+        assert!(quads(cx, ColorRole::SurfaceContainer).is_empty());
     }
 }
