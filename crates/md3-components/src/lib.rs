@@ -81,6 +81,8 @@ mod segmented_button;
 mod select;
 #[cfg(feature = "side-sheet")]
 mod side_sheet;
+#[cfg(feature = "progress-indicator")]
+mod wavy_progress_indicator;
 // 形状を使う部品の feature がすべて無効なときに未使用にならないよう、それらの feature で囲む
 #[cfg(any(
     feature = "badge",
@@ -292,6 +294,8 @@ pub use time_input::TimeInput;
 pub use time_picker::TimePicker;
 #[cfg(feature = "icon-button")]
 pub use tooltip::{Tooltip, TooltipVariant};
+#[cfg(feature = "progress-indicator")]
+pub use wavy_progress_indicator::WavyProgressIndicator;
 
 /// この crate の部品が使うキー割り当てと操作を登録する。アプリの起動時に、ウィンドウを開く前に 1 回呼ぶ
 pub fn init(cx: &mut gpui::App) {

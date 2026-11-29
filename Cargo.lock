@@ -2861,6 +2861,7 @@ dependencies = [
  "gpui_platform",
  "md3-icons",
  "md3-theme",
+ "web-time",
 ]
 
 [[package]]

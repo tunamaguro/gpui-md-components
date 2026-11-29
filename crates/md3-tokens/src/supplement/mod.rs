@@ -29,3 +29,4 @@ pub mod switch;
 pub mod tabs;
 pub mod text_field;
 pub mod tooltip;
+pub mod wavy_progress_indicator;

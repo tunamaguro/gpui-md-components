@@ -245,6 +245,39 @@ fn keyframe(time: Duration, delay: Duration, duration: Duration, ease: impl Fn(f
     }
 }
 
+/// 不確定の直線の 2 本の線の端の位置を、長さに対する割合で返す。並びは 1 本目の後端、1 本目の先端、2 本目の後端、2 本目の先端
+///
+/// `time` は周期の始まりからの経過時間で、周期 ([`supplement::LINEAR_INDETERMINATE_DURATION`]) を超えないこと
+pub(crate) fn linear_indeterminate_lines(time: Duration) -> [f32; 4] {
+    let ease = easing(supplement::LINEAR_INDETERMINATE_EASING);
+    [
+        keyframe(
+            time,
+            supplement::LINEAR_FIRST_LINE_TAIL_DELAY,
+            supplement::LINEAR_FIRST_LINE_TAIL_DURATION,
+            ease,
+        ),
+        keyframe(
+            time,
+            supplement::LINEAR_FIRST_LINE_HEAD_DELAY,
+            supplement::LINEAR_FIRST_LINE_HEAD_DURATION,
+            ease,
+        ),
+        keyframe(
+            time,
+            supplement::LINEAR_SECOND_LINE_TAIL_DELAY,
+            supplement::LINEAR_SECOND_LINE_TAIL_DURATION,
+            ease,
+        ),
+        keyframe(
+            time,
+            supplement::LINEAR_SECOND_LINE_HEAD_DELAY,
+            supplement::LINEAR_SECOND_LINE_HEAD_DURATION,
+            ease,
+        ),
+    ]
+}
+
 /// 長さ `width`、太さ `height` の直線で描く線。丸い端の分の間隔も含めて Compose と同じ位置にする
 fn linear_bars(width: f32, height: f32, frame: Frame) -> Vec<Bar> {
     // 丸い端は線の外へ太さの半分ずつはみ出すため、線どうしの間隔に太さを足す。
@@ -264,31 +297,8 @@ fn linear_bars(width: f32, height: f32, frame: Frame) -> Vec<Bar> {
             bars
         }
         Frame::Indeterminate(time) => {
-            let ease = easing(supplement::LINEAR_INDETERMINATE_EASING);
-            let first_head = keyframe(
-                time,
-                supplement::LINEAR_FIRST_LINE_HEAD_DELAY,
-                supplement::LINEAR_FIRST_LINE_HEAD_DURATION,
-                ease,
-            );
-            let first_tail = keyframe(
-                time,
-                supplement::LINEAR_FIRST_LINE_TAIL_DELAY,
-                supplement::LINEAR_FIRST_LINE_TAIL_DURATION,
-                ease,
-            );
-            let second_head = keyframe(
-                time,
-                supplement::LINEAR_SECOND_LINE_HEAD_DELAY,
-                supplement::LINEAR_SECOND_LINE_HEAD_DURATION,
-                ease,
-            );
-            let second_tail = keyframe(
-                time,
-                supplement::LINEAR_SECOND_LINE_TAIL_DELAY,
-                supplement::LINEAR_SECOND_LINE_TAIL_DURATION,
-                ease,
-            );
+            let [first_tail, first_head, second_tail, second_head] =
+                linear_indeterminate_lines(time);
 
             let mut bars = Vec::new();
             // 1 本目より先の線路
