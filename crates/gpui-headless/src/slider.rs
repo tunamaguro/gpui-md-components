@@ -64,7 +64,7 @@ impl Scale {
     }
 
     /// `bounds` の左右の端から `inset` だけ内側の範囲で、位置 `x` に対応する値
-    fn value_at(self, bounds: Bounds<Pixels>, inset: Pixels, x: Pixels) -> f32 {
+    pub(crate) fn value_at(self, bounds: Bounds<Pixels>, inset: Pixels, x: Pixels) -> f32 {
         let width = bounds.size.width - inset * 2.0;
         let fraction = if width > px(0.0) {
             ((x - bounds.left() - inset) / width).clamp(0.0, 1.0)

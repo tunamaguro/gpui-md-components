@@ -1,0 +1,614 @@
+//! 範囲の中から 2 つの値で区間を選ぶ、見た目を持たない部品
+
+use crate::scroll_area::scroll_into_view_on_focus;
+use std::{cell::Cell, ops::RangeInclusive, rc::Rc};
+
+use gpui::{
+    AnyElement, App, Bounds, Div, ElementId, FocusHandle, InteractiveElement, Interactivity,
+    IntoElement, MouseButton, ParentElement, Pixels, Point, RenderOnce, SharedString, Stateful,
+    StatefulInteractiveElement, StyleRefinement, Styled, Window, accesskit, div,
+    prelude::FluentBuilder, px,
+};
+
+use crate::{
+    Availability,
+    accessibility::A11yInfoExt,
+    pointer::{DragHandler, PointerLayer, PointerState},
+    slider::Scale,
+};
+
+type ChangeHandler = Rc<dyn Fn(&RangeInclusive<f32>, &mut Window, &mut App)>;
+type ThumbBuilder = Box<dyn Fn(RangeSliderThumb, Stateful<Div>) -> Stateful<Div>>;
+
+/// [`RangeSlider`] のつまみ
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum RangeSliderThumb {
+    /// 区間の始まりの値を示すつまみ
+    Start,
+    /// 区間の終わりの値を示すつまみ
+    End,
+}
+
+/// ポインタで動かしているつまみ。描画をまたいで保つ
+#[derive(Default)]
+struct DragState {
+    thumb: Option<RangeSliderThumb>,
+    /// 2 つのつまみが同じ位置にあるときに押した位置。最初に動かした向きでつまみを決めるまで持つ
+    undecided_from: Option<Pixels>,
+}
+
+/// 範囲の中から、始まりと終わりの 2 つの値で区間を選ぶ、見た目を持たないスライダー
+///
+/// 値は呼び出し側が持ち、[`RangeSlider::new`] に毎回渡す。部品自身は値を変えない。
+/// 次の操作で、[`RangeSlider::on_change`] のハンドラに新しい区間を求める
+///
+/// - マウスの左ボタンを押した位置に、近い方のつまみの値を動かす。押したまま動かすと、ボタンを離すまで部品の外でも位置を追う。
+///   2 つのつまみが同じ位置にあるときは、押した位置がつまみより左なら始まり、右なら終わりのつまみを動かす。
+///   つまみの上で押したときは、最初に動かした向きが左なら始まり、右なら終わりのつまみを動かす。
+///   値を変えられる部品は、左ボタンの押下を親に伝えない
+/// - フォーカス中のつまみで、右と上の矢印キーで 1 段階増やし、左と下の矢印キーで 1 段階減らす。
+///   段階が無ければ範囲の 1% だけ増減する
+/// - Page Up と Page Down で、範囲の段階の数の 1/10 を 2 から 10 段階に収めた量だけ増減する。
+///   段階が無ければ範囲の 10% だけ増減する
+/// - Home でそのつまみの最小の値、End で最大の値にする
+/// - 支援技術からの増減 (Increment・Decrement) と値の設定 (SetValue)
+///
+/// 始まりのつまみは範囲の始まりから終わりの値まで、終わりのつまみは始まりの値から範囲の終わりまでの値を取る。
+/// 求める値はその中に収め、段階があれば、範囲の始まりから段階ごとの値と範囲の終わりのうち最も近い値にする。
+/// 今の区間と同じになる場合は求めない
+///
+/// 2 つのつまみは、それぞれ role `slider` の子として、始まり・終わりの順に Tab で到達できる。
+/// 各つまみは、値と、そのつまみが取れる最小・最大の値、段階、横向きとして公開される。
+/// アクセシブルな名前は [`RangeSlider::aria_labels`] で与えること。
+/// 部品の見た目は [`Styled`] と [`InteractiveElement`] で、つまみの見た目は [`RangeSlider::thumb`] で呼び出し側が付ける
+#[derive(IntoElement)]
+pub struct RangeSlider {
+    id: ElementId,
+    inner: Stateful<Div>,
+    value: RangeInclusive<f32>,
+    range: RangeInclusive<f32>,
+    step: Option<f32>,
+    track_inset: Pixels,
+    on_change: Option<ChangeHandler>,
+    focus_handles: Option<(FocusHandle, FocusHandle)>,
+    aria_labels: Option<(SharedString, SharedString)>,
+    thumb: Option<ThumbBuilder>,
+    availability: Availability,
+}
+
+impl RangeSlider {
+    /// `value` の区間を表示するスライダーを作る。範囲は 0 から 1 で、段階を持たない
+    ///
+    /// 区間の始まりは終わり以下にすること。範囲の外の値は、範囲の端の値として公開する。
+    /// `id` は同じ親の中で一意にし、描画のたびに同じ値を渡すこと。[`RangeSlider::track_focus`] を指定しない場合、
+    /// `id` が変わるか 1 フレームでも描画されないとフォーカスが外れる
+    pub fn new(id: impl Into<ElementId>, value: RangeInclusive<f32>) -> Self {
+        let id = id.into();
+        Self {
+            id: id.clone(),
+            inner: div().id(id),
+            value,
+            range: 0.0..=1.0,
+            step: None,
+            track_inset: px(0.0),
+            on_change: None,
+            focus_handles: None,
+            aria_labels: None,
+            thumb: None,
+            availability: Availability::Enabled,
+        }
+    }
+
+    /// 選べる値の範囲を設定する。始まりは終わり以下にすること
+    pub fn range(mut self, range: RangeInclusive<f32>) -> Self {
+        self.range = range;
+        self
+    }
+
+    /// 選べる値を、範囲の始まりから `step` ごとの値と範囲の終わりに限る。既定では範囲のどの値も選べる
+    ///
+    /// 0 以下か NaN を渡すと段階を持たない
+    pub fn step(mut self, step: f32) -> Self {
+        self.step = (step > 0.0).then_some(step);
+        self
+    }
+
+    /// ポインタの位置を値に対応させる範囲を、部品の左右の端から `inset` だけ内側にする。既定は 0
+    ///
+    /// 内側の範囲の左端が最小の値、右端が最大の値になり、その外側は端の値になる
+    pub fn track_inset(mut self, inset: Pixels) -> Self {
+        self.track_inset = inset;
+        self
+    }
+
+    /// 区間を変える操作をされたときに `handler` を呼ぶ。複数回呼んだ場合は最後に渡した `handler` だけを呼ぶ
+    ///
+    /// `handler` には、片方のつまみの値を変えた新しい区間を渡す。表示を変えるには、`handler` で呼び出し側の状態を更新し、
+    /// 次の描画で [`RangeSlider::new`] に渡すこと。
+    /// 設定しない場合、部品は操作されても何も呼ばず、支援技術に値を変える操作を公開しない
+    pub fn on_change(
+        mut self,
+        handler: impl Fn(&RangeInclusive<f32>, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_change = Some(Rc::new(handler));
+        self
+    }
+
+    /// 始まりのつまみのアクセシブルな名前を `start`、終わりのつまみの名前を `end` にする
+    pub fn aria_labels(
+        mut self,
+        start: impl Into<SharedString>,
+        end: impl Into<SharedString>,
+    ) -> Self {
+        self.aria_labels = Some((start.into(), end.into()));
+        self
+    }
+
+    /// 各つまみの要素を `builder` に渡し、返した要素を描く
+    ///
+    /// つまみの要素は部品の子で、位置・大きさ・見た目を持たない。`builder` は描画のたびに、始まり・終わりの順に 1 回ずつ呼ぶ
+    pub fn thumb(
+        mut self,
+        builder: impl Fn(RangeSliderThumb, Stateful<Div>) -> Stateful<Div> + 'static,
+    ) -> Self {
+        self.thumb = Some(Box::new(builder));
+        self
+    }
+
+    /// 部品を無効にするか、無効でも Tab で到達できるようにするかを設定する。既定では有効
+    ///
+    /// 無効な部品は操作されてもハンドラを呼ばず、マウスの左ボタンの押下を親に伝えず、
+    /// 支援技術には各つまみが disabled として公開される
+    pub fn availability(mut self, availability: Availability) -> Self {
+        self.availability = availability;
+        self
+    }
+
+    /// 部品を無効にする。`false` を渡すと有効に戻す
+    ///
+    /// 無効な部品は操作されてもハンドラを呼ばず、Tab でも到達できない。
+    /// フォーカス中に無効になった場合は、フォーカスが外れるまでフォーカスを保つ
+    pub fn disabled(self, disabled: bool) -> Self {
+        self.availability(if disabled {
+            Availability::Disabled
+        } else {
+            Availability::Enabled
+        })
+    }
+
+    /// `start` を始まりのつまみの、`end` を終わりのつまみのフォーカスとして使う
+    ///
+    /// 呼び出し側からフォーカスの移動や判定ができる。どちらも Tab で到達できるように設定される。
+    /// 指定しない場合は部品が内部でフォーカスを持つ
+    pub fn track_focus(mut self, start: &FocusHandle, end: &FocusHandle) -> Self {
+        self.focus_handles = Some((start.clone(), end.clone()));
+        self
+    }
+}
+
+impl RenderOnce for RangeSlider {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let (start_focus, end_focus) = self.focus_handles.clone().unwrap_or_else(|| {
+            window
+                .use_keyed_state((self.id.clone(), "focus"), cx, |_, cx| {
+                    let handle = || cx.focus_handle().tab_index(0).tab_stop(true);
+                    (handle(), handle())
+                })
+                .read(cx)
+                .clone()
+        });
+        let pointer = window.use_keyed_state(self.id.clone(), cx, |_, _| PointerState::default());
+        let drag =
+            window.use_keyed_state((self.id.clone(), "drag"), cx, |_, _| DragState::default());
+        let disabled = self.availability.is_disabled();
+        let scale = Scale {
+            start: *self.range.start(),
+            end: *self.range.end(),
+            step: self.step,
+        };
+        let low = self.value.start().max(scale.start).min(scale.end);
+        let high = self.value.end().max(low).min(scale.end);
+        // 求める区間が今の区間と同じなら呼ばない
+        let request = self.on_change.filter(|_| !disabled).map(|on_change| {
+            Rc::new(
+                move |thumb: RangeSliderThumb, next: f32, window: &mut Window, cx: &mut App| {
+                    let next = match thumb {
+                        RangeSliderThumb::Start => next.min(high)..=high,
+                        RangeSliderThumb::End => low..=next.max(low),
+                    };
+                    if next != (low..=high) {
+                        on_change(&next, window, cx);
+                    }
+                },
+            )
+        });
+        let bounds = Rc::new(Cell::new(None));
+        let inset = self.track_inset;
+        // 部品の中での値の位置。つまみの選択に使う
+        let position_of = move |bounds: Bounds<Pixels>, value: f32| {
+            let fraction = if scale.end > scale.start {
+                (value - scale.start) / (scale.end - scale.start)
+            } else {
+                0.0
+            };
+            bounds.left() + inset + (bounds.size.width - inset * 2.0) * fraction
+        };
+
+        let thumbs = [
+            (
+                RangeSliderThumb::Start,
+                low,
+                scale.start,
+                high,
+                start_focus.clone(),
+            ),
+            (
+                RangeSliderThumb::End,
+                high,
+                low,
+                scale.end,
+                end_focus.clone(),
+            ),
+        ]
+        .into_iter()
+        .map(|(thumb, value, min, max, focus_handle)| {
+            let focusable = self.availability.is_focusable() || focus_handle.is_focused(window);
+            let label = self.aria_labels.as_ref().map(|(start, end)| match thumb {
+                RangeSliderThumb::Start => start.clone(),
+                RangeSliderThumb::End => end.clone(),
+            });
+            let element = div()
+                .id(match thumb {
+                    RangeSliderThumb::Start => "start",
+                    RangeSliderThumb::End => "end",
+                })
+                .role(accesskit::Role::Slider)
+                .aria_numeric_value(f64::from(value))
+                .aria_min_numeric_value(f64::from(min))
+                .aria_max_numeric_value(f64::from(max))
+                .when_some(scale.step, |this, step| {
+                    this.aria_numeric_value_step(f64::from(step))
+                })
+                .aria_orientation(accesskit::Orientation::Horizontal)
+                .when_some(label, |this, label| this.aria_label(label))
+                .when(focusable, |this| {
+                    this.child(scroll_into_view_on_focus(&focus_handle))
+                        .track_focus(&focus_handle.clone().tab_stop(true))
+                })
+                .when_some(request.clone(), |this, request| {
+                    // そのつまみが取れる範囲に収め、段階に合わせる
+                    let clamp = move |next: f32| scale.snap(next).max(min).min(max);
+                    let on_key_down = {
+                        let request = request.clone();
+                        move |event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut App| {
+                            if event.keystroke.modifiers.modified() {
+                                return;
+                            }
+                            let next = match event.keystroke.key.as_str() {
+                                "right" | "up" => value + scale.key_delta(),
+                                "left" | "down" => value - scale.key_delta(),
+                                "pageup" => value + scale.page_delta(),
+                                "pagedown" => value - scale.page_delta(),
+                                "home" => min,
+                                "end" => max,
+                                _ => return,
+                            };
+                            cx.stop_propagation();
+                            request(thumb, clamp(next), window, cx);
+                        }
+                    };
+                    let increment = request.clone();
+                    let decrement = request.clone();
+                    this.on_key_down(on_key_down)
+                        .on_a11y_action(accesskit::Action::Increment, move |_, window, cx| {
+                            increment(thumb, clamp(value + scale.key_delta()), window, cx);
+                        })
+                        .on_a11y_action(accesskit::Action::Decrement, move |_, window, cx| {
+                            decrement(thumb, clamp(value - scale.key_delta()), window, cx);
+                        })
+                        .on_a11y_action(accesskit::Action::SetValue, move |data, window, cx| {
+                            if let Some(accesskit::ActionData::NumericValue(next)) = data {
+                                request(thumb, clamp(*next as f32), window, cx);
+                            }
+                        })
+                });
+            let element = match &self.thumb {
+                Some(builder) => builder(thumb, element),
+                None => element,
+            };
+            element
+                .a11y_info(move |node: &mut accesskit::Node| {
+                    if disabled {
+                        node.set_disabled();
+                    }
+                })
+                .into_any_element()
+        })
+        .collect::<Vec<_>>();
+
+        let focus_of = move |thumb: RangeSliderThumb| match thumb {
+            RangeSliderThumb::Start => start_focus.clone(),
+            RangeSliderThumb::End => end_focus.clone(),
+        };
+        let inner = self
+            .inner
+            .children(thumbs)
+            .when(disabled, |this| {
+                // 押下を親に伝えず、親の on_click を呼ばせない
+                this.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            })
+            .when_some(request.clone(), |this, request| {
+                let pointer = pointer.clone();
+                let bounds = bounds.clone();
+                let drag = drag.clone();
+                let focus_of = focus_of.clone();
+                this.on_mouse_down(
+                    MouseButton::Left,
+                    move |event: &gpui::MouseDownEvent, window: &mut Window, cx: &mut App| {
+                        // ドラッグで親の on_click や on_drag を動かさないよう、押下を親に伝えない。
+                        // つまみの track_focus によるフォーカス移動より後に、動かすつまみへフォーカスを移す
+                        cx.stop_propagation();
+                        let Some(bounds) = bounds.get() else {
+                            return;
+                        };
+                        let x = event.position.x;
+                        let (start_x, end_x) =
+                            (position_of(bounds, low), position_of(bounds, high));
+                        let (start_distance, end_distance) =
+                            ((start_x - x).abs(), (end_x - x).abs());
+                        // 近い方のつまみを動かす。同じ距離なら、押した位置が始まりのつまみより左なら始まりにする
+                        // (`RangeSliderLogic.compareOffsets` と `rangeSliderPressDragModifier`)
+                        let thumb = if start_distance < end_distance
+                            || (start_distance == end_distance && start_x > x)
+                        {
+                            RangeSliderThumb::Start
+                        } else {
+                            RangeSliderThumb::End
+                        };
+                        // 2 つのつまみが重なった位置で押したときは、最初に動かした向きで決め直す
+                        let undecided = start_x == end_x && x == start_x;
+                        drag.update(cx, |drag, _| {
+                            drag.thumb = Some(thumb);
+                            drag.undecided_from = undecided.then_some(x);
+                        });
+                        pointer.update(cx, |pointer, _| pointer.dragging = true);
+                        window.focus(&focus_of(thumb), cx);
+                        request(thumb, scale.value_at(bounds, inset, x), window, cx);
+                    },
+                )
+            });
+
+        PointerLayer {
+            inner,
+            bounds,
+            drag: request.map(|request| {
+                Rc::new(
+                    move |position: Point<Pixels>,
+                          bounds: Bounds<Pixels>,
+                          window: &mut Window,
+                          cx: &mut App| {
+                        let thumb = drag.update(cx, |drag, _| {
+                            if let Some(from) = drag.undecided_from
+                                && position.x != from
+                            {
+                                drag.thumb = Some(if position.x < from {
+                                    RangeSliderThumb::Start
+                                } else {
+                                    RangeSliderThumb::End
+                                });
+                                drag.undecided_from = None;
+                            }
+                            drag.thumb
+                        });
+                        let Some(thumb) = thumb else {
+                            return;
+                        };
+                        if !focus_of(thumb).is_focused(window) {
+                            window.focus(&focus_of(thumb), cx);
+                        }
+                        request(thumb, scale.value_at(bounds, inset, position.x), window, cx);
+                    },
+                ) as DragHandler
+            }),
+            release: None,
+            pointer,
+        }
+    }
+}
+
+impl Styled for RangeSlider {
+    fn style(&mut self) -> &mut StyleRefinement {
+        self.inner.style()
+    }
+}
+
+impl ParentElement for RangeSlider {
+    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
+        self.inner.extend(elements)
+    }
+}
+
+impl InteractiveElement for RangeSlider {
+    fn interactivity(&mut self) -> &mut Interactivity {
+        self.inner.interactivity()
+    }
+}
+
+impl StatefulInteractiveElement for RangeSlider {}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+
+    use gpui::{Context, Entity, Modifiers, Render, TestAppContext, VisualTestContext, point};
+
+    use super::*;
+    use crate::test_window::add_test_window;
+
+    /// 部品の幅。ポインタの位置を値に対応させる範囲は、左右の端から [`INSET`] だけ内側の 200px
+    const WIDTH: f32 = 220.0;
+    const INSET: f32 = 10.0;
+
+    struct RangeView {
+        value: RangeInclusive<f32>,
+        step: Option<f32>,
+        disabled: bool,
+        changes: Rc<RefCell<Vec<RangeInclusive<f32>>>>,
+        start_focus: FocusHandle,
+        end_focus: FocusHandle,
+    }
+
+    impl Render for RangeView {
+        fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            RangeSlider::new("range", self.value.clone())
+                .range(0.0..=100.0)
+                .when_some(self.step, |this, step| this.step(step))
+                .track_inset(px(INSET))
+                .disabled(self.disabled)
+                .track_focus(&self.start_focus, &self.end_focus)
+                .aria_labels("Minimum", "Maximum")
+                .on_change(cx.listener(|view, value: &RangeInclusive<f32>, _, cx| {
+                    view.changes.borrow_mut().push(value.clone());
+                    view.value = value.clone();
+                    cx.notify();
+                }))
+                .w(px(WIDTH))
+                .h(px(20.))
+        }
+    }
+
+    fn setup(
+        cx: &mut TestAppContext,
+        value: RangeInclusive<f32>,
+        step: Option<f32>,
+    ) -> (Entity<RangeView>, &mut VisualTestContext) {
+        add_test_window(cx, |_, cx| RangeView {
+            value,
+            step,
+            disabled: false,
+            changes: Rc::default(),
+            start_focus: cx.focus_handle(),
+            end_focus: cx.focus_handle(),
+        })
+    }
+
+    fn changes(view: &Entity<RangeView>, cx: &mut VisualTestContext) -> Vec<RangeInclusive<f32>> {
+        view.read_with(cx, |view, _| view.changes.borrow().clone())
+    }
+
+    fn focused(view: &Entity<RangeView>, cx: &mut VisualTestContext) -> Option<RangeSliderThumb> {
+        let (start, end) = view.read_with(cx, |view, _| {
+            (view.start_focus.clone(), view.end_focus.clone())
+        });
+        cx.update(|window, _| {
+            if start.is_focused(window) {
+                Some(RangeSliderThumb::Start)
+            } else if end.is_focused(window) {
+                Some(RangeSliderThumb::End)
+            } else {
+                None
+            }
+        })
+    }
+
+    /// 値 `value` の位置 (縦は中央)
+    fn at(value: f32) -> gpui::Point<Pixels> {
+        point(px(INSET + value * 2.0), px(10.))
+    }
+
+    fn click(cx: &mut VisualTestContext, value: f32) {
+        cx.simulate_mouse_down(at(value), MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(at(value), MouseButton::Left, Modifiers::none());
+    }
+
+    #[gpui::test]
+    fn 押した位置に近い方のつまみを動かしてフォーカスを移す(
+        cx: &mut TestAppContext,
+    ) {
+        // 浮動小数点の誤差を避けるため段階を付ける
+        let (view, cx) = setup(cx, 20.0..=80.0, Some(10.0));
+        click(cx, 30.0);
+        assert_eq!(focused(&view, cx), Some(RangeSliderThumb::Start));
+        click(cx, 70.0);
+        assert_eq!(focused(&view, cx), Some(RangeSliderThumb::End));
+        // 30 と 70 から同じ距離の 50 は、始まりのつまみより右なので終わりのつまみを動かす
+        click(cx, 50.0);
+        // 始まりのつまみより左は始まりのつまみを動かす
+        click(cx, 10.0);
+        assert_eq!(
+            changes(&view, cx),
+            vec![30.0..=80.0, 30.0..=70.0, 30.0..=50.0, 10.0..=50.0]
+        );
+    }
+
+    #[gpui::test]
+    fn 押したまま動かすと相手のつまみの値で止まる(cx: &mut TestAppContext) {
+        let (view, cx) = setup(cx, 20.0..=80.0, None);
+        cx.simulate_mouse_down(at(20.0), MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(at(90.0), MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(at(90.0), MouseButton::Left, Modifiers::none());
+        assert_eq!(changes(&view, cx), vec![80.0..=80.0]);
+    }
+
+    #[gpui::test]
+    fn 重なったつまみの上で押すと最初に動かした向きでつまみを決める(
+        cx: &mut TestAppContext,
+    ) {
+        for (to, expected, thumb) in [
+            (40.0, 40.0..=50.0, RangeSliderThumb::Start),
+            (60.0, 50.0..=60.0, RangeSliderThumb::End),
+        ] {
+            let (view, cx) = setup(cx, 50.0..=50.0, Some(10.0));
+            cx.simulate_mouse_down(at(50.0), MouseButton::Left, Modifiers::none());
+            cx.simulate_mouse_move(at(to), MouseButton::Left, Modifiers::none());
+            cx.simulate_mouse_up(at(to), MouseButton::Left, Modifiers::none());
+            assert_eq!(changes(&view, cx), vec![expected], "{to}");
+            assert_eq!(focused(&view, cx), Some(thumb), "{to}");
+        }
+    }
+
+    #[gpui::test]
+    fn 重なったつまみより左で押すと始まりのつまみを動かす(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = setup(cx, 50.0..=50.0, None);
+        click(cx, 20.0);
+        click(cx, 90.0);
+        assert_eq!(changes(&view, cx), vec![20.0..=50.0, 20.0..=90.0]);
+    }
+
+    #[gpui::test]
+    fn キーで動かすつまみは相手のつまみの値を超えない(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = setup(cx, 20.0..=80.0, Some(10.0));
+        let (start, end) = view.read_with(cx, |view, _| {
+            (view.start_focus.clone(), view.end_focus.clone())
+        });
+        cx.update(|window, cx| window.focus(&start, cx));
+        // 始まりのつまみの最大の値は終わりの値
+        cx.simulate_keystrokes("right end right");
+        cx.update(|window, cx| window.focus(&end, cx));
+        // 終わりのつまみの最小の値は始まりの値
+        cx.simulate_keystrokes("left home right pageup");
+        assert_eq!(
+            changes(&view, cx),
+            vec![30.0..=80.0, 80.0..=80.0, 80.0..=90.0, 80.0..=100.0]
+        );
+    }
+
+    #[gpui::test]
+    fn 無効なら操作されても区間を求めない(cx: &mut TestAppContext) {
+        let (view, cx) = setup(cx, 20.0..=80.0, Some(10.0));
+        view.update(cx, |view, cx| {
+            view.disabled = true;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        click(cx, 30.0);
+        let start = view.read_with(cx, |view, _| view.start_focus.clone());
+        cx.update(|window, cx| window.focus(&start, cx));
+        cx.simulate_keystrokes("right");
+        assert_eq!(changes(&view, cx), Vec::<RangeInclusive<f32>>::new());
+    }
+}

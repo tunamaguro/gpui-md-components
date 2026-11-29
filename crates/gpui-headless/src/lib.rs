@@ -21,6 +21,7 @@ pub mod press;
 pub mod progress;
 pub mod radio;
 pub mod range_calendar;
+pub mod range_slider;
 mod root;
 mod roving;
 pub mod scroll_area;
