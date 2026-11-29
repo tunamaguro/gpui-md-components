@@ -30,6 +30,26 @@ impl CubicBezier {
     pub const fn new(x1: f32, y1: f32, x2: f32, y2: f32) -> Self {
         Self { x1, y1, x2, y2 }
     }
+
+    /// 進み具合 `fraction` (0 から 1) での曲線の値。範囲の外の `fraction` は範囲に収めて求める
+    pub fn transform(self, fraction: f32) -> f32 {
+        let x = fraction.clamp(0.0, 1.0);
+        // 媒介変数 t での座標。x は t について単調に増えるため、二分法で x に当たる t を求める
+        let at = |p1: f32, p2: f32, t: f32| {
+            let u = 1.0 - t;
+            3.0 * u * u * t * p1 + 3.0 * u * t * t * p2 + t * t * t
+        };
+        let (mut low, mut high) = (0.0_f32, 1.0_f32);
+        for _ in 0..32 {
+            let mid = (low + high) / 2.0;
+            if at(self.x1, self.x2, mid) < x {
+                low = mid;
+            } else {
+                high = mid;
+            }
+        }
+        at(self.y1, self.y2, (low + high) / 2.0)
+    }
 }
 
 /// バネのアニメーションの値
@@ -112,5 +132,23 @@ impl MotionScheme {
             damping_ratio,
             stiffness,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn transform_は端の値と線形の曲線を保つ() {
+        let linear = CubicBezier::new(1.0 / 3.0, 1.0 / 3.0, 2.0 / 3.0, 2.0 / 3.0);
+        for x in [0.0, 0.25, 0.5, 1.0] {
+            assert!((linear.transform(x) - x).abs() < 1e-4, "{x}");
+        }
+        let easing = CubicBezier::new(0.8, 0.0, 0.8, 0.15);
+        assert_eq!(easing.transform(-1.0), easing.transform(0.0));
+        assert!(easing.transform(0.0).abs() < 1e-4);
+        assert!((easing.transform(1.0) - 1.0).abs() < 1e-4);
+        assert!(easing.transform(0.5) < 0.2, "前半はほとんど変わらない");
     }
 }

@@ -6,7 +6,8 @@ use gpui::{
     accesskit, div, px,
 };
 use md3_components::{
-    BottomAppBar, Fab, FabColor, IconButton, TopAppBar, TopAppBarTitleAlignment, TopAppBarVariant,
+    BottomAppBar, Fab, FabColor, IconButton, TopAppBar, TopAppBarScaffold, TopAppBarScrollBehavior,
+    TopAppBarTitleAlignment, TopAppBarVariant,
 };
 use md3_theme::ThemeExt as _;
 use md3_theme::md3_color::ColorRole;
@@ -105,6 +106,33 @@ impl Render for AppBarPage {
                             .scrolled(self.content_scroll.offset().y < px(0.0)),
                     )
                     .child(content),
+            )
+            .child(
+                // gpui は重なったスクロール領域をすべて動かすため、ページまで動かないように止める
+                div()
+                    .id("collapsing-box")
+                    .flex_none()
+                    .h(px(320.0))
+                    .bg(theme.color(ColorRole::Surface))
+                    .on_scroll(|_, _, cx| cx.stop_propagation())
+                    .child(
+                        TopAppBarScaffold::new(
+                            "collapsing",
+                            bar("collapsing-bar", "Collapsing large")
+                                .variant(TopAppBarVariant::Large),
+                        )
+                        .scroll_behavior(TopAppBarScrollBehavior::ExitUntilCollapsed)
+                        .text_color(theme.color(ColorRole::OnSurface))
+                        .children((1..=20).map(|i| {
+                            let mut item = div().px_4().py_3();
+                            item.text_style()
+                                .refine(&theme.text_style(TypeScale::BodyLarge));
+                            item.child(gpui::text!(
+                                id = ("collapsing-row", i as usize),
+                                format!("Row {i}")
+                            ))
+                        })),
+                    ),
             )
             .child(bar("small", "Small"))
             .child(bar("center", "Center aligned").title_alignment(TopAppBarTitleAlignment::Center))

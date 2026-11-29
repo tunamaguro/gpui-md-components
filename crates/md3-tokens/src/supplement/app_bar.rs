@@ -1,12 +1,13 @@
 // Ported from Jetpack Compose Material 3 (https://android.googlesource.com/platform/frameworks/support)
 // Source: compose/material3/material3/src/commonMain/kotlin/androidx/compose/material3/AppBar.kt
-//         (ファイル末尾の private な値) と InteractiveComponentSize.kt (`minimumInteractiveComponentSize`)
+//         (ファイル末尾の private な値と internal な `TopTitleAlphaEasing`) と InteractiveComponentSize.kt (`minimumInteractiveComponentSize`)
 //         @ 2a941dd11aabd9bb7d2016ed159764b220117c20
 // Copyright 2021 The Android Open Source Project. Licensed under the Apache License, Version 2.0.
 
 //! トップアプリバーとボトムアプリバーの値のうち、Compose の実装が固定値として持つもの
 
 use crate::Dp;
+use crate::motion::CubicBezier;
 
 /// ナビゲーションのアイコンが無いときの、容器の左端からタイトルの領域までの最小の距離。
 /// タイトルの領域はさらに左右に [`LEADING_SPACE`](crate::component::app_bar::LEADING_SPACE) の余白を持つ。
@@ -27,3 +28,6 @@ pub const BOTTOM_VERTICAL_PADDING: Dp = Dp(4.0);
 pub const BOTTOM_FAB_HORIZONTAL_PADDING: Dp = Dp(12.0);
 /// ボトムアプリバーの内容の上端から FAB までの距離。容器の上端からは 12dp になる。`FABVerticalPadding`
 pub const BOTTOM_FAB_VERTICAL_PADDING: Dp = Dp(8.0);
+
+/// 2 行のバーを折りたたむとき、折りたたんだ割合から上の行のタイトルの不透明度を求めるイージング。`TopTitleAlphaEasing`
+pub const TOP_TITLE_ALPHA_EASING: CubicBezier = CubicBezier::new(0.8, 0.0, 0.8, 0.15);

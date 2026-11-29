@@ -131,6 +131,7 @@ mod time_picker;
 mod tooltip;
 // 使う部品の feature がすべて無効なときに未使用にならないよう、それらの feature で囲む
 #[cfg(any(
+    feature = "app-bar",
     feature = "bottom-sheet",
     feature = "side-sheet",
     feature = "button",
@@ -158,7 +159,10 @@ mod tooltip;
 mod util;
 
 #[cfg(feature = "app-bar")]
-pub use app_bar::{TopAppBar, TopAppBarTitleAlignment, TopAppBarVariant};
+pub use app_bar::{
+    TopAppBar, TopAppBarScaffold, TopAppBarScrollBehavior, TopAppBarTitleAlignment,
+    TopAppBarVariant,
+};
 #[cfg(feature = "badge")]
 pub use badge::{Badge, BadgeColors, BadgedBox};
 #[cfg(feature = "bottom-app-bar")]
