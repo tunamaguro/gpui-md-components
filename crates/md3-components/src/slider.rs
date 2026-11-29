@@ -315,6 +315,8 @@ impl RenderOnce for Slider {
             .group(GROUP)
             .relative()
             .w_full()
+            // 段階の値の位置を寄せる範囲 (つまみの幅と両端の角丸の内側) が負の幅にならず、値の順に並ぶよう、幅を保つ
+            .min_w(dp(tokens::HANDLE_WIDTH) + dp(dimensions.track_corner) * 2.0)
             .h(dp(dimensions.handle_height));
         slider.style().refine(&self.style);
         slider
@@ -541,6 +543,7 @@ fn track(
                 None if centered => value_end.min(center),
                 None => Pixels::ZERO,
             };
+            let radius = dp(tokens::STOP_INDICATOR_SIZE) / 2.0;
             if (centered || value_start.is_some()) && inactive_end > start_gap + pad {
                 paint(
                     Pixels::ZERO,
@@ -572,7 +575,6 @@ fn track(
             });
             // 位置 `x` の点がアイコンに重なるか
             let under_icon = |x: Pixels| {
-                let radius = dp(tokens::STOP_INDICATOR_SIZE) / 2.0;
                 icon.is_some_and(|(_, icon_x, icon_size, _)| {
                     x + radius > icon_x && x - radius < icon_x + icon_size
                 })
@@ -862,6 +864,8 @@ impl RenderOnce for RangeSlider {
             .group(GROUP)
             .relative()
             .w_full()
+            // 段階の値の位置を寄せる範囲 (つまみの幅と両端の角丸の内側) が負の幅にならず、値の順に並ぶよう、幅を保つ
+            .min_w(dp(tokens::HANDLE_WIDTH) + dp(dimensions.track_corner) * 2.0)
             .h(dp(dimensions.handle_height));
         slider.style().refine(&self.style);
         slider.child(track(
@@ -1111,7 +1115,8 @@ mod tests {
     }
 
     /// XLarge の段階の値は、角丸の半径 28dp の内側の範囲に置く。値 0.1 の目盛りはトラックの 28 + 344 × 0.1 = 62.4dp
-    /// (スライダーの 64.4dp) に描かれ、その位置を押すと 0.1 を求める
+    /// (スライダーの 64.4dp) に描かれ、その位置を押すと 0.1 を求める。
+    /// 最小の値の目盛りはトラックの 28dp (スライダーの 30dp) に描かれ、その位置を押すと最小の値を求める
     #[gpui::test]
     fn 目盛りの位置を押すとその段階の値を求める(cx: &mut TestAppContext) {
         let (view, cx) = add_slider(cx, 0.5, 9, false);
@@ -1120,9 +1125,11 @@ mod tests {
             cx.notify();
         });
         cx.simulate_click(point(px(64.4), px(54.)), Modifiers::none());
+        cx.simulate_click(point(px(30.), px(54.)), Modifiers::none());
         let changes = view.read_with(cx, |view, _| view.changes.borrow().clone());
-        assert_eq!(changes.len(), 1);
+        assert_eq!(changes.len(), 2);
         assert!((changes[0] - 0.1).abs() < 1e-6, "{changes:?}");
+        assert_eq!(changes[1], 0.0);
     }
 
     /// アイコンの寸法を持たない大きさと、中央から伸びるトラックでは、アイコンを描かない

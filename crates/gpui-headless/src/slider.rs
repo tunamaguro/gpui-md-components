@@ -95,7 +95,8 @@ impl Scale {
 
     /// 位置 `x` に対応する値 ([`Scale::position_of`] の逆)。
     /// 段階の値の位置を寄せるときは、`limits` の中の段階の値と `limits` の両端のうち、位置が最も近い値にする。
-    /// 寄せないときは、段階と `limits` に合わせていない値を返す
+    /// このとき範囲の両端の値は、ほかの段階の値と同じく `step_inset` だけ内側の範囲の端にあるものとして比べる
+    /// (両端の目盛りを押すと両端の値を選ぶ)。寄せないときは、段階と `limits` に合わせていない値を返す
     pub(crate) fn value_at(
         self,
         bounds: Bounds<Pixels>,
@@ -138,7 +139,8 @@ impl Scale {
         .filter(|value| limits.contains(value))
         .min_by(|a, b| {
             let distance = |value: f32| {
-                f32::from((self.position_of(bounds, inset, step_inset, value) - x).abs())
+                let fraction = (value - self.start) / (self.end - self.start);
+                f32::from((left + step_inset + inner * fraction - x).abs())
             };
             distance(*a).total_cmp(&distance(*b))
         })
