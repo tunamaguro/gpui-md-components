@@ -1,5 +1,6 @@
 //! 1 つだけを選ぶ、見た目を持たないラジオボタンのグループ
 
+use crate::scroll_area::scroll_into_view_on_focus;
 use std::rc::Rc;
 
 use gpui::{
@@ -206,7 +207,8 @@ where
             })
         })
         .when(focusable, |this| {
-            this.track_focus(&focus_handle.tab_stop(tab_stop))
+            this.child(scroll_into_view_on_focus(&focus_handle))
+                .track_focus(&focus_handle.tab_stop(tab_stop))
         })
         .when_some(on_select, |this, on_select| {
             this.on_click(move |event, window, cx| {

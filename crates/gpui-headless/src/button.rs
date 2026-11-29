@@ -1,5 +1,6 @@
 //! 見た目を持たないボタン
 
+use crate::scroll_area::scroll_into_view_on_focus;
 use gpui::{
     AnyElement, App, ClickEvent, Div, ElementId, FocusHandle, InteractiveElement, Interactivity,
     IntoElement, MouseButton, ParentElement, RenderOnce, Stateful, StatefulInteractiveElement,
@@ -133,6 +134,7 @@ impl RenderOnce for Button {
             })
             .when(focusable, |this| {
                 this.track_focus(&focus_handle.clone().tab_stop(self.tab_stop))
+                    .child(scroll_into_view_on_focus(&focus_handle))
             })
             .when_some(on_click, |this, on_click| this.on_click(on_click))
             .when_some(self.menu, |this, menu| {

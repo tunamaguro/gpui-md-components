@@ -1,5 +1,6 @@
 //! 年の範囲から 1 年を選ぶ、見た目を持たない格子
 
+use crate::scroll_area::scroll_into_view_on_focus;
 use std::collections::HashMap;
 use std::ops::RangeInclusive;
 use std::rc::Rc;
@@ -356,6 +357,7 @@ impl RenderOnce for YearGrid {
                 cell.role(accesskit::Role::GridCell)
                     .aria_column_index(column)
                     .aria_selected(state.selected)
+                    .child(scroll_into_view_on_focus(focus_handle))
                     .track_focus(&focus_handle.clone().tab_stop(tab_year == Some(year)))
                     .when_some(select.clone().filter(|_| state.enabled), |this, select| {
                         let on_click = select.clone();

@@ -126,6 +126,7 @@ mod time_picker;
 mod tooltip;
 // 使う部品の feature がすべて無効なときに未使用にならないよう、それらの feature で囲む
 #[cfg(any(
+    feature = "bottom-sheet",
     feature = "button",
     feature = "card",
     feature = "checkbox",

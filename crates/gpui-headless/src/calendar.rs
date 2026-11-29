@@ -1,5 +1,6 @@
 //! 1 か月の日付から 1 つを選ぶ、見た目を持たないカレンダー
 
+use crate::scroll_area::scroll_into_view_on_focus;
 use std::ops::RangeInclusive;
 use std::rc::Rc;
 
@@ -544,9 +545,10 @@ impl RenderOnce for Calendar {
                         .aria_column_index(column)
                         .aria_selected(state.selected)
                         .when(in_range(date.day), |this| {
-                            this.track_focus(&handles[day - 1].clone().tab_stop(
-                                tab_day.is_some_and(|tab_day| usize::from(tab_day) == day),
-                            ))
+                            this.child(scroll_into_view_on_focus(&handles[day - 1]))
+                                .track_focus(&handles[day - 1].clone().tab_stop(
+                                    tab_day.is_some_and(|tab_day| usize::from(tab_day) == day),
+                                ))
                         })
                         .when_some(select.clone().filter(|_| state.enabled), |this, select| {
                             let on_click = select.clone();
