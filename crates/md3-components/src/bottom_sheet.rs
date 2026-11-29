@@ -9,17 +9,19 @@
 //! MD3 のモーダルのボトムシート
 
 use gpui::{
-    AnyElement, App, ElementId, FocusHandle, InteractiveElement, IntoElement, ParentElement,
-    Refineable, RenderOnce, SharedString, StatefulInteractiveElement, StyleRefinement, Styled,
-    Window, div, relative,
+    AnyElement, App, ElementId, FocusHandle, IntoElement, ParentElement, Refineable, RenderOnce,
+    SharedString, StatefulInteractiveElement, StyleRefinement, Styled, Window, div,
+    prelude::FluentBuilder, relative,
 };
 use gpui_headless::dialog::{Dialog as HeadlessDialog, DismissReason};
+use gpui_headless::scroll_area::ScrollArea;
 use md3_theme::md3_color::ColorRole;
-use md3_theme::md3_tokens::Dp;
 use md3_theme::md3_tokens::component::{scrim, sheet_bottom as tokens};
+use md3_theme::md3_tokens::{Dp, focus_ring};
 use md3_theme::{SharedTheme, ThemeExt, dp};
 
 use crate::shape::Shaped;
+use crate::util;
 
 /// シートの最大幅 (Compose の `BottomSheetDefaults.SheetMaxWidth`)
 const MAX_WIDTH: Dp = Dp(640.0);
@@ -41,8 +43,11 @@ type DismissHandler = Box<dyn Fn(&DismissReason, &mut Window, &mut App)>;
 ///
 /// - 開いたとき、[`ModalBottomSheet::initial_focus`] の要素か、シートの中で Tab で到達できる最初の要素にフォーカスを移す。
 ///   どちらも無ければシートにフォーカスを移す
-/// - フォーカスが表示範囲の外の要素に移っても、シートの中はスクロールしない。
-///   キーボードでシートの中をスクロールする操作も無いため、フォーカスできる要素の無い内容は、ポインターでしかスクロールできない
+/// - シートの中の要素にフォーカスが移ると、その要素が表示範囲に収まるようシートの中をスクロールする。
+///   対象は `gpui_headless::scroll_area::ScrollArea` の表示範囲に収める要素 (`scroll_into_view_on_focus` を置いた要素) で、
+///   シートの内容との間に `gpui::deferred` で遅らせて描く要素が無いもの
+/// - 内容が収まらない間は、内容の領域が Tab で到達できる要素になり、フォーカス中は上下の矢印キー・Page Up・Page Down・
+///   Home・End でスクロールする。キーボードでフォーカスした間は、領域の内側にフォーカスリングを描く
 /// - Tab と Shift+Tab はシートの中だけを巡る
 /// - 修飾キーなしの Escape と、幕のクリックで閉じるよう求める
 /// - 閉じたとき、フォーカスがシートの中にあれば、開く前にフォーカスのあった要素へ戻す
@@ -98,8 +103,9 @@ impl ModalBottomSheet {
 
     /// 開いたときに、Tab で到達できる最初の要素の代わりに `focus_handle` の要素へフォーカスを移す
     ///
-    /// `focus_handle` はシートの中の要素のフォーカスにし、開いたときの表示範囲に入る要素にすること。
-    /// シートの中はフォーカスに合わせてスクロールしない。
+    /// `focus_handle` はシートの中の要素のフォーカスにすること。
+    /// 要素がシートの内容の表示範囲に収める要素 (型の doc を参照) で、表示範囲の外にあれば、
+    /// シートの中をスクロールして表示する。そのため、内容の冒頭が見えなくなることがある。
     /// 取り消せない操作を含むシートで、閉じるボタンにフォーカスしたいときなどに使う
     pub fn initial_focus(mut self, focus_handle: &FocusHandle) -> Self {
         self.initial_focus = Some(focus_handle.clone());
@@ -126,7 +132,7 @@ impl Styled for ModalBottomSheet {
 }
 
 impl RenderOnce for ModalBottomSheet {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let mut dialog = HeadlessDialog::new(self.id.clone(), self.open);
         if let Some(handler) = self.on_dismiss {
             dialog = dialog.on_dismiss(handler);
@@ -160,15 +166,33 @@ impl RenderOnce for ModalBottomSheet {
             theme.clone(),
             tokens::DOCKED_CONTAINER_SHAPE,
         );
+        let content_focus =
+            util::keyed_focus_handle(&(self.id.clone(), "content").into(), window, cx);
+        let content_focus_visible = gpui_headless::is_focus_visible(&content_focus, window, cx);
         let content = div()
-            .id((self.id, "content"))
             .relative()
             .flex()
             .flex_col()
             .min_h_0()
-            .overflow_y_scroll()
-            // スクロール領域の直下の子は縮むため、内容の高さを保つ箱に入れる
-            .child(div().flex().flex_col().flex_none().children(self.children));
+            .child(
+                ScrollArea::new("content")
+                    .aria_label(self.label.clone())
+                    .track_focus(&content_focus)
+                    .min_h_0()
+                    .children(self.children),
+            )
+            .when(content_focus_visible, |this| {
+                this.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .right_0()
+                        .bottom_0()
+                        .border(dp(focus_ring::WIDTH))
+                        .border_color(theme.color(focus_ring::COLOR)),
+                )
+            });
         let mut dialog = dialog
             .scrim(scrim)
             .aria_label(self.label)
@@ -204,6 +228,8 @@ mod tests {
         inner: FocusHandle,
         /// シートの外のボタンのフォーカス
         outside: FocusHandle,
+        /// 内容の中のボタンの前に置く空白の高さ
+        spacer: f32,
     }
 
     impl Render for SheetView {
@@ -222,10 +248,12 @@ mod tests {
                             this.open = false;
                             cx.notify();
                         }))
+                        .child(div().flex_none().h(px(self.spacer)))
                         .child(
                             gpui_headless::button::Button::new("inner")
                                 .track_focus(&self.inner)
-                                .h(px(100.0)),
+                                .h(px(100.0))
+                                .bg(gpui::red()),
                         ),
                 )
         }
@@ -240,6 +268,7 @@ mod tests {
                 dismissed: Vec::new(),
                 inner: cx.focus_handle(),
                 outside: cx.focus_handle(),
+                spacer: 0.,
             }
         });
         cx.update(|window, _| window.activate_window());
@@ -253,6 +282,32 @@ mod tests {
             cx.notify();
         });
         cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn 表示範囲の外の要素にフォーカスが移ると_その要素までスクロールする(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = setup(cx);
+        view.update(cx, |view, _| view.spacer = 2000.);
+        set_open(&view, cx);
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+        let inner = view.read_with(cx, |view, _| view.inner.clone());
+        assert!(cx.update(|window, _| inner.is_focused(window)));
+        let bottom = cx.update(|window, _| {
+            let scale = window.scale_factor();
+            window
+                .painted_quads()
+                .into_iter()
+                .find(|quad| quad.background == gpui::red().into())
+                .map(|quad| (quad.bounds.origin.y.0 + quad.bounds.size.height.0) / scale)
+        });
+        let height = cx.update(|window, _| window.viewport_size().height / px(1.));
+        assert!(
+            bottom.is_some_and(|bottom| bottom <= height),
+            "フォーカスを受けたボタンを表示範囲に描くこと: {bottom:?}"
+        );
     }
 
     /// シートの色で塗った矩形 (x, y, 幅, 高さ)
