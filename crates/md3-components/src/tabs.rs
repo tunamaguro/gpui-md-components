@@ -53,7 +53,7 @@ pub enum TabRowLayout {
     #[default]
     Fixed,
     /// タブをラベルに左右の余白を足した幅 (最小 90dp) で左から並べ、両端に 52dp を空ける。ラベルは折り返さない。
-    /// 並びの幅に収まらなければ横にスクロールし、最初の表示と選ばれたタブが変わったときに、
+    /// 並びの幅に収まらなければ横方向のスクロールの入力でスクロールし、縦方向のスクロールの入力では動かない。最初の表示と選ばれたタブが変わったときに、
     /// そのタブをできるだけ並びの中央に置くようスクロールする。フォーカスが別のタブに移ると、そのタブが見えるようスクロールする
     Scrollable,
 }
@@ -505,7 +505,10 @@ impl<T: PartialEq + 'static> RenderOnce for TabRow<T> {
             .flex_grow_1()
             .min_h(min_height)
             .when(scrollable, |this| {
-                this.overflow_x_scroll().track_scroll(&scroll)
+                // gpui は縦のホイールを横のスクロールに変えるが、ページの縦のスクロールと一緒に動くため、横の入力だけで動かす
+                this.overflow_x_scroll()
+                    .restrict_scroll_to_axis()
+                    .track_scroll(&scroll)
             });
         let divider = div()
             .absolute()
@@ -1315,5 +1318,34 @@ mod tests {
             "インジケーターが見える: {left}"
         );
         assert!(width > 90., "長いラベルのタブは最小の幅より広い: {width}");
+    }
+
+    #[gpui::test]
+    fn スクロールする並びは横の入力だけでスクロールする(
+        cx: &mut TestAppContext,
+    ) {
+        let (_, cx) = add_scroll_row(
+            cx,
+            ScrollRowView {
+                selected: 0,
+                labels: &SHORT,
+                follow: true,
+            },
+            true,
+        );
+        settle(cx);
+        assert_eq!(indicator(cx), [(52., 90.)]);
+        let wheel = |cx: &mut VisualTestContext, x: f32, y: f32| {
+            cx.simulate_event(gpui::ScrollEvent {
+                position: point(px(200.), px(20.)),
+                delta: gpui::ScrollDelta::Pixels(point(px(x), px(y))),
+                ..Default::default()
+            });
+            settle(cx);
+        };
+        wheel(cx, 0., -100.);
+        assert_eq!(indicator(cx), [(52., 90.)], "縦のホイールでは動かない");
+        wheel(cx, -100., 0.);
+        assert_eq!(indicator(cx), [(-48., 90.)], "横の入力で動く");
     }
 }
