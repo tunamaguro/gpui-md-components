@@ -1,12 +1,7 @@
 //! 1 行の文字列を編集する、見た目を持たない部品
 
 use crate::scroll_area::scroll_into_view_on_focus;
-use std::{
-    cell::RefCell,
-    ops::Range,
-    rc::Rc,
-    time::{Duration, Instant},
-};
+use std::{cell::RefCell, ops::Range, rc::Rc, time::Duration};
 
 use gpui::{
     App, Bounds, ClipboardItem, ContentMask, Context, CursorStyle, DispatchPhase, Div, Element,
@@ -433,8 +428,13 @@ impl RenderOnce for TextField {
                     blink.epoch = now;
                 }
                 let elapsed = now.saturating_duration_since(blink.epoch);
-                // 動きを減らす設定のとき、フォーカスが無いとき、最後の操作から時間が経ったときは点滅させない
-                if reduce_motion || !focused || elapsed >= CARET_BLINK_TIMEOUT {
+                // 動きを減らす設定のとき、カーソルを描かないとき、最後の操作から時間が経ったときは点滅させない
+                if reduce_motion
+                    || !focused
+                    || disabled
+                    || !model.selection.is_empty()
+                    || elapsed >= CARET_BLINK_TIMEOUT
+                {
                     blink.timer = None;
                     return true;
                 }
@@ -1044,7 +1044,7 @@ const CARET_BLINK_TIMEOUT: Duration = Duration::from_secs(10);
 /// 描画をまたいで保つ、カーソルの点滅の状態
 struct CaretBlink {
     /// 点滅を始めた時刻
-    epoch: Instant,
+    epoch: web_time::Instant,
     /// 点滅を始めたときの文字列・選択・フォーカス。変わったら点滅を始め直す
     snapshot: Option<(String, Range<usize>, bool)>,
     /// 次に表示を切り替える時刻に描き直す処理

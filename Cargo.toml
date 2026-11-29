@@ -45,6 +45,8 @@ gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "37faef81
   "wayland",
   "x11",
 ] }
+# gpui の BackgroundExecutor::now が返す時刻の型。gpui と同じ版にする
+web-time = "1.1.0"
 
 # 上流 zed の [patch.crates-io] のうち gpui の依存グラフに入るもの。上流と同じ rev に揃える。
 [patch.crates-io]
