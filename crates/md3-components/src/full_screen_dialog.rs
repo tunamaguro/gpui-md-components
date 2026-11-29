@@ -95,6 +95,8 @@ impl FullScreenDialog {
     }
 
     /// バーの右端に、内容を確定して閉じるボタンとして `button` を置く。Text button を置くこと
+    ///
+    /// バーは `button` を折り返さず縮めないため、狭いウィンドウでも収まる短いラベル (Save など) にすること
     pub fn confirm_button(mut self, button: impl IntoElement) -> Self {
         self.confirm_button = Some(button.into_any_element());
         self
@@ -406,6 +408,48 @@ mod tests {
             view.read_with(cx, |view, _| view.reasons.clone()),
             [crate::DismissReason::Escape]
         );
+    }
+
+    #[gpui::test]
+    fn 内容の領域は_tab_でフォーカスリングを描き_キーでスクロールする(
+        cx: &mut TestAppContext,
+    ) {
+        let (_view, cx) = setup(cx, 2000.);
+        cx.simulate_keystrokes("tab tab");
+        let width = cx.update(|window, _| window.viewport_size().width / px(1.));
+        // painted_quads は同じ範囲のリングを複数返すことがあるため、重複を除いて比べる
+        let mut ring = cx.update(|window, cx| {
+            let scale = window.scale_factor();
+            let color = cx.md3_theme().color(focus_ring::COLOR);
+            window
+                .painted_quads()
+                .into_iter()
+                .filter(|quad| quad.border_color == color)
+                .map(|quad| {
+                    let b = quad.bounds;
+                    (
+                        b.origin.x.0 / scale,
+                        b.origin.y.0 / scale,
+                        b.size.width.0 / scale,
+                        b.size.height.0 / scale,
+                    )
+                })
+                .collect::<Vec<_>>()
+        });
+        ring.dedup();
+        assert_eq!(
+            ring,
+            [(0., 64., width, 1080. - 64.)],
+            "内容の領域の内側にリングを描くこと"
+        );
+        press(cx, "end");
+        assert_eq!(content(cx), Some((0., 64. - (2040. - 1016.))));
+        assert!(
+            quads(cx, ColorRole::SurfaceContainer).contains(&(0., 0., width, 64.)),
+            "スクロールするとバーをスクロール中の色で塗ること"
+        );
+        press(cx, "home");
+        assert_eq!(content(cx), Some((0., 64.)));
     }
 
     #[gpui::test]
