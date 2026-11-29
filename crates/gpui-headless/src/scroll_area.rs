@@ -84,7 +84,8 @@ struct ScrollState {
 /// 支援技術が子をたどるときは表示範囲の外の子も含み、座標から要素を探すときは描画で切り取った子も返す。
 /// アクセシブルな名前は [`ScrollArea::aria_label`] で与えること。
 /// フォーカスの見た目は [`ScrollArea::track_focus`] で渡したフォーカスで呼び出し側が描く。
-/// [`Styled`] は表示範囲の要素に適用し、子は表示範囲の中の縦に並べる箱に入れる。表示範囲の高さは呼び出し側が制約すること
+/// [`Styled`] は表示範囲の要素に適用し、子は表示範囲の中の縦に並べる箱に入れる。表示範囲の高さは呼び出し側が制約すること。
+/// 枠線は付けず、外側の要素に付けること。gpui はスクロールできる量に枠線の幅を含めないため、内容の末尾まで届かない
 #[derive(IntoElement)]
 pub struct ScrollArea {
     id: ElementId,
@@ -99,7 +100,7 @@ impl ScrollArea {
     ///
     /// `id` は id を持つ最も近い祖先の中で一意にし、描画のたびに同じ値を渡すこと。
     /// `id` が変わるか 1 フレームでも描画されないと、スクロールの位置が先頭に戻り、
-    /// 内容の中の要素にフォーカスがあればその要素を表示範囲に収め直す
+    /// 型の doc に書いた表示範囲に収める要素にフォーカスがあれば、その要素を収め直す
     pub fn new(id: impl Into<ElementId>) -> Self {
         Self {
             id: id.into(),
@@ -120,7 +121,8 @@ impl ScrollArea {
     /// `focus_handle` を領域のフォーカスとして使う
     ///
     /// 呼び出し側から `focus_handle` でフォーカスの判定や、フォーカスの見た目の描画ができる。
-    /// Tab で到達できるかは領域が内容に合わせて設定する。指定しない場合は領域が内部でフォーカスを持つ
+    /// Tab で到達できるか (tab stop) は領域が内容に合わせて設定し、Tab の順番 (tab index) は `focus_handle` の値を使う。
+    /// 指定しない場合は領域が内部でフォーカスを持つ
     pub fn track_focus(mut self, focus_handle: &FocusHandle) -> Self {
         self.focus_handle = Some(focus_handle.clone());
         self
@@ -295,7 +297,7 @@ impl RenderOnce for ScrollArea {
             .role(accesskit::Role::ScrollView)
             .when_some(self.aria_label, |this, label| this.aria_label(label))
             .when(focusable, |this| {
-                this.track_focus(&focus_handle.clone().tab_index(0).tab_stop(scrollable))
+                this.track_focus(&focus_handle.clone().tab_stop(scrollable))
             })
             .on_key_down(on_key_down)
             .on_a11y_action(accesskit::Action::ScrollUp, page_action(1.))
