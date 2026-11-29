@@ -1,7 +1,8 @@
 // 寸法・色・トラックと目盛りの描き方・つまみの位置と幅は Jetpack Compose Material 3 から移植している
 // (https://android.googlesource.com/platform/frameworks/support)
 // Source: compose/material3/material3/src/commonMain/kotlin/androidx/compose/material3/Slider.kt
-//         (`SliderImpl`、`SliderDefaults` の `colors`・`Track`・`drawTrack`、`ThumbContent`)
+//         (`SliderImpl`、`SliderDefaults` の `colors`・`Track`・`CenteredTrack`・`TrackImpl`・`drawTrack`・`drawTrackPath`、
+//         `ThumbContent`)
 //         @ 2a941dd11aabd9bb7d2016ed159764b220117c20
 // Copyright 2022 The Android Open Source Project. Licensed under the Apache License, Version 2.0.
 // フォーカスリングをつまみの外側に描くことは Material Web に合わせている
@@ -33,6 +34,17 @@ const GROUP: &str = "md3-slider";
 
 type ChangeHandler = Box<dyn Fn(&f32, &mut Window, &mut App)>;
 
+/// スライダーのトラックの種類
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SliderVariant {
+    /// トラックの左端から値の位置までを有効な部分として描く
+    #[default]
+    Standard,
+    /// トラックの中央から値の位置までを有効な部分として描く。中央を基準に増減する値に使う。
+    /// トラックの両端に終わりの印を描く
+    Centered,
+}
+
 /// MD3 のスライダー
 ///
 /// 値は呼び出し側が持ち、[`Slider::new`] に毎回渡す。部品自身は値を変えない。
@@ -49,6 +61,7 @@ type ChangeHandler = Box<dyn Fn(&f32, &mut Window, &mut App)>;
 /// [`Slider::aria_label`] がアクセシブルな名前になる。ラベルは表示しないため、名前は必ず [`Slider::aria_label`] で与えること
 ///
 /// トラックの左端が最小の値、右端が最大の値を表し、つまみの位置で値を示す。
+/// 有効な部分として色を付ける範囲は [`Slider::variant`] で選ぶ。
 /// [`Styled`] で指定したスタイルはスライダーの箱に付く。既定では親の幅いっぱいに広がり、高さはつまみと同じ 44dp。
 /// フォーカスリングはつまみの外側に、箱からはみ出して描く
 #[derive(IntoElement)]
@@ -57,6 +70,7 @@ pub struct Slider {
     value: f32,
     range: RangeInclusive<f32>,
     steps: usize,
+    variant: SliderVariant,
     on_change: Option<ChangeHandler>,
     aria_label: Option<SharedString>,
     disabled: bool,
@@ -77,6 +91,7 @@ impl Slider {
             value,
             range: 0.0..=1.0,
             steps: 0,
+            variant: SliderVariant::default(),
             on_change: None,
             aria_label: None,
             disabled: false,
@@ -97,6 +112,12 @@ impl Slider {
     /// 選べる値は両端と合わせて `steps + 2` 個になり、トラックの上に目盛りを描く
     pub fn steps(mut self, steps: usize) -> Self {
         self.steps = steps;
+        self
+    }
+
+    /// トラックの種類を設定する
+    pub fn variant(mut self, variant: SliderVariant) -> Self {
+        self.variant = variant;
         self
     }
 
@@ -197,6 +218,7 @@ impl RenderOnce for Slider {
         let colors = Colors::resolve(&theme, self.disabled);
         let (start, end) = (*self.range.start(), *self.range.end());
         let steps = self.steps;
+        let centered = self.variant == SliderVariant::Centered;
 
         // 範囲に収め、段階があれば最も近い段階にした値と、その範囲の中での割合 (`SliderState.coercedValueAsFraction`)
         let step = (end - start) / (steps + 1) as f32;
@@ -263,43 +285,125 @@ impl RenderOnce for Slider {
                 };
 
                 let value_end = value_x(bounds.size.width) - thumb_width / 2.0;
-                // つまみの両側に空ける幅。つまみの幅の半分と隙間の和
-                let gap = thumb_width / 2.0 + dp(tokens::ACTIVE_HANDLE_LEADING_SPACE);
-                if value_end < width - gap - corner {
-                    window.paint_quad(
-                        fill(rect(value_end + gap, width), colors.inactive_track).corner_radii(
-                            Corners {
-                                top_left: inside_corner,
-                                top_right: corner,
-                                bottom_right: corner,
-                                bottom_left: inside_corner,
-                            },
-                        ),
+                let center = width / 2.0;
+                // 中央から伸びるトラックは、短くなると角丸を縮めて描く。段階があれば縮めない (`CenteredTrack`)
+                let shrink = centered && steps == 0;
+                let pad = if shrink { Pixels::ZERO } else { corner };
+                // 値の位置の左右に空ける幅。つまみの幅の半分と隙間の和。
+                // 中央から伸びるトラックでは、値の位置が中央のどちら側かでつまみの無い側を隙間だけにする
+                let space = dp(tokens::ACTIVE_HANDLE_LEADING_SPACE);
+                let start_gap = if centered {
+                    space
+                        + if fraction <= 0.5 {
+                            thumb_width / 2.0
+                        } else {
+                            Pixels::ZERO
+                        }
+                } else {
+                    Pixels::ZERO
+                };
+                let end_gap = space
+                    + if !centered || fraction >= 0.5 {
+                        thumb_width / 2.0
+                    } else {
+                        Pixels::ZERO
+                    };
+                // 角丸の半径の和が幅を超えると、Skia と同じく比を保って縮める
+                let paint = |from: Pixels,
+                             to: Pixels,
+                             start: Pixels,
+                             end: Pixels,
+                             color: Hsla,
+                             window: &mut Window| {
+                    let scale = ((to - from) / (start + end)).min(1.0);
+                    let (start, end) = (start * scale, end * scale);
+                    window.paint_quad(fill(rect(from, to), color).corner_radii(Corners {
+                        top_left: start,
+                        top_right: end,
+                        bottom_right: end,
+                        bottom_left: start,
+                    }));
+                };
+
+                // 中央から伸びるトラックの、値の位置か中央の左にある無効な部分
+                let inactive_end = if centered {
+                    value_end.min(center)
+                } else {
+                    Pixels::ZERO
+                };
+                if centered && inactive_end > start_gap + pad {
+                    paint(
+                        Pixels::ZERO,
+                        inactive_end - start_gap,
+                        corner,
+                        inside_corner,
+                        colors.inactive_track,
+                        window,
+                    );
+                    dot(corner, colors.active_track, window);
+                }
+                let inactive_start = if centered {
+                    value_end.max(center)
+                } else {
+                    value_end
+                };
+                if inactive_start < width - end_gap - pad {
+                    paint(
+                        inactive_start + end_gap,
+                        width,
+                        inside_corner,
+                        corner,
+                        colors.inactive_track,
+                        window,
                     );
                     // 終わりの印は有効な部分のトラックの色で描く
                     dot(width - corner, colors.active_track, window);
                 }
-                let active_end = value_end - gap;
-                if active_end > corner {
-                    window.paint_quad(
-                        fill(rect(Pixels::ZERO, active_end), colors.active_track).corner_radii(
-                            Corners {
-                                top_left: corner,
-                                top_right: inside_corner,
-                                bottom_right: inside_corner,
-                                bottom_left: corner,
+                let (active_start, active_end, start_corner) = if centered {
+                    (
+                        inactive_end
+                            + if inactive_end < center {
+                                start_gap
+                            } else {
+                                Pixels::ZERO
                             },
-                        ),
+                        inactive_start
+                            - if inactive_start > center {
+                                end_gap
+                            } else {
+                                Pixels::ZERO
+                            },
+                        inside_corner,
+                    )
+                } else {
+                    (Pixels::ZERO, value_end - end_gap, corner)
+                };
+                if active_end - active_start > if shrink { Pixels::ZERO } else { start_corner } {
+                    paint(
+                        active_start,
+                        active_end,
+                        start_corner,
+                        inside_corner,
+                        colors.active_track,
+                        window,
                     );
                 }
-                // 目盛りは角丸の内側の範囲に等間隔に置く。最後の目盛りは終わりの印と重なるため描かず、
-                // つまみの両側の空きに入る目盛りも描かない
-                for index in (0..=steps).filter(|_| steps > 0) {
+                // 目盛りは角丸の内側の範囲に等間隔に置く。終わりの印と重なる目盛り (最後と、中央から伸びるトラックの最初) は描かず、
+                // つまみの両側の空きと、中央から伸びるトラックの中央の空きに入る目盛りも描かない
+                let (center_gap, value_gap) = if value_end > center {
+                    (start_gap, end_gap)
+                } else {
+                    (end_gap, start_gap)
+                };
+                let value_gap = if centered { value_gap } else { end_gap };
+                for index in (0..=steps).filter(|&index| steps > 0 && !(centered && index == 0)) {
                     let x = corner + (width - corner * 2.0) * (index as f32 / (steps + 1) as f32);
-                    if (x - value_end).abs() <= gap {
+                    if (x - value_end).abs() <= value_gap
+                        || (centered && (x - center).abs() <= center_gap)
+                    {
                         continue;
                     }
-                    let color = if x <= active_end {
+                    let color = if x >= active_start && x <= active_end {
                         colors.active_tick
                     } else {
                         colors.inactive_tick
@@ -391,6 +495,7 @@ mod tests {
         value: f32,
         range: RangeInclusive<f32>,
         steps: usize,
+        variant: SliderVariant,
         disabled: bool,
         changes: Rc<RefCell<Vec<f32>>>,
     }
@@ -402,6 +507,7 @@ mod tests {
                 Slider::new("slider", self.value)
                     .range(self.range.clone())
                     .steps(self.steps)
+                    .variant(self.variant)
                     .disabled(self.disabled)
                     .aria_label("Volume")
                     .on_change(move |value, _, _| changes.borrow_mut().push(*value)),
@@ -422,6 +528,7 @@ mod tests {
                 value,
                 range: 0.0..=1.0,
                 steps,
+                variant: SliderVariant::Standard,
                 disabled,
                 changes: Rc::default(),
             }
@@ -487,6 +594,95 @@ mod tests {
     }
 
     /// 端の値では、有効な部分が角丸の半径より短いか、無効な部分が値の位置の空きと角丸に収まるため描かない
+    /// 期待値は Compose の `CenteredTrack` の `drawTrack`。有効な部分は中央 (トラックの 200dp) から値の位置までで、
+    /// 両端を `TrackInsideCornerSize` (2dp) の角丸にする。値の位置の、つまみのある側はつまみの幅の半分と隙間の 8dp、
+    /// 中央の側は隙間の 6dp を空ける。終わりの印はトラックの両端から角丸の半径 (8dp) 内側に描く
+    #[gpui::test]
+    fn 中央から伸びるトラックは中央から値の位置までを有効な部分として描く(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = add_slider(cx, 0.75, 0, false);
+        let primary = color(cx, ColorRole::Primary).into();
+        let container = color(cx, ColorRole::SecondaryContainer).into();
+        let mut draw = |value: f32| {
+            view.update(cx, |view, cx| {
+                view.value = value;
+                view.variant = SliderVariant::Centered;
+                cx.notify();
+            });
+            cx.run_until_parked();
+            fills(cx)
+        };
+        assert_eq!(
+            draw(0.75),
+            vec![
+                ((2.0, 14.0, 194.0, 16.0), (8.0, 2.0), container),
+                ((8.0, 20.0, 4.0, 4.0), (2.0, 2.0), primary),
+                ((202.0, 14.0, 92.0, 16.0), (2.0, 2.0), primary),
+                // 値の位置 2 + 400 × 0.75 = 302dp
+                ((300.0, 0.0, 4.0, 44.0), (2.0, 2.0), primary),
+                ((310.0, 14.0, 92.0, 16.0), (2.0, 8.0), container),
+                ((392.0, 20.0, 4.0, 4.0), (2.0, 2.0), primary),
+            ]
+        );
+        assert_eq!(
+            draw(0.25),
+            vec![
+                ((2.0, 14.0, 92.0, 16.0), (8.0, 2.0), container),
+                ((8.0, 20.0, 4.0, 4.0), (2.0, 2.0), primary),
+                ((100.0, 0.0, 4.0, 44.0), (2.0, 2.0), primary),
+                ((110.0, 14.0, 92.0, 16.0), (2.0, 2.0), primary),
+                ((208.0, 14.0, 194.0, 16.0), (2.0, 8.0), container),
+                ((392.0, 20.0, 4.0, 4.0), (2.0, 2.0), primary),
+            ]
+        );
+        // 中央の値では有効な部分を描かない
+        assert_eq!(
+            draw(0.5),
+            vec![
+                ((2.0, 14.0, 192.0, 16.0), (8.0, 2.0), container),
+                ((8.0, 20.0, 4.0, 4.0), (2.0, 2.0), primary),
+                ((200.0, 0.0, 4.0, 44.0), (2.0, 2.0), primary),
+                ((210.0, 14.0, 192.0, 16.0), (2.0, 8.0), container),
+                ((392.0, 20.0, 4.0, 4.0), (2.0, 2.0), primary),
+            ]
+        );
+    }
+
+    /// 目盛りは 8dp から 48dp おきに置く。最初の目盛りは始まりの印と、中央 (200dp) の目盛りは中央の空きと重なるため描かない
+    #[gpui::test]
+    fn 中央から伸びるトラックは中央の空きと始まりの印に重なる目盛りを描かない(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = add_slider(cx, 0.75, 7, false);
+        view.update(cx, |view, cx| {
+            view.variant = SliderVariant::Centered;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let primary = color(cx, ColorRole::Primary).into();
+        let container = color(cx, ColorRole::SecondaryContainer).into();
+        let tick = |x: f32, color| ((x, 20.0, 4.0, 4.0), (2.0, 2.0), color);
+        assert_eq!(
+            fills(cx),
+            vec![
+                ((2.0, 14.0, 194.0, 16.0), (8.0, 2.0), container),
+                tick(8.0, primary),
+                tick(56.0, primary),
+                tick(104.0, primary),
+                tick(152.0, primary),
+                ((202.0, 14.0, 88.0, 16.0), (2.0, 2.0), primary),
+                // 有効な部分の上の目盛り
+                tick(248.0, container),
+                // 値の位置 8 + 384 × 0.75 = 296dp
+                ((296.0, 0.0, 4.0, 44.0), (2.0, 2.0), primary),
+                ((306.0, 14.0, 96.0, 16.0), (2.0, 8.0), container),
+                tick(344.0, primary),
+                tick(392.0, primary),
+            ]
+        );
+    }
+
     #[gpui::test]
     fn 端の値では片側のトラックだけを描く(cx: &mut TestAppContext) {
         let (view, cx) = add_slider(cx, 0.0, 0, false);
