@@ -6,7 +6,6 @@
 
 //! 月を縦に並べて日付の範囲を選ぶ、見た目を持たないカレンダー
 
-use crate::scroll_area::scroll_into_view_on_focus;
 use std::cell::Cell;
 use std::ops::RangeInclusive;
 use std::rc::Rc;
@@ -137,6 +136,8 @@ const WEEKS: usize = 6;
 /// 範囲の始まりか終わりなら選ばれていること、選べるかどうかとして公開される。
 /// フォーカスのある間は、操作日の日付がフォーカスのある要素として伝わる (active descendant)。
 /// カレンダー全体の role は `group` で、カレンダー・月・日付の名前は `aria_label` で与えること。
+/// フォーカスを受けても、囲む [`crate::scroll_area::ScrollArea`] の表示範囲には収めない。
+/// [`crate::scroll_area::ScrollArea`] の中に置く場合は、カレンダーが表示範囲に収まる高さにすること。
 /// 見た目は [`RangeCalendar::header`]・[`RangeCalendar::grid`]・[`RangeCalendar::week`]・[`RangeCalendar::day`]・
 /// [`RangeCalendar::blank`] と、[`Styled`] で呼び出し側が付ける。高さを指定すること
 #[derive(IntoElement)]
@@ -604,7 +605,6 @@ impl RenderOnce for RangeCalendar {
 
         self.inner
             .id(self.id)
-            .child(scroll_into_view_on_focus(&focus))
             .track_focus(&focus.tab_stop(true))
             .role(accesskit::Role::Group)
             .on_key_down(on_key_down)

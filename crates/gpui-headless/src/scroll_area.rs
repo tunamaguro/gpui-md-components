@@ -26,6 +26,7 @@ impl Global for RevealScopes {}
 ///
 /// `focus_handle` の要素の子に置くと、その要素と同じ位置と大きさで、見た目を持たずに置かれる。
 /// 求める先は、この要素を内容に持つ最も内側の [`ScrollArea`] で、囲む [`ScrollArea`] が無い場合は何もしない。
+/// `gpui::deferred` で遅らせて描く要素の中に置いた場合も、囲む [`ScrollArea`] には届かない。
 /// gpui の `List` などの、gpui の自動スクロールを扱う要素には影響しない
 pub fn scroll_into_view_on_focus(focus_handle: &FocusHandle) -> impl IntoElement {
     let focus_handle = focus_handle.clone();
@@ -164,12 +165,19 @@ impl RenderOnce for ScrollArea {
         // 内容が収まった後も、フォーカス中はフォーカスを保つ
         let focusable = scrollable || focus_handle.is_focused(window);
         let scope = Rc::new(Cell::new(None));
+        // このフレームで内容を配置したスクロールの位置。leave で位置を変えても、内容の座標が変わるのは次のフレーム
+        let laid_out = Rc::new(Cell::new(scroll.offset().y));
 
         // 内容より前に prepaint し、内容の中の要素が表示を求める先をこの領域にする
         let enter = {
             let scope = scope.clone();
+            let laid_out = laid_out.clone();
+            let scroll = scroll.clone();
             canvas(
-                move |_, _, cx| cx.default_global::<RevealScopes>().0.push(scope.clone()),
+                move |_, _, cx| {
+                    laid_out.set(scroll.offset().y);
+                    cx.default_global::<RevealScopes>().0.push(scope.clone());
+                },
                 |_, _, _, _| {},
             )
             .absolute()
@@ -200,6 +208,7 @@ impl RenderOnce for ScrollArea {
                         // 領域自身にフォーカスがあれば、外側の領域に表示範囲を収めるよう求める
                         if let Some(outer) = outer
                             && focus_handle.is_focused(window)
+                            && !view.is_empty()
                         {
                             outer.set(Some(view));
                         }
@@ -287,10 +296,11 @@ impl RenderOnce for ScrollArea {
             .on_a11y_action(accesskit::Action::ScrollDown, page_action(-1.))
             .a11y_synthetic_children({
                 let scroll = scroll.clone();
+                let laid_out = laid_out.clone();
                 // prepaint の後に呼ばれるため、このフレームで補正した位置と範囲を書ける
                 move |builder| {
                     let node = builder.parent_node();
-                    node.set_scroll_y(f64::from(-scroll.offset().y / px(1.)));
+                    node.set_scroll_y(f64::from(-laid_out.get() / px(1.)));
                     node.set_scroll_y_min(0.);
                     node.set_scroll_y_max(f64::from(scroll.max_offset().y / px(1.)));
                 }

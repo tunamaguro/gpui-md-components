@@ -46,7 +46,8 @@ pub struct YearCell {
 /// - マウスのクリック・支援技術からのクリック操作・フォーカス中の Enter と Space で、その年を選ぶ操作として扱う。
 ///   選べない年は、押してもフォーカスを移すだけで、選ぶ操作にならない。
 ///   格子の中の左ボタンの押下は、年の無い所を含めて親に伝えない
-/// - [`YearGrid::scroll`] を渡した場合、フォーカスが別の年へ移ったときに、その年の行を表示範囲に入れる
+/// - [`YearGrid::scroll`] を渡した場合、フォーカスが別の年へ移ったときに、その年の行を表示範囲に入れる。
+///   渡さない場合は、フォーカスを受けた年を囲む [`crate::scroll_area::ScrollArea`] の表示範囲に収める
 ///
 /// 支援技術には role `grid` として公開され、行は role `row`、年は role `gridcell` で、
 /// 選ばれているかどうかと選べるかどうかを持つ。格子と年の名前は `aria_label` で呼び出し側が与えること。
@@ -253,6 +254,7 @@ impl RenderOnce for YearGrid {
         // 手で動かしたスクロールは、これらが変わるまで保つ。
         // Tab で入った年、範囲が変わって行が移った年、格子が動いた場合も対象にする。
         // 行と表示領域の位置がどちらもこの描画で決まった後に求めるため、子を prepaint した後に行う
+        let self_scrolls = self.scroll.is_some();
         let scroll_into_view = self.scroll.clone().map(|scroll| {
             move |_: Vec<gpui::Bounds<Pixels>>, window: &mut Window, cx: &mut App| {
                 let viewport = scroll.bounds();
@@ -357,7 +359,10 @@ impl RenderOnce for YearGrid {
                 cell.role(accesskit::Role::GridCell)
                     .aria_column_index(column)
                     .aria_selected(state.selected)
-                    .child(scroll_into_view_on_focus(focus_handle))
+                    // 格子が自分でスクロールする場合は、スクロールする前の位置を外側の ScrollArea に求めないよう置かない
+                    .when(!self_scrolls, |this| {
+                        this.child(scroll_into_view_on_focus(focus_handle))
+                    })
                     .track_focus(&focus_handle.clone().tab_stop(tab_year == Some(year)))
                     .when_some(select.clone().filter(|_| state.enabled), |this, select| {
                         let on_click = select.clone();
