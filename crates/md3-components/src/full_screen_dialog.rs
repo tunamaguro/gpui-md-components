@@ -96,8 +96,8 @@ impl FullScreenDialog {
 
     /// バーの右端に、内容を確定して閉じるボタンとして `button` を置く。Text button を置くこと
     ///
-    /// バーは `button` を折り返さず縮めないため、短いラベル (Save など) にすること。閉じるボタン、`button` の最小の幅、
-    /// バーの左右の余白を足した幅が、アプリが対応する最も狭いウィンドウの幅に収まるようにすること
+    /// バーは `button` を折り返さず縮めないため、短いラベル (Save など) にすること。閉じるボタン (置いた場合)、
+    /// ラベルを含む `button` の幅、バーの左右の余白を足した幅が、アプリが対応する最も狭いウィンドウの幅に収まるようにすること
     pub fn confirm_button(mut self, button: impl IntoElement) -> Self {
         self.confirm_button = Some(button.into_any_element());
         self
@@ -434,7 +434,8 @@ mod tests {
         press(cx, "home");
         assert_eq!(content(cx), Some((0., 64.)));
         assert!(
-            quads(cx, ColorRole::SurfaceContainer).is_empty(),
+            quads(cx, ColorRole::SurfaceContainer).is_empty()
+                && quads(cx, ColorRole::Surface).contains(&(0., 0., width, 64.)),
             "先頭に戻るとバーを Surface に戻すこと"
         );
         cx.simulate_keystrokes("tab");
