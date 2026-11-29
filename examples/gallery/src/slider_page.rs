@@ -4,7 +4,7 @@ use gpui::{
     Context, InteractiveElement as _, IntoElement, ParentElement as _, Refineable as _, Render,
     SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
-use md3_components::{RangeSlider, Slider, SliderVariant};
+use md3_components::{RangeSlider, Slider, SliderSize, SliderVariant};
 use md3_theme::md3_color::ColorRole;
 use md3_theme::md3_tokens::typography::TypeScale;
 use md3_theme::{Theme, ThemeExt as _};
@@ -16,7 +16,18 @@ pub struct SliderPage {
     temperature: f32,
     balance: f32,
     price: std::ops::RangeInclusive<f32>,
+    /// 大きさの見本のスライダーの値。[`SIZES`] と同じ順に並べる
+    sized: [f32; 5],
 }
+
+/// 大きさの見本に並べる大きさ、名前、ラベルの支援技術のノードの id
+const SIZES: [(SliderSize, &str, &str); 5] = [
+    (SliderSize::XSmall, "XSmall", "size-xsmall"),
+    (SliderSize::Small, "Small", "size-small"),
+    (SliderSize::Medium, "Medium", "size-medium"),
+    (SliderSize::Large, "Large", "size-large"),
+    (SliderSize::XLarge, "XLarge", "size-xlarge"),
+];
 
 impl Default for SliderPage {
     fn default() -> Self {
@@ -26,6 +37,7 @@ impl Default for SliderPage {
             temperature: 22.0,
             balance: 0.3,
             price: 20.0..=60.0,
+            sized: [0.5; 5],
         }
     }
 }
@@ -122,6 +134,30 @@ impl Render for SliderPage {
                             cx.notify();
                         },
                     )),
+            )
+            .children(
+                SIZES
+                    .into_iter()
+                    .enumerate()
+                    .flat_map(|(index, (size, name, label_id))| {
+                        [
+                            label(
+                                &theme,
+                                label_id,
+                                format!("{name} with icon: {:.2}", self.sized[index]),
+                            )
+                            .into_any_element(),
+                            Slider::new(("sized", index), self.sized[index])
+                                .size(size)
+                                .icon(md3_icons::VOLUME_UP)
+                                .aria_label(format!("{name} volume"))
+                                .on_change(cx.listener(move |this, value: &f32, _, cx| {
+                                    this.sized[index] = *value;
+                                    cx.notify();
+                                }))
+                                .into_any_element(),
+                        ]
+                    }),
             )
             .child(label(&theme, "disabled", "Disabled"))
             .child(

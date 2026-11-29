@@ -8,25 +8,32 @@
 // フォーカスリングをつまみの外側に描くことは Material Web に合わせている
 // (https://github.com/material-components/material-web)
 // Source: slider/internal/slider.ts (つまみの中の `md-focus-ring`) @ de5470f
+// トラックの中のアイコンの置き方と色は Compose のサンプル (`SliderWithTrackIconsSample`) に合わせている
+// Source: compose/material3/material3/samples/src/main/java/androidx/compose/material3/samples/SliderSamples.kt
+//         @ 2a941dd11aabd9bb7d2016ed159764b220117c20
 // トークンの値と版は md3-tokens の各ファイルにある
 
 //! MD3 のスライダー
 
 use std::ops::RangeInclusive;
 
+use std::hash::{DefaultHasher, Hash, Hasher};
+
 use gpui::{
     App, Bounds, Corners, Div, ElementId, FocusHandle, Hsla, InteractiveElement, IntoElement,
     ParentElement, Pixels, Refineable, RenderOnce, SharedString, StatefulInteractiveElement,
-    StyleRefinement, Styled, Window, canvas, div, fill, point, prelude::FluentBuilder, relative,
-    size,
+    StyleRefinement, Styled, TransformationMatrix, Window, canvas, div, fill, point,
+    prelude::FluentBuilder, relative, size,
 };
 use gpui_headless::range_slider::{RangeSlider as HeadlessRangeSlider, RangeSliderThumb};
 use gpui_headless::slider::Slider as HeadlessSlider;
 
 use crate::shape::Shaped;
 use crate::util;
+use md3_icons::StyledIcon;
 use md3_theme::md3_color::ColorRole;
 use md3_theme::md3_tokens::component::slider as tokens;
+use md3_theme::md3_tokens::supplement::slider::SliderSizeTokens;
 use md3_theme::md3_tokens::{focus_ring, supplement};
 use md3_theme::{SharedTheme, ThemeExt, dp};
 
@@ -46,6 +53,35 @@ pub enum SliderVariant {
     Centered,
 }
 
+/// スライダーの大きさ。トラックの高さと角丸、つまみの高さが変わる
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SliderSize {
+    /// トラックの高さ 16dp、つまみの高さ 44dp
+    #[default]
+    XSmall,
+    /// トラックの高さ 24dp、つまみの高さ 44dp
+    Small,
+    /// トラックの高さ 40dp、つまみの高さ 44dp。トラックの中にアイコンを置ける
+    Medium,
+    /// トラックの高さ 56dp、つまみの高さ 68dp。トラックの中にアイコンを置ける
+    Large,
+    /// トラックの高さ 96dp、つまみの高さ 108dp。トラックの中にアイコンを置ける
+    XLarge,
+}
+
+impl SliderSize {
+    fn tokens(self) -> SliderSizeTokens {
+        use supplement::slider::{LARGE, MEDIUM, SMALL, XLARGE, XSMALL};
+        match self {
+            Self::XSmall => XSMALL,
+            Self::Small => SMALL,
+            Self::Medium => MEDIUM,
+            Self::Large => LARGE,
+            Self::XLarge => XLARGE,
+        }
+    }
+}
+
 /// MD3 のスライダー
 ///
 /// 値は呼び出し側が持ち、[`Slider::new`] に毎回渡す。部品自身は値を変えない。
@@ -62,8 +98,8 @@ pub enum SliderVariant {
 /// [`Slider::aria_label`] がアクセシブルな名前になる。ラベルは表示しないため、名前は必ず [`Slider::aria_label`] で与えること
 ///
 /// トラックの左端が最小の値、右端が最大の値を表し、つまみの位置で値を示す。
-/// 有効な部分として色を付ける範囲は [`Slider::variant`] で選ぶ。
-/// [`Styled`] で指定したスタイルはスライダーの箱に付く。既定では親の幅いっぱいに広がり、高さはつまみと同じ 44dp。
+/// 有効な部分として色を付ける範囲は [`Slider::variant`] で、トラックとつまみの大きさは [`Slider::size`] で選ぶ。
+/// [`Styled`] で指定したスタイルはスライダーの箱に付く。既定では親の幅いっぱいに広がり、高さはつまみと同じ。
 /// フォーカスリングはつまみの外側に、箱からはみ出して描く
 #[derive(IntoElement)]
 pub struct Slider {
@@ -72,6 +108,8 @@ pub struct Slider {
     range: RangeInclusive<f32>,
     steps: usize,
     variant: SliderVariant,
+    size: SliderSize,
+    icon: Option<StyledIcon>,
     on_change: Option<ChangeHandler>,
     aria_label: Option<SharedString>,
     disabled: bool,
@@ -93,6 +131,8 @@ impl Slider {
             range: 0.0..=1.0,
             steps: 0,
             variant: SliderVariant::default(),
+            size: SliderSize::default(),
+            icon: None,
             on_change: None,
             aria_label: None,
             disabled: false,
@@ -119,6 +159,22 @@ impl Slider {
     /// トラックの種類を設定する
     pub fn variant(mut self, variant: SliderVariant) -> Self {
         self.variant = variant;
+        self
+    }
+
+    /// 大きさを設定する。既定は [`SliderSize::XSmall`]
+    pub fn size(mut self, size: SliderSize) -> Self {
+        self.size = size;
+        self
+    }
+
+    /// トラックの左端寄りに `icon` を描く。値を示すアイコン (音量など) に使う
+    ///
+    /// 大きさが [`SliderSize::Medium`] 以上で、種類が [`SliderVariant::Standard`] のときだけ描く。
+    /// 有効な部分に収まる間はその左端に、収まらなければ無効な部分の左端に描き、どちらにも収まらなければ描かない。
+    /// 装飾として描き、支援技術には公開しない
+    pub fn icon(mut self, icon: impl Into<StyledIcon>) -> Self {
+        self.icon = Some(icon.into());
         self
     }
 
@@ -221,6 +277,7 @@ impl RenderOnce for Slider {
         let (start, end) = (*self.range.start(), *self.range.end());
         let steps = self.steps;
         let (value, fraction) = snap(self.value, start, end, steps);
+        let dimensions = self.size.tokens();
         let kind = match self.variant {
             SliderVariant::Standard => TrackKind::Standard,
             SliderVariant::Centered => TrackKind::Centered,
@@ -229,12 +286,16 @@ impl RenderOnce for Slider {
         let thumb = thumb(
             &theme,
             &colors,
+            dimensions,
             fraction,
             steps,
             focus_visible,
             !self.disabled,
         )
         .id("thumb");
+        let icon = self
+            .icon
+            .filter(|_| self.variant == SliderVariant::Standard);
 
         let mut slider = HeadlessSlider::new(self.id, value)
             .range(self.range)
@@ -250,10 +311,10 @@ impl RenderOnce for Slider {
             .group(GROUP)
             .relative()
             .w_full()
-            .h(dp(tokens::HANDLE_HEIGHT));
+            .h(dp(dimensions.handle_height));
         slider.style().refine(&self.style);
         slider
-            .child(track(kind, fraction, steps, colors))
+            .child(track(kind, dimensions, icon, fraction, steps, colors))
             .child(thumb)
     }
 }
@@ -284,10 +345,10 @@ fn snap(value: f32, start: f32, end: f32, steps: usize) -> (f32, f32) {
 /// 割合 `fraction` の値の位置の、スライダーの両端からの内側への寄せ。つまみの幅の半分に、
 /// 段階があり両端以外の値では角丸の半径を足す (`SliderImpl` と `drawTrack`)。
 /// スライダーの幅が `width` のとき、値の位置は左端から `width * fraction + inset * (1 - 2 * fraction)`
-fn value_inset(fraction: f32, steps: usize) -> Pixels {
+fn value_inset(dimensions: SliderSizeTokens, fraction: f32, steps: usize) -> Pixels {
     dp(tokens::HANDLE_WIDTH) / 2.0
         + if steps > 0 && fraction > 0.0 && fraction < 1.0 {
-            dp(tokens::INACTIVE_TRACK_HEIGHT) / 2.0
+            dp(dimensions.track_corner)
         } else {
             Pixels::ZERO
         }
@@ -303,14 +364,15 @@ fn narrow_inset() -> Pixels {
 fn thumb(
     theme: &SharedTheme,
     colors: &Colors,
+    dimensions: SliderSizeTokens,
     fraction: f32,
     steps: usize,
     focus_visible: bool,
     narrow_on_press: bool,
 ) -> Div {
     let thumb_width = dp(tokens::HANDLE_WIDTH);
-    let handle_height = dp(tokens::HANDLE_HEIGHT);
-    let inset = value_inset(fraction, steps);
+    let handle_height = dp(dimensions.handle_height);
+    let inset = value_inset(dimensions, fraction, steps);
     let outset = dp(focus_ring::OUTWARD_OFFSET) + dp(focus_ring::WIDTH);
     // 細くする左右の余白は、group_active を付けられる id を持つ子に付ける。
     // gpui は hitbox を持つ要素にだけ group_active の押下を登録するため、カーソルを指定して hitbox を持たせる
@@ -366,12 +428,20 @@ enum TrackKind {
     Range { start: f32 },
 }
 
-/// 割合 `fraction` の値を示すトラック (`drawTrack`)。スライダーの箱いっぱいに広げて描く
-fn track(kind: TrackKind, fraction: f32, steps: usize, colors: Colors) -> impl IntoElement {
+/// 割合 `fraction` の値を示すトラック (`drawTrack`)。スライダーの箱いっぱいに広げて描く。
+/// `icon` は大きさがアイコンの寸法を持つときだけ、[`TrackKind::Standard`] のトラックに描く
+fn track(
+    kind: TrackKind,
+    dimensions: SliderSizeTokens,
+    icon: Option<StyledIcon>,
+    fraction: f32,
+    steps: usize,
+    colors: Colors,
+) -> impl IntoElement {
     let thumb_width = dp(tokens::HANDLE_WIDTH);
-    let track_height = dp(tokens::INACTIVE_TRACK_HEIGHT);
-    // トラックの端の角丸は高さの半分 (`TrackImpl` の cornerSize)
-    let corner = track_height / 2.0;
+    let track_height = dp(dimensions.track_height);
+    let corner = dp(dimensions.track_corner);
+    let icon = icon.zip(dimensions.icon);
     let centered = matches!(kind, TrackKind::Centered);
     let range_start = match kind {
         TrackKind::Range { start } => Some(start),
@@ -379,7 +449,7 @@ fn track(kind: TrackKind, fraction: f32, steps: usize, colors: Colors) -> impl I
     };
     canvas(
         |_, _, _| {},
-        move |bounds, _, window, _| {
+        move |bounds, _, window, cx| {
             // トラックはつまみの幅の半分だけ内側から始まる (`SliderImpl` の trackOffsetX)
             let left = bounds.left() + thumb_width / 2.0;
             let width = bounds.size.width - thumb_width;
@@ -403,7 +473,7 @@ fn track(kind: TrackKind, fraction: f32, steps: usize, colors: Colors) -> impl I
             };
             // トラックの左端から割合 `fraction` の値の位置までの距離
             let position = |fraction: f32| {
-                let inset = value_inset(fraction, steps);
+                let inset = value_inset(dimensions, fraction, steps);
                 bounds.size.width * fraction + inset * (1.0 - 2.0 * fraction) - thumb_width / 2.0
             };
 
@@ -515,6 +585,41 @@ fn track(kind: TrackKind, fraction: f32, steps: usize, colors: Colors) -> impl I
                     window,
                 );
             }
+            // アイコンは有効な部分の左端に、収まらなければ無効な部分の左端に、トラックの端から余白を空けて置く
+            let icon = icon.and_then(|(icon, (icon_size, padding))| {
+                let (icon_size, padding) = (dp(icon_size), dp(padding));
+                let fits = |from: Pixels, to: Pixels| icon_size < to - from - padding * 2.0;
+                let (x, color) = if fits(Pixels::ZERO, value_end - end_gap) {
+                    (padding, colors.active_tick)
+                } else if fits(inactive_start + end_gap, width) {
+                    (inactive_start + end_gap + padding, colors.inactive_tick)
+                } else {
+                    return None;
+                };
+                Some((icon, x, icon_size, color))
+            });
+            if let Some((icon, x, icon_size, color)) = icon {
+                let data = icon.svg().as_bytes();
+                // gpui の `svg().data()` と同じ規則で、SVG の内容からキャッシュの鍵を作る
+                let mut hasher = DefaultHasher::new();
+                data.hash(&mut hasher);
+                let path = SharedString::from(format!("__binary_svg__{}", hasher.finish()));
+                let bounds = Bounds::new(
+                    point(left + x, center_y - icon_size / 2.0),
+                    size(icon_size, icon_size),
+                );
+                // 同梱のアイコンの SVG は読めるため、描けなかった場合はアイコンを省くだけにする
+                window
+                    .paint_svg(
+                        bounds,
+                        path,
+                        Some(data),
+                        TransformationMatrix::unit(),
+                        color,
+                        cx,
+                    )
+                    .ok();
+            }
             // 目盛りは角丸の内側の範囲に等間隔に置く。終わりの印と重なる目盛り (最後と、中央から伸びるトラックと範囲のトラックの最初) は描かず、
             // つまみの両側の空きと、中央から伸びるトラックの中央の空きに入る目盛りも描かない
             let (center_gap, value_gap) = if value_end > center {
@@ -531,6 +636,9 @@ fn track(kind: TrackKind, fraction: f32, steps: usize, colors: Colors) -> impl I
                 if (x - value_end).abs() <= value_gap
                     || (centered && (x - center).abs() <= center_gap)
                     || value_start.is_some_and(|start| (x - start).abs() <= start_gap)
+                    || icon.is_some_and(|(_, icon_x, icon_size, _)| {
+                        x >= icon_x && x <= icon_x + icon_size
+                    })
                 {
                     continue;
                 }
@@ -565,7 +673,8 @@ type RangeChangeHandler = Box<dyn Fn(&RangeInclusive<f32>, &mut Window, &mut App
 /// ラベルは表示しないため、名前は必ず [`RangeSlider::aria_labels`] で与えること
 ///
 /// トラックの左端が最小の値、右端が最大の値を表し、2 つのつまみの間を有効な部分として描く。
-/// [`Styled`] で指定したスタイルはスライダーの箱に付く。既定では親の幅いっぱいに広がり、高さはつまみと同じ 44dp。
+/// トラックとつまみの大きさは [`RangeSlider::size`] で選ぶ。
+/// [`Styled`] で指定したスタイルはスライダーの箱に付く。既定では親の幅いっぱいに広がり、高さはつまみと同じ。
 /// フォーカスリングはつまみの外側に、箱からはみ出して描く
 #[derive(IntoElement)]
 pub struct RangeSlider {
@@ -573,6 +682,7 @@ pub struct RangeSlider {
     value: RangeInclusive<f32>,
     range: RangeInclusive<f32>,
     steps: usize,
+    size: SliderSize,
     on_change: Option<RangeChangeHandler>,
     aria_labels: Option<(SharedString, SharedString)>,
     disabled: bool,
@@ -593,6 +703,7 @@ impl RangeSlider {
             value,
             range: 0.0..=1.0,
             steps: 0,
+            size: SliderSize::default(),
             on_change: None,
             aria_labels: None,
             disabled: false,
@@ -613,6 +724,12 @@ impl RangeSlider {
     /// 選べる値は両端と合わせて `steps + 2` 個になり、トラックの上に目盛りを描く
     pub fn steps(mut self, steps: usize) -> Self {
         self.steps = steps;
+        self
+    }
+
+    /// 大きさを設定する。既定は [`SliderSize::XSmall`]
+    pub fn size(mut self, size: SliderSize) -> Self {
+        self.size = size;
         self
     }
 
@@ -677,6 +794,7 @@ impl RenderOnce for RangeSlider {
         let steps = self.steps;
         let (low, low_fraction) = snap(*self.value.start(), start, end, steps);
         let (high, high_fraction) = snap(self.value.end().max(low), start, end, steps);
+        let dimensions = self.size.tokens();
         let start_thumb = (
             low_fraction,
             start_focus.is_focused(window),
@@ -698,7 +816,7 @@ impl RenderOnce for RangeSlider {
             })
             .track_inset(dp(tokens::HANDLE_WIDTH) / 2.0)
             // 段階の値の位置は、つまみと同じく角丸の内側の範囲に置く (`value_inset`)
-            .step_inset(dp(tokens::INACTIVE_TRACK_HEIGHT) / 2.0)
+            .step_inset(dp(dimensions.track_corner))
             .disabled(self.disabled)
             .track_focus(&start_focus, &end_focus)
             .when_some(self.aria_labels, |this, (start, end)| {
@@ -714,6 +832,7 @@ impl RenderOnce for RangeSlider {
                 thumb(
                     &thumb_theme,
                     &thumb_colors,
+                    dimensions,
                     fraction,
                     steps,
                     focus_visible,
@@ -723,12 +842,14 @@ impl RenderOnce for RangeSlider {
             .group(GROUP)
             .relative()
             .w_full()
-            .h(dp(tokens::HANDLE_HEIGHT));
+            .h(dp(dimensions.handle_height));
         slider.style().refine(&self.style);
         slider.child(track(
             TrackKind::Range {
                 start: low_fraction,
             },
+            dimensions,
+            None,
             high_fraction,
             steps,
             colors,
@@ -764,6 +885,8 @@ mod tests {
         range: RangeInclusive<f32>,
         steps: usize,
         variant: SliderVariant,
+        size: SliderSize,
+        icon: Option<StyledIcon>,
         disabled: bool,
         changes: Rc<RefCell<Vec<f32>>>,
     }
@@ -776,6 +899,8 @@ mod tests {
                     .range(self.range.clone())
                     .steps(self.steps)
                     .variant(self.variant)
+                    .size(self.size)
+                    .when_some(self.icon, |this, icon| this.icon(icon))
                     .disabled(self.disabled)
                     .aria_label("Volume")
                     .on_change(move |value, _, _| changes.borrow_mut().push(*value)),
@@ -797,6 +922,8 @@ mod tests {
                 range: 0.0..=1.0,
                 steps,
                 variant: SliderVariant::Standard,
+                size: SliderSize::XSmall,
+                icon: None,
                 disabled,
                 changes: Rc::default(),
             }
@@ -859,6 +986,102 @@ mod tests {
                 ((392.0, 20.0, 4.0, 4.0), (2.0, 2.0), primary),
             ]
         );
+    }
+
+    /// 期待値は Material Web の `md.comp.slider.medium` と `md.comp.slider.large` のトークン。
+    /// Medium はトラックの高さ 40dp と角丸 12dp、つまみの高さ 44dp。Large はトラックの高さ 56dp と角丸 16dp、つまみの高さ 68dp。
+    /// トラックは箱の縦の中央に置き、終わりの印はトラックの右端から角丸の半径だけ内側に描く
+    #[gpui::test]
+    fn 大きさに応じてトラックとつまみの寸法を変える(cx: &mut TestAppContext) {
+        let (view, cx) = add_slider(cx, 0.5, 0, false);
+        let primary = color(cx, ColorRole::Primary).into();
+        let container = color(cx, ColorRole::SecondaryContainer).into();
+        let mut draw = |size: SliderSize| {
+            view.update(cx, |view, cx| {
+                view.size = size;
+                cx.notify();
+            });
+            fills(cx)
+        };
+        assert_eq!(
+            draw(SliderSize::Medium),
+            vec![
+                ((2.0, 2.0, 192.0, 40.0), (12.0, 2.0), primary),
+                ((200.0, 0.0, 4.0, 44.0), (2.0, 2.0), primary),
+                ((210.0, 2.0, 192.0, 40.0), (2.0, 12.0), container),
+                ((388.0, 20.0, 4.0, 4.0), (2.0, 2.0), primary),
+            ]
+        );
+        assert_eq!(
+            draw(SliderSize::Large),
+            vec![
+                ((2.0, 6.0, 192.0, 56.0), (16.0, 2.0), primary),
+                ((200.0, 0.0, 4.0, 68.0), (2.0, 2.0), primary),
+                ((210.0, 6.0, 192.0, 56.0), (2.0, 16.0), container),
+                ((384.0, 32.0, 4.0, 4.0), (2.0, 2.0), primary),
+            ]
+        );
+    }
+
+    /// Medium のアイコンは 24dp で、トラックの端から 6dp 空ける。19 個の段階の目盛りはトラックの 12dp から 18.8dp おきに並ぶ。
+    /// 値が中央なら有効な部分の左端 (トラックの 6〜30dp) に描き、最初の目盛りに重なる。
+    /// 値が最小なら有効な部分に収まらず、無効な部分の左端 (つまみの後ろの 8dp から 6dp 空けた 14〜38dp) に描き、2 つ目の目盛りに重なる。
+    /// SVG はテストで観察できないため、アイコンに重なる目盛りだけが消えることで位置を確かめる。目盛りの位置は描画で画素に揃う
+    #[gpui::test]
+    fn アイコンは有効な部分に収まらなければ無効な部分に描く(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = add_slider(cx, 0.5, 19, false);
+        let mut draw = |value: f32, icon: Option<StyledIcon>| {
+            view.update(cx, |view, cx| {
+                view.value = value;
+                view.size = SliderSize::Medium;
+                view.icon = icon;
+                cx.notify();
+            });
+            fills(cx)
+        };
+        let icon = Some(StyledIcon::from(md3_icons::VOLUME_DOWN));
+        for (value, hidden) in [(0.5, 12.0), (0.0, 30.8)] {
+            let without = draw(value, None);
+            let with = draw(value, icon);
+            let removed: Vec<_> = without.iter().filter(|fill| !with.contains(fill)).collect();
+            assert_eq!(
+                removed.len(),
+                1,
+                "値 {value} で消える目盛りは 1 つ: {removed:?}"
+            );
+            let (x, _, width, _) = removed[0].0;
+            assert!(
+                (x - hidden).abs() <= 0.5 && width == 4.0,
+                "値 {value} で消える目盛り: {removed:?}"
+            );
+            assert_eq!(with.len(), without.len() - 1);
+        }
+    }
+
+    /// アイコンの寸法を持たない大きさと、中央から伸びるトラックでは、アイコンを描かない
+    #[gpui::test]
+    fn 小さいスライダーと中央から伸びるトラックにはアイコンを描かない(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = add_slider(cx, 0.5, 19, false);
+        let mut draw = |size: SliderSize, variant: SliderVariant, icon: Option<StyledIcon>| {
+            view.update(cx, |view, cx| {
+                view.size = size;
+                view.variant = variant;
+                view.icon = icon;
+                cx.notify();
+            });
+            fills(cx)
+        };
+        let icon = Some(StyledIcon::from(md3_icons::VOLUME_DOWN));
+        for (size, variant) in [
+            (SliderSize::Small, SliderVariant::Standard),
+            (SliderSize::Medium, SliderVariant::Centered),
+        ] {
+            assert_eq!(draw(size, variant, icon), draw(size, variant, None));
+        }
     }
 
     /// 期待値は Compose の `CenteredTrack` の `drawTrack`。有効な部分は中央 (トラックの 200dp) から値の位置までで、
