@@ -26,7 +26,8 @@ impl Global for RevealScopes {}
 ///
 /// `focus_handle` の要素の子に置くと、その要素と同じ位置と大きさで、見た目を持たずに置かれる。
 /// 求める先は、この要素を内容に持つ最も内側の [`ScrollArea`] で、囲む [`ScrollArea`] が無い場合は何もしない。
-/// `gpui::deferred` で遅らせて描く要素の中に置いた場合も、囲む [`ScrollArea`] には届かない。
+/// この要素と囲む [`ScrollArea`] の間に `gpui::deferred` で遅らせて描く要素がある場合は届かない。
+/// [`ScrollArea`] ごと遅らせて描く場合は届く。
 /// gpui の `List` などの、gpui の自動スクロールを扱う要素には影響しない
 pub fn scroll_into_view_on_focus(focus_handle: &FocusHandle) -> impl IntoElement {
     let focus_handle = focus_handle.clone();
@@ -67,7 +68,8 @@ struct ScrollState {
 /// - Home と End で先頭と末尾まで
 ///
 /// 内容の中で [`scroll_into_view_on_focus`] を置いた要素にフォーカスが移ると、その要素を最初に描いた後の描画で、
-/// その要素が表示範囲に収まるようスクロールする。`gpui::deferred` で遅らせて描く要素は対象にならない。
+/// その要素が表示範囲に収まるようスクロールする。
+/// 領域とその要素の間に `gpui::deferred` で遅らせて描く要素がある場合は対象にならない。
 /// 要素が表示範囲より高い場合は、要素の上端を表示範囲の上端に合わせる。
 /// [`ScrollArea`] の中に [`ScrollArea`] を置いた場合は、内側で収めた後の範囲を外側でも収める。
 /// 内側の領域自身がフォーカスを受けた場合は、内側の表示範囲を外側で収める。
@@ -93,7 +95,7 @@ pub struct ScrollArea {
 impl ScrollArea {
     /// 子を持たない領域を作る
     ///
-    /// `id` は同じ親の中で一意にし、描画のたびに同じ値を渡すこと。
+    /// `id` は id を持つ最も近い祖先の中で一意にし、描画のたびに同じ値を渡すこと。
     /// `id` が変わるか 1 フレームでも描画されないと、スクロールの位置が先頭に戻る
     pub fn new(id: impl Into<ElementId>) -> Self {
         Self {
@@ -215,7 +217,8 @@ impl RenderOnce for ScrollArea {
                         return;
                     };
                     let mut shown = target;
-                    if state.pending.replace(false) {
+                    // 要素か表示範囲が空の間は位置を決められないため、広がった描画まで待つ
+                    if !target.is_empty() && !view.is_empty() && state.pending.replace(false) {
                         let offset = scroll.offset().y;
                         let delta =
                             if target.top() < view.top() || target.size.height > view.size.height {
@@ -303,6 +306,8 @@ impl RenderOnce for ScrollArea {
                     node.set_scroll_y(f64::from(-laid_out.get() / px(1.)));
                     node.set_scroll_y_min(0.);
                     node.set_scroll_y_max(f64::from(scroll.max_offset().y / px(1.)));
+                    // 描画で切り取った子を、支援技術が座標から探す対象に含めないようにする
+                    node.set_clips_children();
                 }
             })
             .child(enter)
