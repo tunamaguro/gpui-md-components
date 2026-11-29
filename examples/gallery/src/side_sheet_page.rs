@@ -1,25 +1,28 @@
 //! サイドシートを並べるページ
 
 use gpui::{
-    Context, IntoElement, ParentElement as _, Refineable as _, Render, SharedString, Styled as _,
-    Window, div, px,
+    Context, FocusHandle, IntoElement, ParentElement as _, Refineable as _, Render, SharedString,
+    Styled as _, Window, div, px,
 };
 use md3_components::{Button, ButtonVariant, IconButton, ModalSideSheet, SideSheet};
-use md3_theme::md3_color::ColorRole;
+use md3_theme::md3_tokens::supplement::sheet_side;
 use md3_theme::md3_tokens::typography::TypeScale;
 use md3_theme::{Theme, ThemeExt as _};
 
-/// サイドシートを並べるページ。標準のシートを表示しているかと、モーダルのシートを開いているかを持つ
+/// サイドシートを並べるページ。標準のシートを表示しているかと、モーダルのシートを開いているかと、
+/// 標準のシートを切り替えるボタンのフォーカスを持つ
 pub struct SideSheetPage {
     standard: bool,
     modal: bool,
+    toggle: FocusHandle,
 }
 
 impl SideSheetPage {
-    pub fn new(_cx: &mut Context<Self>) -> Self {
+    pub fn new(cx: &mut Context<Self>) -> Self {
         Self {
             standard: true,
             modal: false,
+            toggle: cx.focus_handle(),
         }
     }
 }
@@ -41,7 +44,7 @@ impl Render for SideSheetPage {
                 .py(px(12.))
                 .child(
                     headline
-                        .text_color(theme.color(ColorRole::OnSurfaceVariant))
+                        .text_color(theme.color(sheet_side::DOCKED_HEADLINE_COLOR))
                         .child(gpui::text!(id = id, title)),
                 )
                 .child(close)
@@ -55,9 +58,11 @@ impl Render for SideSheetPage {
             .child(header(
                 "standard-title",
                 "Filters",
+                // 閉じるとシートの中のフォーカスの行き先が無くなるため、切り替えるボタンへ移す
                 IconButton::new("close-standard", md3_icons::CLOSE, "Close").on_click(cx.listener(
-                    |this, _, _, cx| {
+                    |this, _, window, cx| {
                         this.standard = false;
+                        window.focus(&this.toggle, cx);
                         cx.notify();
                     },
                 )),
@@ -88,6 +93,7 @@ impl Render for SideSheetPage {
             .gap(px(16.))
             .child(
                 Button::new("toggle-standard")
+                    .track_focus(&self.toggle)
                     .variant(ButtonVariant::Outlined)
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.standard = !this.standard;

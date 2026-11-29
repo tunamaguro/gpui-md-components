@@ -62,10 +62,14 @@ fn content(
 
 /// MD3 の標準のサイドシート
 ///
-/// 幅 256dp で、置いた場所の高さいっぱいに子の要素を縦に並べ、Surface で塗り、左端に Outline の区切り線を引く。
-/// 置いた場所のレイアウトに場所を取り、主な内容の右に並べて置く。表示するかどうかは呼び出し側が決め、表示しない間は描かないこと。
+/// 幅 256dp (置いた場所の幅まで) で、置いた場所の高さいっぱいに子の要素を縦に並べ、Surface で塗り、
+/// 左端に Outline の区切り線を引く。置いた場所のレイアウトに場所を取るため、主な内容の右に並べて置くこと。
+/// 置いた場所の幅が狭い場合は、[`ModalSideSheet`] を使うこと。
+/// 表示するかどうかは呼び出し側が決め、表示しない間は描かないこと。シートの中にフォーカスがある間に描かなくすると
+/// フォーカスの行き先が無くなるため、閉じる操作ではシートを表示した操作の要素などへフォーカスを移すこと。
 /// 子の内容が高さに収まらない場合は、シートの中が縦にスクロールする。
-/// 見出し・閉じるボタン・余白は付けないため、子の要素で付けること。見出しは TitleLarge を OnSurfaceVariant で描く
+/// 見出し・閉じるボタン・余白は付けないため、子の要素で付けること。見出しは TitleLarge を OnSurfaceVariant
+/// (`supplement::sheet_side::DOCKED_HEADLINE_COLOR`) で描くこと
 ///
 /// - 子の要素にフォーカスが移ると、その要素が表示範囲に収まるようシートの中をスクロールする。
 ///   対象は `gpui_headless::scroll_area::ScrollArea` の表示範囲に収める要素 (`scroll_into_view_on_focus` を置いた要素) で、
@@ -138,6 +142,7 @@ impl RenderOnce for SideSheet {
             .flex_col()
             .flex_none()
             .w(dp(tokens::DOCKED_CONTAINER_WIDTH))
+            .max_w_full()
             .h_full()
             .bg(theme.color(tokens::DOCKED_STANDARD_CONTAINER_COLOR))
             // ページと同じ色で塗るため、ページとの境目に区切り線を引く。太さは Divider に合わせる
@@ -156,7 +161,8 @@ impl RenderOnce for SideSheet {
 /// 開いている間、ウィンドウ全体を幕で覆い、その右端にウィンドウの高さいっぱいの、子の要素を縦に並べたシートを描く。
 /// 置いた場所のレイアウトには影響しない。シートは幅 256dp (ウィンドウの幅まで) で、左側の角を丸め、SurfaceContainerLow で塗る。
 /// 子の内容がウィンドウの高さに収まらない場合は、シートの中が縦にスクロールする。
-/// 見出し・閉じるボタン・余白は付けないため、子の要素で付けること。見出しは TitleLarge を OnSurfaceVariant で描く。
+/// 見出し・閉じるボタン・余白は付けないため、子の要素で付けること。見出しは TitleLarge を OnSurfaceVariant
+/// (`supplement::sheet_side::DOCKED_HEADLINE_COLOR`) で描くこと。
 /// 子はシートの角丸で切り抜かないため、背景を付けた子は角丸の内側に収まるよう余白を空けること。
 /// 開いているかどうかは呼び出し側が持ち、[`ModalSideSheet::new`] に毎回渡す。閉じることは [`ModalSideSheet::on_dismiss`] で求める。
 /// Escape を使えない利用者のために、子に閉じるボタンを置くこと
@@ -447,6 +453,138 @@ mod tests {
         assert_eq!(
             view.read_with(cx, |view, _| view.dismissed.clone()),
             vec![DismissReason::Escape, DismissReason::Scrim]
+        );
+    }
+
+    /// ウィンドウの 2 倍の高さの内容と、その後ろにボタンを入れたシートを描くビュー。`modal` ならモーダルのシート
+    struct TallView {
+        modal: bool,
+        button: FocusHandle,
+    }
+
+    impl Render for TallView {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let height = window.viewport_size().height * 2.0;
+            let children = [
+                div()
+                    .flex_none()
+                    .h(height)
+                    .bg(cx.md3_theme().color(ColorRole::Primary))
+                    .into_any_element(),
+                gpui_headless::button::Button::new("button")
+                    .track_focus(&self.button)
+                    .flex_none()
+                    .size(px(20.0))
+                    .bg(gpui::red())
+                    .into_any_element(),
+            ];
+            if self.modal {
+                ModalSideSheet::new("sheet", true, "Details")
+                    .children(children)
+                    .into_any_element()
+            } else {
+                div()
+                    .size_full()
+                    .flex()
+                    .justify_end()
+                    .child(SideSheet::new("sheet", "Filters").children(children))
+                    .into_any_element()
+            }
+        }
+    }
+
+    /// 色 `background` で塗った矩形の上端と下端
+    fn vertical(cx: &mut VisualTestContext, background: gpui::Background) -> Vec<(f32, f32)> {
+        cx.update(|window, _| {
+            let scale = window.scale_factor();
+            window
+                .painted_quads()
+                .into_iter()
+                .filter(|quad| quad.background == background)
+                .map(|quad| {
+                    let b = quad.bounds;
+                    (b.top().0 / scale, b.bottom().0 / scale)
+                })
+                .collect()
+        })
+    }
+
+    #[gpui::test]
+    fn 高い内容は縮めずにシートの中でスクロールし_フォーカスした要素まで動かす(
+        cx: &mut TestAppContext,
+    ) {
+        for modal in [false, true] {
+            cx.update(crate::init);
+            let (view, cx) = cx.add_window_view(|window, cx| {
+                cx.init_md3_theme(window);
+                TallView {
+                    modal,
+                    button: cx.focus_handle(),
+                }
+            });
+            cx.run_until_parked();
+            let height = cx.update(|window, _| f32::from(window.viewport_size().height));
+            let primary = cx.update(|_, cx| cx.md3_theme().color(ColorRole::Primary).into());
+            assert_eq!(
+                vertical(cx, primary),
+                vec![(0.0, height * 2.0)],
+                "内容は縮めないこと (modal: {modal})"
+            );
+            let button = view.read_with(cx, |view, _| view.button.clone());
+            cx.update(|window, cx| window.focus(&button, cx));
+            cx.run_until_parked();
+            cx.update(|window, cx| window.simulate_next_frame(cx));
+            cx.run_until_parked();
+            let [(_, bottom)] = vertical(cx, gpui::red().into())[..] else {
+                panic!("ボタンを描くこと (modal: {modal})")
+            };
+            assert!(
+                bottom <= height,
+                "フォーカスしたボタンを表示範囲に描くこと (modal: {modal}): {bottom}"
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn 狭いウィンドウではシートをウィンドウの幅に収め_標準のシートの左端に区切り線を引く(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = setup(cx);
+        cx.simulate_resize(gpui::size(px(200.0), px(400.0)));
+        set_open(&view, cx);
+        // 標準のシートの位置は、並べたページの要素の最小の幅で決まる
+        let [(_, _, width, height)] = quads(cx, tokens::DOCKED_STANDARD_CONTAINER_COLOR)[..] else {
+            panic!("標準のシートを描くこと")
+        };
+        assert_eq!((width, height), (200.0, 400.0));
+        assert_eq!(
+            quads(cx, tokens::DOCKED_MODAL_CONTAINER_COLOR),
+            vec![(0.0, 0.0, 200.0, 400.0)]
+        );
+        let borders = cx.update(|window, cx| {
+            let scale = window.scale_factor();
+            let color = cx.md3_theme().color(tokens::DOCKED_DIVIDER_COLOR);
+            window
+                .painted_quads()
+                .into_iter()
+                .filter(|quad| quad.border_color == color)
+                .map(|quad| {
+                    let widths = quad.border_widths;
+                    (
+                        widths.left.0 / scale,
+                        widths.top.0 / scale,
+                        widths.right.0 / scale,
+                        widths.bottom.0 / scale,
+                    )
+                })
+                .collect::<Vec<_>>()
+        });
+        // gpui は枠を同じ矩形の複数の四角形に分けて描く
+        assert!(!borders.is_empty(), "区切り線を描くこと");
+        assert!(
+            borders
+                .iter()
+                .all(|widths| *widths == (divider::THICKNESS.0, 0.0, 0.0, 0.0))
         );
     }
 }
