@@ -159,7 +159,7 @@ impl<E: Element> A11yInfoExt for E {}
 ///
 /// 支援技術からのクリック操作では、`focus_handle` にフォーカスを移してから、回数 1 のマウスのクリックとして `handler` を呼ぶ。
 /// そのクリックの位置 ([`ClickEvent::position`]) は要素の位置を表さない。
-/// キーボードでフォーカスを移した後の操作では、フォーカスリングを表示する状態 ([`crate::is_focus_visible`]) を保つ
+/// フォーカスリングを表示するかどうか ([`crate::is_focus_visible`]) は変えない
 pub(crate) fn on_click_with_a11y<E: StatefulInteractiveElement>(
     element: E,
     focus_handle: &FocusHandle,
