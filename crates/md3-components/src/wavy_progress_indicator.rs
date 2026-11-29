@@ -537,6 +537,7 @@ impl CircularFrame {
             Some(fraction) => (fraction, 0.0),
             None => {
                 let (rotation, progress) = circular_indeterminate(self.time);
+                // 回転は 3 時の位置を 0 とする角度で、円の波の形は 12 時の位置から始まるため基準の角度を足す
                 (
                     progress,
                     rotation + wavy::CIRCULAR_INDETERMINATE_BASE_ROTATION_DEGREES,
@@ -574,45 +575,35 @@ impl CircularFrame {
             (&paths.track, track_stroke, self.track),
             (&paths.progress, stroke, self.indicator),
         ] {
-            paint_round_polyline(window, points, thickness, color, place);
+            let (Some(&first), Some(&last)) = (points.first(), points.last()) else {
+                continue;
+            };
+            if points.len() > 1 {
+                let mut builder = PathBuilder::stroke(px(thickness));
+                builder.move_to(place(first));
+                for &p in &points[1..] {
+                    builder.line_to(place(p));
+                }
+                if let Ok(path) = builder.build() {
+                    window.paint_path(path, color);
+                }
+            }
+            // PathBuilder の線の端は平らなため、両端に丸を重ねて丸い端にする
+            let radius = thickness / 2.0;
+            for end in [first, last] {
+                let center = place(end);
+                window.paint_quad(
+                    fill(
+                        Bounds::new(
+                            center - point(px(radius), px(radius)),
+                            gpui::size(px(thickness), px(thickness)),
+                        ),
+                        color,
+                    )
+                    .corner_radii(Corners::all(px(radius))),
+                );
+            }
         }
-    }
-}
-
-/// `points` を太さ `thickness` の丸い端の線で描く。点は `place` でウィンドウの座標に移す
-fn paint_round_polyline(
-    window: &mut Window,
-    points: &[(f32, f32)],
-    thickness: f32,
-    color: Hsla,
-    place: impl Fn((f32, f32)) -> gpui::Point<Pixels>,
-) {
-    let (Some(&first), Some(&last)) = (points.first(), points.last()) else {
-        return;
-    };
-    if points.len() > 1 {
-        let mut builder = PathBuilder::stroke(px(thickness));
-        builder.move_to(place(first));
-        for &p in &points[1..] {
-            builder.line_to(place(p));
-        }
-        if let Ok(path) = builder.build() {
-            window.paint_path(path, color);
-        }
-    }
-    let radius = thickness / 2.0;
-    for end in [first, last] {
-        let center = place(end);
-        window.paint_quad(
-            fill(
-                Bounds::new(
-                    center - point(px(radius), px(radius)),
-                    gpui::size(px(thickness), px(thickness)),
-                ),
-                color,
-            )
-            .corner_radii(Corners::all(px(radius))),
-        );
     }
 }
 
@@ -657,23 +648,10 @@ struct CircularPaths {
     progress: Vec<(f32, f32)>,
 }
 
-/// 曲線を折れ線にした点の並び。曲線ごとに 16 の区間に分ける
-fn flatten(cubics: &[shapes::Cubic]) -> Vec<shapes::Point> {
-    const STEPS: usize = 16;
-    let mut points = Vec::with_capacity(cubics.len() * STEPS + 1);
-    for (index, cubic) in cubics.iter().enumerate() {
-        let start = if index == 0 { 0 } else { 1 };
-        for step in start..=STEPS {
-            points.push(cubic.point_on_curve(step as f32 / STEPS as f32));
-        }
-    }
-    points
-}
-
 /// `cubics` の閉じた形を、始まりが 12 時の位置に来るよう回し、要素の大きさに合わせた点の並びにする
 /// (`pathFromCubics` と `CircularProgressDrawingCache.processPath`)
 ///
-/// 形は中心 (0.5, 0.5) の 1×1 に収まること。`repeat` なら形を 2 周つなげる
+/// 形は中心 (0.5, 0.5) の 1×1 に収まること。曲線は 1 本を 16 の区間の折れ線にする。`repeat` なら形を 2 周つなげる
 fn closed_path(
     cubics: &[shapes::Cubic],
     width: f32,
@@ -681,44 +659,54 @@ fn closed_path(
     stroke: f32,
     repeat: bool,
 ) -> Vec<(f32, f32)> {
-    let mut points = flatten(cubics);
-    if repeat {
-        let again = points.clone();
-        points.extend(again);
-    }
-    let Some(first) = points.first().copied() else {
+    const STEPS: usize = 16;
+    let Some(first) = cubics.first().map(|cubic| cubic.anchor0()) else {
         return Vec::new();
     };
-    // 始まりの点を 12 時の位置 (270 度) へ回す
+    // 始まりの点を 12 時の位置 (270 度) へ回し、線の太さを除いた大きさに広げる
     let angle = 270f32.to_radians() - (first.y - 0.5).atan2(first.x - 0.5);
     let (sin, cos) = angle.sin_cos();
-    let mut placed: Vec<(f32, f32)> = points
-        .iter()
-        .map(|p| {
-            let (dx, dy) = (p.x - 0.5, p.y - 0.5);
-            (
-                (0.5 + dx * cos - dy * sin) * (width - stroke),
-                (0.5 + dx * sin + dy * cos) * (height - stroke),
-            )
-        })
-        .collect();
-    // 範囲の中心を要素の中心にそろえる
+    let place = |p: shapes::Point| {
+        let (dx, dy) = (p.x - 0.5, p.y - 0.5);
+        (
+            (0.5 + dx * cos - dy * sin) * (width - stroke),
+            (0.5 + dx * sin + dy * cos) * (height - stroke),
+        )
+    };
+    let mut points = Vec::with_capacity(cubics.len() * STEPS * if repeat { 2 } else { 1 } + 1);
+    // 範囲は Compose の `Path.getBounds` と同じく制御点を含めて求める
     let (mut left, mut top, mut right, mut bottom) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
-    for &(x, y) in &placed {
-        left = left.min(x);
-        top = top.min(y);
-        right = right.max(x);
-        bottom = bottom.max(y);
+    for (index, cubic) in cubics.iter().enumerate() {
+        for control in [
+            cubic.anchor0(),
+            cubic.control0(),
+            cubic.control1(),
+            cubic.anchor1(),
+        ] {
+            let (x, y) = place(control);
+            left = left.min(x);
+            top = top.min(y);
+            right = right.max(x);
+            bottom = bottom.max(y);
+        }
+        let start = if index == 0 { 0 } else { 1 };
+        for step in start..=STEPS {
+            points.push(place(cubic.point_on_curve(step as f32 / STEPS as f32)));
+        }
     }
+    if repeat {
+        points.extend_from_within(..);
+    }
+    // 範囲の中心を要素の中心にそろえる
     let (dx, dy) = (
         width / 2.0 - (left + right) / 2.0,
         height / 2.0 - (top + bottom) / 2.0,
     );
-    for point in &mut placed {
+    for point in &mut points {
         point.0 += dx;
         point.1 += dy;
     }
-    placed
+    points
 }
 
 /// 閉じた折れ線 `points` (最後の点から最初の点へ戻る線を含む) の、始まりからの長さ `start` から `stop` までの部分
@@ -1022,8 +1010,9 @@ mod tests {
     fn 平らな円は_12_時から時計回りに進み_線路は先端から_12_時の手前まで間隔を空けて描く() {
         let shapes = CircularShapes::new(48.0, 48.0, 4.0, 15.0);
         let paths = circular_paths(&shapes, 48.0, 48.0, 4.0, 4.0, 4.0, 0.0, 0.5, 0.0, false);
-        // 円は制御点を含む範囲で 1×1 に収めてから大きさを合わせるため (Compose の normalized と getBounds も同じ)、
-        // 曲線は線の中心を通る半径 22 の円よりわずかに小さい
+        // 円は制御点を含む範囲で 1×1 に収めてから大きさを合わせるため (Compose の normalized と同じ)、
+        // 曲線は線の中心を通る半径 22 の円よりわずかに小さい。
+        // 要素の中心にそろえる範囲も制御点を含むため、形の中心は上下に 1 画素未満ずれる
         let first = paths.progress[0];
         let r = radius(first);
         assert!(r > 21.0 && r < 22.0, "{r}");
@@ -1040,7 +1029,7 @@ mod tests {
         assert!(paths.progress[paths.progress.len() / 2].0 > 40.0);
         for point in paths.progress.iter().chain(&paths.track) {
             assert!(
-                (radius(*point) - r).abs() < 0.05,
+                (radius(*point) - r).abs() < 0.3,
                 "線は円に沿うこと: {point:?}"
             );
         }
@@ -1068,7 +1057,7 @@ mod tests {
         let max = radii.iter().copied().fold(f32::MIN, f32::max);
         let min = radii.iter().copied().fold(f32::MAX, f32::min);
         // 2 つの形はそれぞれ制御点を含む範囲で 1×1 に収めるため、星形の外側の頂点は線の中心を通る半径 22 の円に届く
-        assert!((max - 22.0).abs() < 0.1, "外側は半径 22 に届くこと: {max}");
+        assert!((max - 22.0).abs() < 0.3, "外側は半径 22 に届くこと: {max}");
         assert!(min < 22.0 * 0.85, "内側へ振れること: {min}");
     }
 
@@ -1078,12 +1067,39 @@ mod tests {
         let still = circular_paths(&shapes, 48.0, 48.0, 4.0, 4.0, 4.0, 1.0, 0.5, 0.0, true);
         let moved = circular_paths(&shapes, 48.0, 48.0, 4.0, 4.0, 4.0, 1.0, 0.5, 0.3, true);
         let angle = |p: (f32, f32)| (p.1 - 24.0).atan2(p.0 - 24.0);
-        let (a, b) = (still.progress[0], moved.progress[0]);
-        assert!(
-            (angle(a) - angle(b)).abs() < 0.05,
-            "始まりは 12 時のまま: {a:?} {b:?}"
-        );
+        for (a, b) in [
+            (still.progress[0], moved.progress[0]),
+            (
+                *still.progress.last().expect("線を描くこと"),
+                *moved.progress.last().expect("線を描くこと"),
+            ),
+        ] {
+            assert!(
+                (angle(a) - angle(b)).abs() < 0.05,
+                "両端の角度は変わらないこと: {a:?} {b:?}"
+            );
+        }
         assert_ne!(still.progress, moved.progress, "波の形は流れること");
+    }
+
+    #[test]
+    fn 割合_0_では線路を_1_周描き_割合_1_では線路を描かない() {
+        let shapes = CircularShapes::new(48.0, 48.0, 4.0, 15.0);
+        let empty = circular_paths(&shapes, 48.0, 48.0, 4.0, 4.0, 4.0, 0.0, 0.0, 0.0, false);
+        assert!(
+            empty.progress.len() < 2,
+            "進んだ線は描かないこと: {:?}",
+            empty.progress
+        );
+        let first = empty.track[0];
+        let last = *empty.track.last().expect("線路を描くこと");
+        assert!((first.0 - 24.0).abs() < 0.01 && first.1 < 24.0, "{first:?}");
+        assert!(
+            (last.0 - 24.0).abs() < 0.01 && last.1 < 24.0,
+            "1 周して戻ること: {last:?}"
+        );
+        let full = circular_paths(&shapes, 48.0, 48.0, 4.0, 4.0, 4.0, 0.0, 1.0, 0.0, false);
+        assert!(full.track.is_empty(), "{:?}", full.track);
     }
 
     #[test]
@@ -1102,25 +1118,30 @@ mod tests {
         assert_eq!(segment(&square, 5.0, 5.0), vec![]);
     }
 
-    struct CircularView;
+    struct CircularView(Progress);
 
     impl Render for CircularView {
         fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
             div().child(
-                WavyProgressIndicator::new("circular", Progress::Determinate(0.5))
+                WavyProgressIndicator::new("circular", self.0)
                     .variant(ProgressIndicatorVariant::Circular),
             )
         }
     }
 
-    #[gpui::test]
-    fn 円は既定で_48dp_の大きさに描く(cx: &mut TestAppContext) {
+    /// 進んだ部分の線の両端に描いた丸の中心 (論理ピクセル)
+    fn circular_ends(
+        cx: &mut TestAppContext,
+        progress: Progress,
+        reduce_motion: bool,
+    ) -> Vec<(f32, f32)> {
         cx.update(crate::init);
+        cx.update(|cx| cx.set_reduce_motion(reduce_motion));
         let (_, cx) = cx.add_window_view(|window, cx| {
             cx.init_md3_theme(window);
-            CircularView
+            CircularView(progress)
         });
-        let ends: Vec<(f32, f32)> = cx.update(|window, cx| {
+        cx.update(|window, cx| {
             window.refresh();
             window.draw(cx).clear(cx);
             let scale = window.scale_factor();
@@ -1137,14 +1158,11 @@ mod tests {
                     )
                 })
                 .collect()
-        });
-        // 割合 0.5 は波打つ範囲のため、振れ幅 1 の形の両端に丸い端を描く。描画は画素に揃えるため半画素までずれる
-        let shapes = CircularShapes::new(48.0, 48.0, 4.0, 15.0);
-        let expected = circular_paths(&shapes, 48.0, 48.0, 4.0, 4.0, 4.0, 1.0, 0.5, 0.0, true);
-        let expected = [
-            expected.progress[0],
-            *expected.progress.last().expect("線を描くこと"),
-        ];
+        })
+    }
+
+    fn assert_ends(ends: &[(f32, f32)], expected: [(f32, f32); 2]) {
+        // 描画は画素に揃えるため半画素までずれる
         assert_eq!(ends.len(), 2, "{ends:?}");
         for (end, expected) in ends.iter().zip(expected) {
             assert!(
@@ -1152,5 +1170,42 @@ mod tests {
                 "{ends:?} {expected:?}"
             );
         }
+    }
+
+    #[gpui::test]
+    fn 円は既定で_48dp_の大きさに描く(cx: &mut TestAppContext) {
+        let ends = circular_ends(cx, Progress::Determinate(0.5), false);
+        // 割合 0.5 は波打つ範囲のため、振れ幅 1 の形の両端に丸い端を描く
+        let shapes = CircularShapes::new(48.0, 48.0, 4.0, 15.0);
+        let expected = circular_paths(&shapes, 48.0, 48.0, 4.0, 4.0, 4.0, 1.0, 0.5, 0.0, true);
+        assert_ends(
+            &ends,
+            [
+                expected.progress[0],
+                *expected.progress.last().expect("線を描くこと"),
+            ],
+        );
+    }
+
+    /// 動きを減らす設定では、不確定の動きの周期の始まりで止める。
+    /// Compose の不確定の円は、回転 0 と基準の 90 度で 3 時の位置から、一周の 10% の弧を描く
+    #[gpui::test]
+    fn 動きを減らす不確定の円は_3_時の位置から最小の弧を描く(
+        cx: &mut TestAppContext,
+    ) {
+        let ends = circular_ends(cx, Progress::Indeterminate, true);
+        let shapes = CircularShapes::new(48.0, 48.0, 4.0, 15.0);
+        let expected = circular_paths(&shapes, 48.0, 48.0, 4.0, 4.0, 4.0, 1.0, 0.1, 0.0, false);
+        // 12 時から始まる形を、要素の中心のまわりに時計回りに 90 度回す
+        let rotate = |(x, y): (f32, f32)| (24.0 - (y - 24.0), 24.0 + (x - 24.0));
+        let first = rotate(expected.progress[0]);
+        assert!(first.0 > 40.0 && (first.1 - 24.0).abs() < 0.5, "{first:?}");
+        assert_ends(
+            &ends,
+            [
+                first,
+                rotate(*expected.progress.last().expect("線を描くこと")),
+            ],
+        );
     }
 }

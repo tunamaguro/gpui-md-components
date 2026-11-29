@@ -264,6 +264,7 @@ pub(crate) struct CornerRounding {
 }
 
 impl CornerRounding {
+    #[cfg(any(test, feature = "loading-indicator"))]
     pub(crate) const UNROUNDED: Self = Self::new(0.0, 0.0);
 
     pub(crate) const fn new(radius: f32, smoothing: f32) -> Self {
@@ -463,6 +464,7 @@ impl RoundedPolygon {
         Self::from_vertices(&vertices, Point::default())
     }
 
+    #[cfg(any(test, feature = "progress-indicator"))]
     pub(crate) fn cubics(&self) -> &[Cubic] {
         &self.cubics
     }

@@ -46,6 +46,5 @@ pub const CIRCULAR_STAR_ROUNDING: (f32, f32) = (0.35, 0.4);
 /// 円の波を作る星形の内側の頂点の丸めの半径と smoothing (`CircularShapes.update` の `innerRounding`)
 pub const CIRCULAR_STAR_INNER_ROUNDING: (f32, f32) = (0.5, 0.0);
 
-/// 不確定の円の回転に加える角度 (度) (`CircularIndeterminateBaseRotation`)。
-/// 円の波は 12 時の位置から始まる形を回すため、3 時の位置から始まる平らな円と同じ位置にそろえる
+/// 不確定の円の回転に加える角度 (度) (`CircularIndeterminateBaseRotation`)
 pub const CIRCULAR_INDETERMINATE_BASE_ROTATION_DEGREES: f32 = 90.0;
