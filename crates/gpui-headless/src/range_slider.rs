@@ -194,6 +194,7 @@ impl RangeSlider {
     /// `start` を始まりのつまみの、`end` を終わりのつまみのフォーカスとして使う
     ///
     /// 呼び出し側からフォーカスの移動や判定ができる。どちらも Tab で到達できるように設定される。
+    /// 始まり・終わりの順に Tab で到達させるには、2 つに同じ `tab_index` を設定すること。
     /// 指定しない場合は部品が内部でフォーカスを持つ
     pub fn track_focus(mut self, start: &FocusHandle, end: &FocusHandle) -> Self {
         self.focus_handles = Some((start.clone(), end.clone()));
@@ -240,14 +241,21 @@ impl RenderOnce for RangeSlider {
         // `value` の隣の段階の値。`up` なら大きい方。段階が無ければ矢印キーで増減する量だけ動かす
         let neighbor = move |value: f32, up: bool| match scale.step {
             Some(step) => {
-                // 段階に乗らない値 (相手のつまみの値など) からは、間にある段階の値へ動かす
-                let index = (value - scale.start) / step;
-                let index = if up {
-                    (index + 1e-4).floor() + 1.0
+                // 段階の値は `start + step * 番号` で求め、今の値とそのまま比べる。
+                // 段階に乗る値は同じ式で求めた値と等しく、段階に乗らない値 (相手のつまみの値など) からは間にある段階の値へ動かす。
+                // 浮動小数点の誤差で番号の見当がずれても選べるよう、前後 2 つずつの番号を比べる
+                let guess = ((value - scale.start) / step).floor();
+                let candidates =
+                    (-2..=2).map(|offset| scale.start + step * (guess + offset as f32));
+                if up {
+                    candidates
+                        .filter(|candidate| *candidate > value)
+                        .fold(scale.end, f32::min)
                 } else {
-                    (index - 1e-4).ceil() - 1.0
-                };
-                scale.start + step * index
+                    candidates
+                        .filter(|candidate| *candidate < value)
+                        .fold(scale.start, f32::max)
+                }
             }
             None => {
                 value
@@ -493,12 +501,14 @@ impl RenderOnce for RangeSlider {
                       bounds: Bounds<Pixels>,
                       window: &mut Window,
                       cx: &mut App| {
-                    // 向きを決めずに離したときは、押した位置から離した位置の向きでつまみを選び、離した位置へ動かす
+                    // 向きを決めずに離したときは、離した位置が始まりのつまみより左なら始まり、
+                    // 終わりのつまみより右なら終わりのつまみを選び、離した位置へ動かす
+                    let (start_x, end_x) = (position_of(bounds, low), position_of(bounds, high));
                     let undecided = drag.update(cx, |drag, _| {
-                        let from = drag.undecided_from.take()?;
-                        let thumb = if position.x < from {
+                        drag.undecided_from.take()?;
+                        let thumb = if position.x < start_x {
                             RangeSliderThumb::Start
-                        } else if position.x > from {
+                        } else if position.x > end_x {
                             RangeSliderThumb::End
                         } else {
                             drag.thumb?
@@ -894,6 +904,41 @@ mod tests {
         cx.simulate_mouse_up(at(52.0), MouseButton::Left, Modifiers::none());
         assert_eq!(changes(&view, cx), vec![50.0..=52.0]);
         assert_eq!(focused(&view, cx), Some(RangeSliderThumb::End));
+    }
+
+    /// 範囲 10000〜10001 を 100 等分した段階の値は f32 で誤差を持つが、段階に乗る値からは 1 段階ずつ動かす
+    #[gpui::test]
+    fn 誤差を持つ段階の値からも矢印キーで隣の段階へ動かす(
+        cx: &mut TestAppContext,
+    ) {
+        let step = 1.0 / 100.0;
+        let value = |index: f32| 10000.0 + step * index;
+        let (view, cx) = setup(cx, value(3.0)..=value(75.0), Some(step));
+        view.update(cx, |view, cx| {
+            view.range = 10000.0..=10001.0;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let start = view.read_with(cx, |view, _| view.start_focus.clone());
+        cx.update(|window, cx| window.focus(&start, cx));
+        cx.simulate_keystrokes("left right");
+        assert_eq!(
+            changes(&view, cx),
+            vec![value(2.0)..=value(75.0), value(3.0)..=value(75.0)]
+        );
+    }
+
+    #[gpui::test]
+    fn 重なったつまみの近くで押して同じ側で離すとその側のつまみを動かす(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = setup(cx, 50.0..=50.0, None);
+        // 中心の 4px 左で押し、右へ 3px 動かして中心の 1px 左 (値 49.5) で離す
+        cx.simulate_mouse_down(at(48.0), MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(at(49.5), MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(at(49.5), MouseButton::Left, Modifiers::none());
+        assert_eq!(changes(&view, cx), vec![49.5..=50.0]);
+        assert_eq!(focused(&view, cx), Some(RangeSliderThumb::Start));
     }
 
     #[gpui::test]
