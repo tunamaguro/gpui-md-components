@@ -16,6 +16,7 @@ use gpui::{
 };
 use gpui_headless::button::Button as HeadlessButton;
 use gpui_headless::disclosure::DisclosurePanel;
+use gpui_headless::scroll_area::ScrollArea;
 use md3_icons::StyledIcon;
 use md3_theme::md3_tokens::component::fab_menu_baseline as tokens;
 use md3_theme::md3_tokens::typography::TypeScale;
@@ -38,17 +39,19 @@ type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 /// 開いている間は Primary の丸い FAB に閉じるアイコンを描く。項目は PrimaryContainer の丸い容器にアイコンとラベルを並べる。
 /// メニューは左右と下に 16 dp の余白を持ち、置いた場所の右下に置くことを想定する。項目の出入りと開閉ボタンの変形は動かさずに切り替える。
 /// メニューの高さは親の高さまでで、項目が収まらない場合は項目の列が縦にスクロールし、開閉ボタンは常に表示する。
-/// フォーカスが表示範囲の外の項目に移っても、項目の列はスクロールしない。
-/// 支援技術から表示範囲の外の項目を押すと、項目の位置にある別の要素 (開閉ボタンなど) が押されることがある。
+/// 項目にフォーカスが移ると、その項目が見えるよう項目の列をスクロールする。
+/// 項目が収まらない間は、項目の列が Tab で到達できる要素になり、フォーカス中は上下の矢印キー・Page Up・Page Down・
+/// Home・End でスクロールする。キーボードでフォーカスした間は、項目の列の内側にフォーカスリングを描く。
 /// 開いているかどうかは呼び出し側が持ち、[`FabMenu::new`] に毎回渡す。
 /// 開閉は [`FabMenu::on_toggle`] で求め、項目を押しても閉じないため、閉じるには項目のハンドラで状態を更新すること
 ///
 /// - 開閉ボタンのマウスのクリック・フォーカス中の Enter と Space で、開閉を求める
-/// - Tab の順は、開閉ボタン、上の項目から下の項目の順になる
+/// - Tab の順は、開閉ボタン、(項目が収まらない間は項目の列、) 上の項目から下の項目の順になる
 /// - 項目にフォーカスがあるまま閉じると、開閉ボタンへフォーカスを移す。項目が消えてもフォーカスを失わない
 ///
 /// 支援技術には、開閉ボタンが [`FabMenu::new`] の `label` を名前とする role `button` と、開いているかの状態 (expanded) として公開される。
 /// 項目は、ラベルを名前とする role `button` として公開される。
+/// 項目の列は、開閉ボタンと同じ名前の `scroll view` として公開される。
 /// [`Styled`] で指定したスタイルはメニューの外側の箱に付く
 #[derive(IntoElement)]
 pub struct FabMenu {
@@ -122,6 +125,11 @@ impl RenderOnce for FabMenu {
             util::keyed_focus_handle(&toggle_id, window, cx)
         });
         let expanded = self.expanded;
+        let scroll_focus = window.with_element_namespace(self.id.clone(), |window| {
+            util::keyed_focus_handle(&ElementId::from("scroll"), window, cx)
+        });
+        let scroll_focus_visible = gpui_headless::is_focus_visible(&scroll_focus, window, cx);
+        let menu_label = self.label.clone();
         let toggle = Fab::new(
             toggle_id,
             if expanded {
@@ -204,14 +212,34 @@ impl RenderOnce for FabMenu {
         });
 
         let panel = DisclosurePanel::new("items", expanded, &toggle_focus)
+            .relative()
             .flex()
             .flex_col()
             .items_end()
             .min_h_0()
-            .overflow_y_scroll()
             // 項目の列の左右の余白の分だけ広げ、項目の右端を開閉ボタンの右端に揃える
             .mx(-ring_outset)
-            .children(items);
+            .when(expanded, |this| {
+                this.child(
+                    ScrollArea::new("scroll")
+                        .aria_label(menu_label)
+                        .track_focus(&scroll_focus)
+                        .min_h_0()
+                        .children(items),
+                )
+            })
+            .when(scroll_focus_visible, |this| {
+                this.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .right_0()
+                        .bottom_0()
+                        .border(dp(focus_ring::WIDTH))
+                        .border_color(theme.color(focus_ring::COLOR)),
+                )
+            });
         // 開閉ボタンを先に置き、Tab の順を開閉ボタン、上の項目の順にする。見た目は逆順に並べて開閉ボタンを下にする
         let mut menu = div()
             .id(self.id)
@@ -280,6 +308,8 @@ mod tests {
     struct MenuView {
         expanded: bool,
         clicked: Rc<RefCell<Vec<&'static str>>>,
+        /// 2 つの項目の後に加える項目の数
+        extra: usize,
     }
 
     impl Render for MenuView {
@@ -300,7 +330,17 @@ mod tests {
                         cx.notify();
                     }))
                     .item(item("first", self.clicked.clone()))
-                    .item(item("second", self.clicked.clone())),
+                    .item(item("second", self.clicked.clone()))
+                    .map(|mut menu| {
+                        for index in 0..self.extra {
+                            menu = menu.item(FabMenuItem::new(
+                                ("extra", index),
+                                md3_icons::EDIT,
+                                "Extra",
+                            ));
+                        }
+                        menu
+                    }),
             )
         }
     }
@@ -312,6 +352,7 @@ mod tests {
             MenuView {
                 expanded: false,
                 clicked: Rc::default(),
+                extra: 0,
             }
         });
         cx.update(|window, _| window.activate_window());
@@ -454,6 +495,41 @@ mod tests {
         assert_eq!(
             *view.read_with(cx, |view, _| view.clicked.clone()).borrow(),
             vec![("left", "edit"), ("left", "edit"), ("right", "edit")]
+        );
+    }
+
+    #[gpui::test]
+    fn 項目が収まらないとき_tabでフォーカスした項目が見えるよう項目の列をスクロールする(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = setup(cx);
+        view.update(cx, |view, cx| {
+            view.extra = 30;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let height = cx.update(|window, _| f32::from(window.viewport_size().height));
+        press(cx, "tab");
+        press(cx, "enter");
+        // 開閉ボタンから、項目の列、32 個の項目を順に進み、最後の項目にフォーカスする
+        for _ in 0..33 {
+            press(cx, "tab");
+        }
+        // スクロールは描画をまたいで反映される
+        for _ in 0..3 {
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+        }
+        let quads = item_quads(cx);
+        let toggle_top = height - 16.0 - 56.0;
+        let (_, y, _, h) = *quads.last().expect("項目を描くこと");
+        // 項目は表示範囲 (開閉ボタンの上端まで) に収め、項目の列の下の余白は表示範囲の外に残る
+        assert_eq!(
+            y + h,
+            toggle_top,
+            "最後の項目を表示範囲の下端に揃えて描くこと: {quads:?}"
         );
     }
 }

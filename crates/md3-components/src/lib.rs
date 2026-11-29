@@ -138,6 +138,7 @@ mod tooltip;
     feature = "card",
     feature = "checkbox",
     feature = "chip",
+    feature = "dialog",
     feature = "fab",
     feature = "full-screen-dialog",
     feature = "list",

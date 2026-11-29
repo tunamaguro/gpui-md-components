@@ -15,17 +15,20 @@
 //! MD3 の Basic dialog
 
 use gpui::{
-    AnyElement, App, ElementId, FocusHandle, InteractiveElement, IntoElement, ParentElement,
-    Refineable, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div,
-    prelude::FluentBuilder, relative, svg,
+    AnyElement, App, ElementId, FocusHandle, IntoElement, ParentElement, Refineable, RenderOnce,
+    SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
+    relative, svg,
 };
 use gpui_headless::dialog::Dialog as HeadlessDialog;
 pub use gpui_headless::dialog::{DialogKind, DismissReason};
+use gpui_headless::scroll_area::ScrollArea;
 use md3_icons::StyledIcon;
 
 use crate::shape::Shaped;
+use crate::util;
 use md3_theme::md3_color::ColorRole;
 use md3_theme::md3_tokens::component::dialog;
+use md3_theme::md3_tokens::focus_ring;
 use md3_theme::md3_tokens::supplement;
 use md3_theme::{SharedTheme, ThemeExt, dp};
 
@@ -40,6 +43,12 @@ type DismissHandler = Box<dyn Fn(&DismissReason, &mut Window, &mut App)>;
 /// 上から、アイコン、見出し、本文 ([`Dialog::supporting_text`] と子の内容)、ボタンを並べる。
 /// 幅は内容に合わせて 280dp から 560dp にし、ウィンドウに収まらない本文は縦にスクロールする
 ///
+/// - 本文の中の要素にキーボードでフォーカスが移ると、その要素が見えるよう本文をスクロールする。
+///   対象は `gpui_headless::scroll_area::ScrollArea` の表示範囲に収める要素 (`scroll_into_view_on_focus` を置いた要素) で、
+///   本文との間に `gpui::deferred` で遅らせて描く要素が無いもの
+/// - 本文が収まらない間は、本文の領域が Tab で到達できる要素になり、フォーカス中は上下の矢印キー・Page Up・Page Down・
+///   Home・End でスクロールする。キーボードでフォーカスした間は、領域の内側にフォーカスリングを描く。
+///   支援技術には、見出しか [`Dialog::aria_label`] を名前とする `scroll view` として公開される
 /// - 開いたとき、[`Dialog::initial_focus`] の要素か、ダイアログの中で Tab で到達できる最初の要素にフォーカスを移す。
 ///   Tab の順は、確定するボタン、閉じるボタンの順になる
 /// - Tab と Shift+Tab は、ダイアログの中だけを巡る
@@ -170,7 +179,8 @@ impl ParentElement for Dialog {
 }
 
 impl RenderOnce for Dialog {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let id = self.id.clone();
         let mut headless = HeadlessDialog::new(self.id, self.open).kind(self.kind);
         if let Some(handler) = self.on_dismiss {
             headless = headless.on_dismiss(handler);
@@ -183,7 +193,8 @@ impl RenderOnce for Dialog {
         }
 
         let theme = self.theme.unwrap_or_else(|| cx.md3_theme().clone());
-        if let Some(label) = self.aria_label.or_else(|| self.headline.clone()) {
+        let label = self.aria_label.or_else(|| self.headline.clone());
+        if let Some(label) = label.clone() {
             headless = headless.aria_label(label);
         }
         if self.kind == DialogKind::Alert
@@ -258,13 +269,14 @@ impl RenderOnce for Dialog {
             headless = headless.child(element.child(gpui::text!(id = "headline", headline)));
         }
         if self.supporting_text.is_some() || !self.children.is_empty() {
+            let content_focus = util::keyed_focus_handle(&(id, "content").into(), window, cx);
+            let content_focus_visible = gpui_headless::is_focus_visible(&content_focus, window, cx);
             // Compose は本文を残りの高さまで縮める。Material Web と同じく、収まらない分はスクロールする
             let mut content = div()
-                .id("content")
                 .relative()
                 .flex()
                 .flex_col()
-                .overflow_y_scroll()
+                .min_h_0()
                 .mb(dp(supplement::dialog::TEXT_BOTTOM_PADDING))
                 .text_color(theme.color(dialog::SUPPORTING_TEXT_COLOR));
             content
@@ -272,11 +284,29 @@ impl RenderOnce for Dialog {
                 .refine(&theme.text_style(dialog::SUPPORTING_TEXT_FONT));
             headless = headless.child(
                 content
-                    .children(
-                        self.supporting_text
-                            .map(|text| gpui::text!(id = "supporting-text", text)),
+                    .child(
+                        ScrollArea::new("content")
+                            .when_some(label, |this, label| this.aria_label(label))
+                            .track_focus(&content_focus)
+                            .min_h_0()
+                            .children(
+                                self.supporting_text
+                                    .map(|text| gpui::text!(id = "supporting-text", text)),
+                            )
+                            .children(self.children),
                     )
-                    .children(self.children),
+                    .when(content_focus_visible, |this| {
+                        this.child(
+                            div()
+                                .absolute()
+                                .top_0()
+                                .left_0()
+                                .right_0()
+                                .bottom_0()
+                                .border(dp(focus_ring::WIDTH))
+                                .border_color(theme.color(focus_ring::COLOR)),
+                        )
+                    }),
             );
         }
         if self.confirm_button.is_some() || self.dismiss_button.is_some() {
@@ -321,6 +351,8 @@ mod tests {
         button_width: f32,
         /// 本文の後に加える子の高さ
         content_height: f32,
+        /// 本文の末尾に置く、Tertiary で塗った高さ 20 のボタンのフォーカス
+        inner_focus: Option<FocusHandle>,
         opener_focus: FocusHandle,
         confirm_focus: FocusHandle,
         dismiss_focus: FocusHandle,
@@ -339,6 +371,15 @@ mod tests {
                 .supporting_text("This can't be undone.")
                 .when(self.content_height > 0., |this| {
                     this.child(div().flex_none().h(px(self.content_height)))
+                })
+                .when_some(self.inner_focus.clone(), |this, focus| {
+                    this.child(
+                        Button::new("inner")
+                            .track_focus(&focus)
+                            .flex_none()
+                            .h(px(20.))
+                            .bg(cx.md3_theme().color(ColorRole::Tertiary)),
+                    )
                 })
                 .confirm_button(
                     Button::new("confirm")
@@ -388,6 +429,7 @@ mod tests {
                 icon: false,
                 button_width: 100.,
                 content_height: 0.,
+                inner_focus: None,
                 opener_focus: cx.focus_handle(),
                 confirm_focus: cx.focus_handle(),
                 dismiss_focus: cx.focus_handle(),
@@ -557,5 +599,42 @@ mod tests {
         assert!(view.read_with(cx, |view, _| view.open));
         cx.simulate_click(point(px(100.), px(500.)), Modifiers::none());
         assert!(!view.read_with(cx, |view, _| view.open));
+    }
+
+    #[gpui::test]
+    fn 本文の中の要素にtabでフォーカスが移ると_その要素が見えるよう本文をスクロールする(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = add_view(cx);
+        let inner = cx.update(|_, cx| cx.focus_handle());
+        update(&view, cx, |view| {
+            view.content_height = 1000.;
+            view.inner_focus = Some(inner.clone());
+            view.open = true;
+        });
+        // 開いた直後は、収まらない本文の領域かその中のボタンにフォーカスがある
+        for _ in 0..2 {
+            if cx.update(|window, _| inner.is_focused(window)) {
+                break;
+            }
+            cx.simulate_keystrokes("tab");
+            cx.run_until_parked();
+        }
+        assert!(cx.update(|window, _| inner.is_focused(window)));
+        // スクロールは描画をまたいで反映される
+        for _ in 0..3 {
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+        }
+        let tertiary = color(cx, ColorRole::Tertiary);
+        let rects = filled(cx, tertiary);
+        assert_eq!(rects.len(), 1, "本文の末尾のボタンを描くこと: {rects:?}");
+        let ((_, y, _, height), _) = rects[0];
+        assert!(
+            y >= 0. && y + height <= 600.,
+            "本文の末尾のボタンがウィンドウの中に見えること: {rects:?}"
+        );
     }
 }
