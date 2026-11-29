@@ -467,7 +467,6 @@ mod tests {
             let height = window.viewport_size().height * 2.0;
             let children = [
                 div()
-                    .flex_none()
                     .h(height)
                     .bg(cx.md3_theme().color(ColorRole::Primary))
                     .into_any_element(),
@@ -530,6 +529,20 @@ mod tests {
                 vec![(0.0, height * 2.0)],
                 "内容は縮めないこと (modal: {modal})"
             );
+            let container = cx.update(|_, cx| {
+                cx.md3_theme()
+                    .color(if modal {
+                        tokens::DOCKED_MODAL_CONTAINER_COLOR
+                    } else {
+                        tokens::DOCKED_STANDARD_CONTAINER_COLOR
+                    })
+                    .into()
+            });
+            assert_eq!(
+                vertical(cx, container),
+                vec![(0.0, height)],
+                "シートはウィンドウの高さで止まること (modal: {modal})"
+            );
             let button = view.read_with(cx, |view, _| view.button.clone());
             cx.update(|window, cx| window.focus(&button, cx));
             cx.run_until_parked();
@@ -546,7 +559,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn 狭いウィンドウではシートをウィンドウの幅に収め_標準のシートの左端に区切り線を引く(
+    fn 狭いウィンドウではシートの幅をウィンドウの幅までにし_標準のシートの左端に区切り線を引く(
         cx: &mut TestAppContext,
     ) {
         let (view, cx) = setup(cx);
