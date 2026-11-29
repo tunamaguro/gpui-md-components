@@ -96,7 +96,8 @@ impl FullScreenDialog {
 
     /// バーの右端に、内容を確定して閉じるボタンとして `button` を置く。Text button を置くこと
     ///
-    /// バーは `button` を折り返さず縮めないため、狭いウィンドウでも収まる短いラベル (Save など) にすること
+    /// バーは `button` を折り返さず縮めないため、短いラベル (Save など) にすること。閉じるボタン (置いた場合)、
+    /// ラベルを含む `button` の幅、バーの左右の余白を足した幅が、アプリが対応する最も狭いウィンドウの幅に収まるようにすること
     pub fn confirm_button(mut self, button: impl IntoElement) -> Self {
         self.confirm_button = Some(button.into_any_element());
         self
@@ -415,8 +416,37 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         let (_view, cx) = setup(cx, 2000.);
-        cx.simulate_keystrokes("tab tab");
         let width = cx.update(|window, _| window.viewport_size().width / px(1.));
+        let area_ring = (0., 64., width, 1080. - 64.);
+        cx.simulate_keystrokes("tab");
+        assert!(
+            !rings(cx).contains(&area_ring),
+            "内容の領域にフォーカスが入る前はリングを描かないこと"
+        );
+        cx.simulate_keystrokes("tab");
+        assert_eq!(rings(cx), [area_ring], "内容の領域の内側にリングを描くこと");
+        press(cx, "end");
+        assert_eq!(content(cx), Some((0., 64. - (2040. - 1016.))));
+        assert!(
+            quads(cx, ColorRole::SurfaceContainer).contains(&(0., 0., width, 64.)),
+            "スクロールするとバーをスクロール中の色で塗ること"
+        );
+        press(cx, "home");
+        assert_eq!(content(cx), Some((0., 64.)));
+        assert!(
+            quads(cx, ColorRole::SurfaceContainer).is_empty()
+                && quads(cx, ColorRole::Surface).contains(&(0., 0., width, 64.)),
+            "先頭に戻るとバーを Surface に戻すこと"
+        );
+        cx.simulate_keystrokes("tab");
+        assert!(
+            !rings(cx).contains(&area_ring),
+            "内容の領域からフォーカスが出るとリングを描かないこと"
+        );
+    }
+
+    /// フォーカスリングの色で枠を描いた矩形 (x, y, 幅, 高さ)
+    fn rings(cx: &mut VisualTestContext) -> Vec<(f32, f32, f32, f32)> {
         // painted_quads は同じ範囲のリングを複数返すことがあるため、重複を除いて比べる
         let mut ring = cx.update(|window, cx| {
             let scale = window.scale_factor();
@@ -437,19 +467,7 @@ mod tests {
                 .collect::<Vec<_>>()
         });
         ring.dedup();
-        assert_eq!(
-            ring,
-            [(0., 64., width, 1080. - 64.)],
-            "内容の領域の内側にリングを描くこと"
-        );
-        press(cx, "end");
-        assert_eq!(content(cx), Some((0., 64. - (2040. - 1016.))));
-        assert!(
-            quads(cx, ColorRole::SurfaceContainer).contains(&(0., 0., width, 64.)),
-            "スクロールするとバーをスクロール中の色で塗ること"
-        );
-        press(cx, "home");
-        assert_eq!(content(cx), Some((0., 64.)));
+        ring
     }
 
     #[gpui::test]
