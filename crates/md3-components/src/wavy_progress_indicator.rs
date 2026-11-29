@@ -1,9 +1,13 @@
 // 寸法・色・波の形・線と線路の位置の計算・振れ幅の変化は Jetpack Compose Material 3 から移植している
 // (https://android.googlesource.com/platform/frameworks/support)
 // Source: compose/material3/material3/src/commonMain/kotlin/androidx/compose/material3/WavyProgressIndicator.kt
-//         (`LinearWavyProgressIndicator`、`WavyProgressIndicatorDefaults`)
+//         (`LinearWavyProgressIndicator`、`CircularWavyProgressIndicator`、`WavyProgressIndicatorDefaults`)
 //         compose/material3/material3/src/commonMain/kotlin/androidx/compose/material3/internal/LinearWavyProgressModifiers.kt
 //         (`LinearWavyProgressNode`、`LinearProgressDrawingCache`、`drawStopIndicator`)
+//         compose/material3/material3/src/commonMain/kotlin/androidx/compose/material3/internal/CircularWavyProgressModifiers.kt
+//         (`CircularWavyProgressNode`、`CircularProgressDrawingCache`、`CircularShapes`)
+//         compose/material3/material3/src/commonMain/kotlin/androidx/compose/material3/internal/ShapeUtil.kt
+//         (`pathFromCubics`)
 //         @ 2a941dd11aabd9bb7d2016ed159764b220117c20
 // Copyright 2024 The Android Open Source Project. Licensed under the Apache License, Version 2.0.
 // Copyright 2025 The Android Open Source Project. Licensed under the Apache License, Version 2.0.
@@ -20,27 +24,33 @@ use gpui::{
 };
 use gpui_headless::progress::{Progress as HeadlessProgress, ProgressBar};
 
-use crate::progress_indicator::linear_indeterminate_lines;
-use crate::{Progress, ProgressIndicatorColors};
-use md3_theme::md3_tokens::component::{linear_progress_indicator, progress_indicator};
+use crate::progress_indicator::{circular_indeterminate, linear_indeterminate_lines};
+use crate::shapes::{self, CornerRounding, Morph, RoundedPolygon};
+use crate::{Progress, ProgressIndicatorColors, ProgressIndicatorVariant};
+use md3_theme::md3_tokens::component::{
+    circular_progress_indicator, linear_progress_indicator, progress_indicator,
+};
 use md3_theme::md3_tokens::supplement::progress_indicator as supplement;
 use md3_theme::md3_tokens::supplement::wavy_progress_indicator as wavy;
 use md3_theme::{SharedTheme, ThemeExt, dp, easing};
 
-/// MD3 Expressive の波打つ直線の進捗インジケーター
+/// MD3 Expressive の波打つ進捗インジケーター
 ///
 /// 処理の進み具合か、終わるまで待つ必要があることを、波打つ線で示す。
 /// 支援技術には role `progressbar` として公開され、進み具合が分かるときは割合を 0〜100 の値として公開する。
 /// フォーカスも操作も持たない。アクセシブルな名前は [`WavyProgressIndicator::aria_label`] で与えること
 ///
-/// 既定の大きさは 240×10dp で、高さは波の振れ幅を含む。線の太さは高さによらず 4dp。
-/// [`Styled`] で指定したスタイルはインジケーターの箱に付き、既定の大きさより優先する。
-/// 波は高さから線の太さを引いた分だけ上下に振れる
+/// 線の太さは大きさによらず 4dp。[`Styled`] で指定したスタイルはインジケーターの箱に付き、既定の大きさより優先する
+///
+/// - 直線 ([`ProgressIndicatorVariant::Linear`]) の既定の大きさは 240×10dp で、高さは波の振れ幅を含む。
+///   波は高さから線の太さを引いた分だけ上下に振れる
+/// - 円 ([`ProgressIndicatorVariant::Circular`]) の既定の大きさは 48×48dp で、幅と高さを同じにすること。
+///   12 時の位置から時計回りに進み、波は線路の円から内側へ振れる。波の数は円周を 15dp で割って丸めた数 (5 以上)
 ///
 /// - 進み具合が分かるときは、進んだ割合が 0.1 を超えて 0.95 未満の間だけ波打ち、それ以外は平らな線になる。
 ///   平らな線と波の間は 0.5 秒かけて振れ幅を変える。最初に描いたときは変えずにその形で描く
-/// - 進み具合が分からないときは、常に波打つ 2 本の線が左から右へ流れる
-/// - 波打つ間は、波が 1 秒に 1 波長の速さで右から左へ流れる
+/// - 進み具合が分からないときは、常に波打つ。直線は 2 本の線が左から右へ流れ、円は弧が伸び縮みしながら回る
+/// - 波打つ間は、波が 1 秒に 1 波長の速さで流れる。直線は右から左へ、円は反時計回りに流れる
 ///
 /// モーション低減の設定 ([`App::reduce_motion`]) では、波は流れず、振れ幅もすぐに変わる。
 /// 進み具合が分からないときは、線の位置が変わらない 1 枚の絵になる
@@ -48,6 +58,7 @@ use md3_theme::{SharedTheme, ThemeExt, dp, easing};
 pub struct WavyProgressIndicator {
     id: ElementId,
     progress: Progress,
+    variant: ProgressIndicatorVariant,
     colors: ProgressIndicatorColors,
     style: StyleRefinement,
     aria_label: Option<SharedString>,
@@ -55,18 +66,25 @@ pub struct WavyProgressIndicator {
 }
 
 impl WavyProgressIndicator {
-    /// `progress` を表す波打つ直線の進捗インジケーターを作る
+    /// `progress` を表す [`ProgressIndicatorVariant::Linear`] の波打つ進捗インジケーターを作る
     ///
     /// `id` は同じ親の中で一意にし、描画のたびに同じ値を渡すこと。波の流れと振れ幅の変化は `id` ごとに続く
     pub fn new(id: impl Into<ElementId>, progress: Progress) -> Self {
         Self {
             id: id.into(),
             progress,
+            variant: ProgressIndicatorVariant::default(),
             colors: ProgressIndicatorColors::default(),
             style: StyleRefinement::default(),
             aria_label: None,
             theme: None,
         }
+    }
+
+    /// 形を設定する
+    pub fn variant(mut self, variant: ProgressIndicatorVariant) -> Self {
+        self.variant = variant;
+        self
     }
 
     /// 既定の色を `colors` で上書きする
@@ -179,6 +197,42 @@ impl RenderOnce for WavyProgressIndicator {
             window.request_animation_frame();
         }
 
+        let mut bar = ProgressBar::new(self.id, self.progress.into())
+            .relative()
+            .flex_none()
+            .when_some(self.aria_label, |this, label| this.aria_label(label));
+        if self.variant == ProgressIndicatorVariant::Circular {
+            bar = bar.size(dp(circular_progress_indicator::WAVE_SIZE));
+            bar.style().refine(&self.style);
+            let frame = CircularFrame {
+                fraction,
+                time: if reduce_motion {
+                    Duration::ZERO
+                } else {
+                    Duration::from_nanos(
+                        (elapsed.as_nanos()
+                            % supplement::CIRCULAR_INDETERMINATE_DURATION.as_nanos())
+                            as u64,
+                    )
+                },
+                amplitude,
+                // 波が流れる速さは頂点の数で決まるため、大きさが分かる描画のときに求める
+                elapsed: (!reduce_motion && amplitude > 0.0).then_some(elapsed),
+                indicator,
+                track,
+            };
+            return bar.child(
+                canvas(
+                    |_, _, _| {},
+                    move |bounds, (), window, _| frame.paint(bounds, window),
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full(),
+            );
+        }
+
         let (fractions, wavelength) = match fraction {
             Some(fraction) => (
                 vec![0.0, fraction],
@@ -213,12 +267,9 @@ impl RenderOnce for WavyProgressIndicator {
             track,
         };
 
-        let mut bar = ProgressBar::new(self.id, self.progress.into())
-            .relative()
-            .flex_none()
+        bar = bar
             .w(dp(supplement::LINEAR_WIDTH))
-            .h(dp(linear_progress_indicator::WAVE_HEIGHT))
-            .when_some(self.aria_label, |this, label| this.aria_label(label));
+            .h(dp(linear_progress_indicator::WAVE_HEIGHT));
         bar.style().refine(&self.style);
         bar.child(
             canvas(
@@ -457,6 +508,316 @@ fn stop_indicator(
     (size > 0.0).then_some((x, size))
 }
 
+/// 円の 1 回の描画で描く状態
+struct CircularFrame {
+    /// 進み具合が分かるときの、0.0〜1.0 に収めた進んだ割合
+    fraction: Option<f32>,
+    /// 不確定の動きの周期の始まりからの経過時間
+    time: Duration,
+    amplitude: f32,
+    /// 波を流すときの、流し始めからの経過時間
+    elapsed: Option<Duration>,
+    indicator: Hsla,
+    track: Hsla,
+}
+
+impl CircularFrame {
+    fn paint(&self, bounds: Bounds<Pixels>, window: &mut Window) {
+        let width = f32::from(bounds.size.width);
+        let height = f32::from(bounds.size.height);
+        let stroke = dp_value(circular_progress_indicator::ACTIVE_THICKNESS);
+        let track_stroke = dp_value(circular_progress_indicator::TRACK_THICKNESS);
+        let shapes = CircularShapes::new(
+            width,
+            height,
+            stroke,
+            dp_value(circular_progress_indicator::ACTIVE_WAVE_WAVELENGTH),
+        );
+        let (end, rotation) = match self.fraction {
+            Some(fraction) => (fraction, 0.0),
+            None => {
+                let (rotation, progress) = circular_indeterminate(self.time);
+                // 回転は 3 時の位置を 0 とする角度で、円の波の形は 12 時の位置から始まるため基準の角度を足す
+                (
+                    progress,
+                    rotation + wavy::CIRCULAR_INDETERMINATE_BASE_ROTATION_DEGREES,
+                )
+            }
+        };
+        // 頂点ごとに 1 波長あるため、1 周流れるのに頂点の数だけ周期がかかる
+        let offset = self.elapsed.map_or(0.0, |elapsed| {
+            let period = wavy::WAVE_PERIOD.as_nanos() * shapes.vertices as u128;
+            (elapsed.as_nanos() % period) as f32 / period as f32
+        });
+        let paths = circular_paths(
+            &shapes,
+            width,
+            height,
+            stroke,
+            track_stroke,
+            dp_value(circular_progress_indicator::TRACK_ACTIVE_SPACE),
+            self.amplitude,
+            end,
+            offset,
+            self.elapsed.is_some(),
+        );
+        let center = (width / 2.0, height / 2.0);
+        let (sin, cos) = rotation.to_radians().sin_cos();
+        let place = |(x, y): (f32, f32)| {
+            let (dx, dy) = (x - center.0, y - center.1);
+            bounds.origin
+                + point(
+                    px(center.0 + dx * cos - dy * sin),
+                    px(center.1 + dx * sin + dy * cos),
+                )
+        };
+        for (points, thickness, color) in [
+            (&paths.track, track_stroke, self.track),
+            (&paths.progress, stroke, self.indicator),
+        ] {
+            let (Some(&first), Some(&last)) = (points.first(), points.last()) else {
+                continue;
+            };
+            if points.len() > 1 {
+                let mut builder = PathBuilder::stroke(px(thickness));
+                builder.move_to(place(first));
+                for &p in &points[1..] {
+                    builder.line_to(place(p));
+                }
+                if let Ok(path) = builder.build() {
+                    window.paint_path(path, color);
+                }
+            }
+            // PathBuilder の線の端は平らなため、両端に丸を重ねて丸い端にする
+            let radius = thickness / 2.0;
+            for end in [first, last] {
+                let center = place(end);
+                window.paint_quad(
+                    fill(
+                        Bounds::new(
+                            center - point(px(radius), px(radius)),
+                            gpui::size(px(thickness), px(thickness)),
+                        ),
+                        color,
+                    )
+                    .corner_radii(Corners::all(px(radius))),
+                );
+            }
+        }
+    }
+}
+
+/// 円の線路と、波打つ線の元になる形 (`CircularShapes`)
+struct CircularShapes {
+    /// 頂点 (波) の数
+    vertices: usize,
+    /// 線路の円。中心が (0.5, 0.5) の 1×1 に収まる
+    track: RoundedPolygon,
+    /// 線路の円から波打つ星形への変形
+    morph: Morph,
+}
+
+impl CircularShapes {
+    /// 大きさ `width`×`height`、線の太さ `stroke` の要素に、波長 `wavelength` の波を作る
+    fn new(width: f32, height: f32, stroke: f32, wavelength: f32) -> Self {
+        // 線の中心を通る円の周を波長で割った数を頂点の数にする
+        let radius = width.min(height) / 2.0 - stroke / 2.0;
+        let vertices = ((2.0 * std::f32::consts::PI * radius / wavelength).round() as usize)
+            .max(wavy::CIRCULAR_MIN_VERTEX_COUNT);
+        let track = RoundedPolygon::circle(vertices).normalized();
+        let rounding = |(radius, smoothing): (f32, f32)| CornerRounding::new(radius, smoothing);
+        let star = RoundedPolygon::star(
+            vertices,
+            wavy::CIRCULAR_STAR_INNER_RADIUS,
+            rounding(wavy::CIRCULAR_STAR_ROUNDING),
+            rounding(wavy::CIRCULAR_STAR_INNER_ROUNDING),
+        )
+        .normalized();
+        let morph = Morph::new(&track, &star);
+        Self {
+            vertices,
+            track,
+            morph,
+        }
+    }
+}
+
+/// 円の線路と進んだ部分の線を、要素の座標の点の並びで表したもの
+struct CircularPaths {
+    track: Vec<(f32, f32)>,
+    progress: Vec<(f32, f32)>,
+}
+
+/// `cubics` の閉じた形を、始まりが 12 時の位置に来るよう回し、要素の大きさに合わせた点の並びにする
+/// (`pathFromCubics` と `CircularProgressDrawingCache.processPath`)
+///
+/// 形は中心 (0.5, 0.5) の 1×1 に収まること。曲線は 1 本を 16 の区間の折れ線にする。`repeat` なら形を 2 周つなげる
+fn closed_path(
+    cubics: &[shapes::Cubic],
+    width: f32,
+    height: f32,
+    stroke: f32,
+    repeat: bool,
+) -> Vec<(f32, f32)> {
+    const STEPS: usize = 16;
+    let Some(first) = cubics.first().map(|cubic| cubic.anchor0()) else {
+        return Vec::new();
+    };
+    // 始まりの点を 12 時の位置 (270 度) へ回し、線の太さを除いた大きさに広げる
+    let angle = 270f32.to_radians() - (first.y - 0.5).atan2(first.x - 0.5);
+    let (sin, cos) = angle.sin_cos();
+    let place = |p: shapes::Point| {
+        let (dx, dy) = (p.x - 0.5, p.y - 0.5);
+        (
+            (0.5 + dx * cos - dy * sin) * (width - stroke),
+            (0.5 + dx * sin + dy * cos) * (height - stroke),
+        )
+    };
+    let mut points = Vec::with_capacity(cubics.len() * STEPS * if repeat { 2 } else { 1 } + 1);
+    // 範囲は Compose の `Path.getBounds` と同じく制御点を含めて求める
+    let (mut left, mut top, mut right, mut bottom) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+    for (index, cubic) in cubics.iter().enumerate() {
+        for control in [
+            cubic.anchor0(),
+            cubic.control0(),
+            cubic.control1(),
+            cubic.anchor1(),
+        ] {
+            let (x, y) = place(control);
+            left = left.min(x);
+            top = top.min(y);
+            right = right.max(x);
+            bottom = bottom.max(y);
+        }
+        let start = if index == 0 { 0 } else { 1 };
+        for step in start..=STEPS {
+            points.push(place(cubic.point_on_curve(step as f32 / STEPS as f32)));
+        }
+    }
+    if repeat {
+        points.extend_from_within(..);
+    }
+    // 範囲の中心を要素の中心にそろえる
+    let (dx, dy) = (
+        width / 2.0 - (left + right) / 2.0,
+        height / 2.0 - (top + bottom) / 2.0,
+    );
+    for point in &mut points {
+        point.0 += dx;
+        point.1 += dy;
+    }
+    points
+}
+
+/// 閉じた折れ線 `points` (最後の点から最初の点へ戻る線を含む) の、始まりからの長さ `start` から `stop` までの部分
+///
+/// `start` が `stop` 以上なら空にする (Android の `PathMeasure.getSegment` と同じ)
+fn segment(points: &[(f32, f32)], start: f32, stop: f32) -> Vec<(f32, f32)> {
+    let mut result = Vec::new();
+    if points.len() < 2 || start >= stop {
+        return result;
+    }
+    let closing = [points[points.len() - 1], points[0]];
+    let mut travelled = 0.0;
+    for pair in points.windows(2).chain(std::iter::once(&closing[..])) {
+        let (a, b) = (pair[0], pair[1]);
+        let length = ((b.0 - a.0).powi(2) + (b.1 - a.1).powi(2)).sqrt();
+        let (from, to) = (travelled, travelled + length);
+        travelled = to;
+        if to < start || length == 0.0 {
+            continue;
+        }
+        if from > stop {
+            break;
+        }
+        let at = |distance: f32| {
+            let t = ((distance - from) / length).clamp(0.0, 1.0);
+            (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t)
+        };
+        if result.is_empty() {
+            result.push(at(start.max(from)));
+        }
+        result.push(at(stop.min(to)));
+    }
+    result
+}
+
+/// 閉じた折れ線の長さ (最後の点から最初の点へ戻る線を含む)
+fn closed_length(points: &[(f32, f32)]) -> f32 {
+    if points.len() < 2 {
+        return 0.0;
+    }
+    let closing = [points[points.len() - 1], points[0]];
+    points
+        .windows(2)
+        .chain(std::iter::once(&closing[..]))
+        .map(|pair| ((pair[1].0 - pair[0].0).powi(2) + (pair[1].1 - pair[0].1).powi(2)).sqrt())
+        .sum()
+}
+
+/// 円の線路と進んだ部分の線 (`CircularProgressDrawingCache.updateFullPaths` と `updateDrawPaths`)
+///
+/// 進んだ部分は 12 時の位置から `end` (一周に対する割合) まで、振れ幅 `amplitude` の波で描く。
+/// `motion` なら、波を `offset` (一周に対する割合) だけ流す。
+/// 線路は進んだ部分の先から 12 時の位置の手前まで、`gap` と丸い端の分を空けて描く
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Compose の updatePaths と同じ入力を受け取る"
+)]
+fn circular_paths(
+    shapes: &CircularShapes,
+    width: f32,
+    height: f32,
+    stroke: f32,
+    track_stroke: f32,
+    gap: f32,
+    amplitude: f32,
+    end: f32,
+    offset: f32,
+    motion: bool,
+) -> CircularPaths {
+    let cap = if height > width {
+        0.0
+    } else {
+        (stroke / 2.0).max(track_stroke / 2.0)
+    };
+    let full = closed_path(
+        &shapes.morph.as_cubics(amplitude),
+        width,
+        height,
+        stroke,
+        motion,
+    );
+    let full_length = closed_length(&full);
+    let length = if motion {
+        full_length / 2.0
+    } else {
+        full_length
+    };
+    let stop = end * length;
+    let spacing = stop.min(cap) * 2.0 + stop.min(gap);
+    let shift = offset * length;
+    let mut progress = segment(&full, shift, stop + shift);
+    // 流した分だけ形を戻して、波だけが流れて見えるようにする
+    let angle = -(offset * 360.0 % 360.0).to_radians();
+    if angle != 0.0 {
+        let (sin, cos) = angle.sin_cos();
+        let (cx, cy) = (width / 2.0, height / 2.0);
+        for point in &mut progress {
+            let (dx, dy) = (point.0 - cx, point.1 - cy);
+            *point = (cx + dx * cos - dy * sin, cy + dx * sin + dy * cos);
+        }
+    }
+    let track_path = closed_path(shapes.track.cubics(), width, height, stroke, false);
+    let track_length = closed_length(&track_path);
+    let track = segment(
+        &track_path,
+        end * track_length + spacing,
+        track_length - spacing,
+    );
+    CircularPaths { track, progress }
+}
+
 #[cfg(test)]
 mod tests {
     use gpui::{Context, Render, TestAppContext, VisualTestContext, div};
@@ -631,5 +992,220 @@ mod tests {
         assert_eq!(indicator_widths(cx).len(), 3);
         set_progress(&view, cx, Progress::Determinate(0.97));
         assert_eq!(indicator_widths(cx).len(), 2, "すぐに平らにすること");
+    }
+
+    fn radius(point: (f32, f32)) -> f32 {
+        ((point.0 - 24.0).powi(2) + (point.1 - 24.0).powi(2)).sqrt()
+    }
+
+    #[test]
+    fn 円の波の数は線の中心を通る円周を波長で割って丸めた数になる() {
+        // 48dp の円で線の太さ 4dp なら、半径 22 の円周 138.2 を波長 15 で割って 9
+        assert_eq!(CircularShapes::new(48.0, 48.0, 4.0, 15.0).vertices, 9);
+        // 小さい円でも 5 より少なくしない
+        assert_eq!(CircularShapes::new(16.0, 16.0, 4.0, 15.0).vertices, 5);
+    }
+
+    #[test]
+    fn 平らな円は_12_時から時計回りに進み_線路は先端から_12_時の手前まで間隔を空けて描く() {
+        let shapes = CircularShapes::new(48.0, 48.0, 4.0, 15.0);
+        let paths = circular_paths(&shapes, 48.0, 48.0, 4.0, 4.0, 4.0, 0.0, 0.5, 0.0, false);
+        // 円は制御点を含む範囲で 1×1 に収めてから大きさを合わせるため (Compose の normalized と同じ)、
+        // 曲線は線の中心を通る半径 22 の円よりわずかに小さい。
+        // 要素の中心にそろえる範囲も制御点を含むため、形の中心は上下に 1 画素未満ずれる
+        let first = paths.progress[0];
+        let r = radius(first);
+        assert!(r > 21.0 && r < 22.0, "{r}");
+        assert!(
+            (first.0 - 24.0).abs() < 0.01,
+            "12 時から始まること: {first:?}"
+        );
+        let last = *paths.progress.last().expect("進んだ部分を描くこと");
+        assert!(
+            (last.0 - 24.0).abs() < 0.01 && last.1 > 24.0,
+            "半分で 6 時に届くこと: {last:?}"
+        );
+        // 時計回り (画面の y が下向き) なので、途中の点は右側にある
+        assert!(paths.progress[paths.progress.len() / 2].0 > 40.0);
+        for point in paths.progress.iter().chain(&paths.track) {
+            assert!(
+                (radius(*point) - r).abs() < 0.3,
+                "線は円に沿うこと: {point:?}"
+            );
+        }
+        // 線路は先端の 6 時から、間隔 4 と丸い端の分 4 の弧長だけ空けて始まり、12 時の手前で同じだけ空けて終わる
+        let track_first = paths.track[0];
+        let track_last = *paths.track.last().expect("線路を描くこと");
+        let spacing = 8.0 / r;
+        let start_angle = (track_first.1 - 24.0).atan2(track_first.0 - 24.0);
+        let end_angle = (track_last.1 - 24.0).atan2(track_last.0 - 24.0);
+        assert!(
+            (start_angle - (90f32.to_radians() + spacing)).abs() < 0.01,
+            "線路の始まり: {track_first:?}"
+        );
+        assert!(
+            (end_angle - (-90f32.to_radians() - spacing)).abs() < 0.01,
+            "線路の終わり: {track_last:?}"
+        );
+    }
+
+    #[test]
+    fn 波打つ円は線路の円から内側へ振れる() {
+        let shapes = CircularShapes::new(48.0, 48.0, 4.0, 15.0);
+        let paths = circular_paths(&shapes, 48.0, 48.0, 4.0, 4.0, 4.0, 1.0, 0.99, 0.0, false);
+        let radii: Vec<f32> = paths.progress.iter().map(|p| radius(*p)).collect();
+        let max = radii.iter().copied().fold(f32::MIN, f32::max);
+        let min = radii.iter().copied().fold(f32::MAX, f32::min);
+        // 2 つの形はそれぞれ制御点を含む範囲で 1×1 に収めるため、星形の外側の頂点は線の中心を通る半径 22 の円に届く
+        assert!((max - 22.0).abs() < 0.3, "外側は半径 22 に届くこと: {max}");
+        assert!(min < 22.0 * 0.85, "内側へ振れること: {min}");
+    }
+
+    #[test]
+    fn 波を流しても進んだ部分の両端の位置は変わらない() {
+        let shapes = CircularShapes::new(48.0, 48.0, 4.0, 15.0);
+        let still = circular_paths(&shapes, 48.0, 48.0, 4.0, 4.0, 4.0, 1.0, 0.5, 0.0, true);
+        let moved = circular_paths(&shapes, 48.0, 48.0, 4.0, 4.0, 4.0, 1.0, 0.5, 0.3, true);
+        let angle = |p: (f32, f32)| (p.1 - 24.0).atan2(p.0 - 24.0);
+        for (a, b) in [
+            (still.progress[0], moved.progress[0]),
+            (
+                *still.progress.last().expect("線を描くこと"),
+                *moved.progress.last().expect("線を描くこと"),
+            ),
+        ] {
+            assert!(
+                (angle(a) - angle(b)).abs() < 0.05,
+                "両端の角度は変わらないこと: {a:?} {b:?}"
+            );
+        }
+        assert_ne!(still.progress, moved.progress, "波の形は流れること");
+    }
+
+    #[test]
+    fn 割合_0_では線路を_1_周描き_割合_1_では線路を描かない() {
+        let shapes = CircularShapes::new(48.0, 48.0, 4.0, 15.0);
+        let empty = circular_paths(&shapes, 48.0, 48.0, 4.0, 4.0, 4.0, 0.0, 0.0, 0.0, false);
+        assert!(
+            empty.progress.len() < 2,
+            "進んだ線は描かないこと: {:?}",
+            empty.progress
+        );
+        let first = empty.track[0];
+        let last = *empty.track.last().expect("線路を描くこと");
+        assert!((first.0 - 24.0).abs() < 0.01 && first.1 < 24.0, "{first:?}");
+        assert!(
+            (last.0 - 24.0).abs() < 0.01 && last.1 < 24.0,
+            "1 周して戻ること: {last:?}"
+        );
+        let full = circular_paths(&shapes, 48.0, 48.0, 4.0, 4.0, 4.0, 0.0, 1.0, 0.0, false);
+        assert!(full.track.is_empty(), "{:?}", full.track);
+    }
+
+    #[test]
+    fn 閉じた折れ線の部分は長さで切り出し_範囲が逆なら空にする() {
+        let square = [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)];
+        assert_eq!(closed_length(&square), 40.0);
+        assert_eq!(
+            segment(&square, 5.0, 15.0),
+            vec![(5.0, 0.0), (10.0, 0.0), (10.0, 5.0)]
+        );
+        assert_eq!(
+            segment(&square, 35.0, 40.0),
+            vec![(0.0, 5.0), (0.0, 0.0)],
+            "戻る線も含むこと"
+        );
+        assert_eq!(segment(&square, 5.0, 5.0), vec![]);
+    }
+
+    struct CircularView(Progress);
+
+    impl Render for CircularView {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            div().child(
+                WavyProgressIndicator::new("circular", self.0)
+                    .variant(ProgressIndicatorVariant::Circular),
+            )
+        }
+    }
+
+    /// 進んだ部分の線の両端に描いた丸の中心 (論理ピクセル)
+    fn circular_ends(
+        cx: &mut TestAppContext,
+        progress: Progress,
+        reduce_motion: bool,
+    ) -> Vec<(f32, f32)> {
+        cx.update(crate::init);
+        cx.update(|cx| cx.set_reduce_motion(reduce_motion));
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            cx.init_md3_theme(window);
+            CircularView(progress)
+        });
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+            let scale = window.scale_factor();
+            let color: gpui::Background = cx.md3_theme().color(ColorRole::Primary).into();
+            window
+                .painted_quads()
+                .into_iter()
+                .filter(|quad| quad.background == color)
+                .map(|quad| {
+                    let b = quad.bounds;
+                    (
+                        (b.origin.x.0 + b.size.width.0 / 2.0) / scale,
+                        (b.origin.y.0 + b.size.height.0 / 2.0) / scale,
+                    )
+                })
+                .collect()
+        })
+    }
+
+    fn assert_ends(ends: &[(f32, f32)], expected: [(f32, f32); 2]) {
+        // 描画は画素に揃えるため半画素までずれる
+        assert_eq!(ends.len(), 2, "{ends:?}");
+        for (end, expected) in ends.iter().zip(expected) {
+            assert!(
+                (end.0 - expected.0).abs() <= 0.5 && (end.1 - expected.1).abs() <= 0.5,
+                "{ends:?} {expected:?}"
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn 円は既定で_48dp_の大きさに描く(cx: &mut TestAppContext) {
+        let ends = circular_ends(cx, Progress::Determinate(0.5), false);
+        // 割合 0.5 は波打つ範囲のため、振れ幅 1 の形の両端に丸い端を描く
+        let shapes = CircularShapes::new(48.0, 48.0, 4.0, 15.0);
+        let expected = circular_paths(&shapes, 48.0, 48.0, 4.0, 4.0, 4.0, 1.0, 0.5, 0.0, true);
+        assert_ends(
+            &ends,
+            [
+                expected.progress[0],
+                *expected.progress.last().expect("線を描くこと"),
+            ],
+        );
+    }
+
+    /// 動きを減らす設定では、不確定の動きの周期の始まりで止める。
+    /// Compose の不確定の円は、回転 0 と基準の 90 度で 3 時の位置から、一周の 10% の弧を描く
+    #[gpui::test]
+    fn 動きを減らす不確定の円は_3_時の位置から最小の弧を描く(
+        cx: &mut TestAppContext,
+    ) {
+        let ends = circular_ends(cx, Progress::Indeterminate, true);
+        let shapes = CircularShapes::new(48.0, 48.0, 4.0, 15.0);
+        let expected = circular_paths(&shapes, 48.0, 48.0, 4.0, 4.0, 4.0, 1.0, 0.1, 0.0, false);
+        // 12 時から始まる形を、要素の中心のまわりに時計回りに 90 度回す
+        let rotate = |(x, y): (f32, f32)| (24.0 - (y - 24.0), 24.0 + (x - 24.0));
+        let first = rotate(expected.progress[0]);
+        assert!(first.0 > 40.0 && (first.1 - 24.0).abs() < 0.5, "{first:?}");
+        assert_ends(
+            &ends,
+            [
+                first,
+                rotate(*expected.progress.last().expect("線を描くこと")),
+            ],
+        );
     }
 }

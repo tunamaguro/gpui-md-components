@@ -1,8 +1,11 @@
 // Ported from Jetpack Compose Material 3 (https://android.googlesource.com/platform/frameworks/support)
 // Source: compose/material3/material3/src/commonMain/kotlin/androidx/compose/material3/WavyProgressIndicator.kt
 //         (`WavyProgressIndicatorDefaults`、`IncreasingAmplitudeAnimationSpec`、`DecreasingAmplitudeAnimationSpec`)
+//         compose/material3/material3/src/commonMain/kotlin/androidx/compose/material3/internal/CircularWavyProgressModifiers.kt
+//         (`CircularShapes`、`CircularIndeterminateBaseRotation`、`MinCircularVertexCount`)
 //         @ 2a941dd11aabd9bb7d2016ed159764b220117c20
 // Copyright 2024 The Android Open Source Project. Licensed under the Apache License, Version 2.0.
+// Copyright 2025 The Android Open Source Project. Licensed under the Apache License, Version 2.0.
 
 //! 波打つ進捗インジケーターの値のうち、Compose の実装が固定値として持つもの
 
@@ -30,3 +33,18 @@ pub const AMPLITUDE_DECREASE_EASING: CubicBezier = EASING_EMPHASIZED_ACCELERATE_
 
 /// 波が 1 波長だけ進む時間。既定の `waveSpeed` は `wavelength` と同じで、1 秒に 1 波長進む
 pub const WAVE_PERIOD: Duration = Duration::from_secs(1);
+
+/// 円の波の頂点の数の最小値 (`MinCircularVertexCount`)。頂点の数は円周を波長で割って丸めた数で、これより少なくしない
+pub const CIRCULAR_MIN_VERTEX_COUNT: usize = 5;
+
+/// 円の波を作る星形の、外側の半径に対する内側の半径の比 (`CircularShapes.update` の `innerRadius`)
+pub const CIRCULAR_STAR_INNER_RADIUS: f32 = 0.75;
+
+/// 円の波を作る星形の外側の頂点の丸めの半径と smoothing (`CircularShapes.update` の `rounding`)
+pub const CIRCULAR_STAR_ROUNDING: (f32, f32) = (0.35, 0.4);
+
+/// 円の波を作る星形の内側の頂点の丸めの半径と smoothing (`CircularShapes.update` の `innerRounding`)
+pub const CIRCULAR_STAR_INNER_ROUNDING: (f32, f32) = (0.5, 0.0);
+
+/// 不確定の円の回転に加える角度 (度) (`CircularIndeterminateBaseRotation`)
+pub const CIRCULAR_INDETERMINATE_BASE_ROTATION_DEGREES: f32 = 90.0;

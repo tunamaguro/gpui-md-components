@@ -7,7 +7,7 @@
 //
 // 移すのはローディングインジケーターが使う形だけ
 
-use super::shapes::{CornerRounding, Point, RoundedPolygon};
+use crate::shapes::{CornerRounding, Point, RoundedPolygon};
 
 const CENTER: Point = Point::new(0.5, 0.5);
 
@@ -36,10 +36,13 @@ impl MaterialShape {
                 10,
                 false,
             ),
-            MaterialShape::Cookie9Sided => {
-                RoundedPolygon::star(9, 0.8, CornerRounding::new(0.5, 0.0))
-                    .transformed(rotate(-90.0))
-            }
+            MaterialShape::Cookie9Sided => RoundedPolygon::star(
+                9,
+                0.8,
+                CornerRounding::new(0.5, 0.0),
+                CornerRounding::new(0.5, 0.0),
+            )
+            .transformed(rotate(-90.0)),
             MaterialShape::Pentagon => custom_polygon(
                 &[
                     (Point::new(0.500, -0.009), CornerRounding::new(0.172, 0.0)),
@@ -58,7 +61,12 @@ impl MaterialShape {
                 2,
                 true,
             ),
-            MaterialShape::Sunny => RoundedPolygon::star(8, 0.8, CornerRounding::new(0.15, 0.0)),
+            MaterialShape::Sunny => RoundedPolygon::star(
+                8,
+                0.8,
+                CornerRounding::new(0.15, 0.0),
+                CornerRounding::new(0.15, 0.0),
+            ),
             MaterialShape::Cookie4Sided => custom_polygon(
                 &[
                     (Point::new(1.237, 1.236), CornerRounding::new(0.258, 0.0)),
