@@ -184,6 +184,7 @@ pub struct TextField {
     group: Option<SharedString>,
     selection_color: Option<Hsla>,
     caret_color: Option<Hsla>,
+    caret_blink: bool,
 }
 
 impl TextField {
@@ -209,6 +210,7 @@ impl TextField {
             group: None,
             selection_color: None,
             caret_color: None,
+            caret_blink: true,
         }
     }
 
@@ -316,11 +318,20 @@ impl TextField {
 
     /// カーソルを `color` で描く。既定では文字の色
     ///
-    /// カーソルはフォーカスがあり何も選択していない間に描き、0.5 秒ごとに表示と非表示を繰り返す。
-    /// 文字列・選択・フォーカスが変わると表示から始め直し、変わらないまま 10 秒経つと表示したまま止める。
-    /// 動きを減らす設定 ([`App::reduce_motion`]) のときは点滅させない
+    /// カーソルはフォーカスがあり何も選択していない間に描く
     pub fn caret_color(mut self, color: impl Into<Hsla>) -> Self {
         self.caret_color = Some(color.into());
+        self
+    }
+
+    /// `blink` が true ならカーソルを点滅させる。既定では true
+    ///
+    /// 点滅するカーソルは 0.5 秒ごとに表示と非表示を繰り返す。文字列・選択・フォーカス・ウィンドウが前面にあるかが変わると
+    /// 表示から始め直し、変わらないまま 10 秒経つと表示したまま止める。
+    /// `blink` が true でも、動きを減らす設定 ([`App::reduce_motion`]) のときとウィンドウが前面に無いときは点滅させない。
+    /// OS のカーソルの点滅の設定を反映するには、その設定を `blink` に渡す
+    pub fn caret_blink(mut self, blink: bool) -> Self {
+        self.caret_blink = blink;
         self
     }
 
@@ -420,16 +431,18 @@ impl RenderOnce for TextField {
                     snapshot: None,
                     timer: None,
                 });
-            let snapshot = (model.text.clone(), model.selection.clone(), focused);
-            let reduce_motion = cx.reduce_motion();
+            let active = window.is_window_active();
+            let snapshot = (model.text.clone(), model.selection.clone(), focused, active);
+            let blink_enabled = self.caret_blink && !cx.reduce_motion();
             blink.update(cx, |blink, cx| {
                 if blink.snapshot.as_ref() != Some(&snapshot) {
                     blink.snapshot = Some(snapshot);
                     blink.epoch = now;
                 }
                 let elapsed = now.saturating_duration_since(blink.epoch);
-                // 動きを減らす設定のとき、カーソルを描かないとき、最後の操作から時間が経ったときは点滅させない
-                if reduce_motion
+                // 点滅させない設定のとき、カーソルを描かないとき、最後の操作から時間が経ったときは点滅させない
+                if !blink_enabled
+                    || !active
                     || !focused
                     || disabled
                     || !model.selection.is_empty()
@@ -442,10 +455,11 @@ impl RenderOnce for TextField {
                 let phase = elapsed.as_nanos() / interval;
                 let remaining =
                     Duration::from_nanos((interval - elapsed.as_nanos() % interval) as u64);
-                // 前の描画で予約した処理は捨て、次に表示を切り替える時刻に描き直す
-                blink.timer = Some(window.spawn(cx, async move |cx| {
+                // 前の描画で予約した処理は捨て、次に表示を切り替える時刻に描き直す。
+                // keyed state への通知は、その状態を使ったビューだけを描き直す
+                blink.timer = Some(cx.spawn(async move |this, cx| {
                     cx.background_executor().timer(remaining).await;
-                    cx.update(|window, _| window.refresh()).ok();
+                    this.update(cx, |_, cx| cx.notify()).ok();
                 }));
                 phase.is_multiple_of(2)
             })
@@ -1045,8 +1059,8 @@ const CARET_BLINK_TIMEOUT: Duration = Duration::from_secs(10);
 struct CaretBlink {
     /// 点滅を始めた時刻
     epoch: web_time::Instant,
-    /// 点滅を始めたときの文字列・選択・フォーカス。変わったら点滅を始め直す
-    snapshot: Option<(String, Range<usize>, bool)>,
+    /// 点滅を始めたときの文字列・選択・フォーカス・ウィンドウが前面にあるか。変わったら点滅を始め直す
+    snapshot: Option<(String, Range<usize>, bool, bool)>,
     /// 次に表示を切り替える時刻に描き直す処理
     timer: Option<Task<()>>,
 }
