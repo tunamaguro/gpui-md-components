@@ -49,8 +49,10 @@ pub fn scroll_into_view_on_focus(focus_handle: &FocusHandle) -> impl IntoElement
 /// フレームをまたいで持つ領域の状態
 struct ScrollState {
     scroll: ScrollHandle,
-    /// 直前に表示を求められた描画でのウィンドウのフォーカス。求められなかった描画の後は `None`
-    last_focus: RefCell<Option<WeakFocusHandle>>,
+    /// 直前の prepaint でのウィンドウのフォーカス
+    seen_focus: RefCell<Option<WeakFocusHandle>>,
+    /// フォーカスが移ってから、まだ表示を求められていない間 true
+    pending: Cell<bool>,
 }
 
 /// 子の内容を縦に並べ、収まらない内容を縦にスクロールする、見た目を持たない領域
@@ -63,14 +65,17 @@ struct ScrollState {
 /// - Page Up と Page Down で表示範囲の高さの 7/8 ずつ
 /// - Home と End で先頭と末尾まで
 ///
-/// 内容の中で [`scroll_into_view_on_focus`] を置いた要素にフォーカスが移ると、次の描画でその要素が表示範囲に収まるようスクロールする。
+/// 内容の中で [`scroll_into_view_on_focus`] を置いた要素にフォーカスが移ると、その要素を最初に描いた後の描画で、
+/// その要素が表示範囲に収まるようスクロールする。`gpui::deferred` で遅らせて描く要素は対象にならない。
 /// 要素が表示範囲より高い場合は、要素の上端を表示範囲の上端に合わせる。
 /// [`ScrollArea`] の中に [`ScrollArea`] を置いた場合は、内側で収めた後の範囲を外側でも収める。
+/// 内側の領域自身がフォーカスを受けた場合は、内側の表示範囲を外側で収める。
 /// ポインターやキーでスクロールした後も、フォーカスが移らない限りはスクロールし直さない。
 /// [`scroll_into_view_on_focus`] を置いていない要素にフォーカスが移っても、スクロールしない
 ///
-/// 支援技術には role `scroll view` として公開される。スクロールの位置と範囲は公開しない。
-/// 支援技術からのスクロールの操作 (ScrollUp・ScrollDown) では、Page Up と Page Down と同じ量だけスクロールする。
+/// 支援技術には role `scroll view` として、縦のスクロールの位置と範囲 (px) とともに公開される。
+/// 支援技術からのスクロールの操作 (AccessKit の ScrollUp・ScrollDown) では、Page Up と Page Down と同じ量だけスクロールする。
+/// これらの操作を支援技術に示すかは、AccessKit のプラットフォームごとのアダプタによる。
 /// 支援技術から内容の中の要素に ScrollIntoView を求めても、スクロールしない。
 /// アクセシブルな名前は [`ScrollArea::aria_label`] で与えること。
 /// フォーカスの見た目は [`ScrollArea::track_focus`] で渡したフォーカスで呼び出し側が描く。
@@ -139,7 +144,8 @@ impl RenderOnce for ScrollArea {
             .use_keyed_state(self.id.clone(), cx, |_, _| {
                 Rc::new(ScrollState {
                     scroll: ScrollHandle::new(),
-                    last_focus: RefCell::new(None),
+                    seen_focus: RefCell::new(None),
+                    pending: Cell::new(false),
                 })
             })
             .read(cx)
@@ -171,6 +177,7 @@ impl RenderOnce for ScrollArea {
         // 内容より後に prepaint し、内容の中の要素が求めた表示に応じる
         let leave = {
             let state = state.clone();
+            let focus_handle = focus_handle.clone();
             canvas(
                 move |_, window, cx| {
                     let scopes = &mut cx.default_global::<RevealScopes>().0;
@@ -181,17 +188,25 @@ impl RenderOnce for ScrollArea {
                     if (scroll.max_offset().y / px(1.) > 0.) != scrollable {
                         window.request_animation_frame();
                     }
+                    // フォーカスが移った後、最初に表示を求められた描画でだけ応じる。
+                    // 仮想化した一覧の行やキャッシュした子は、移った描画で求めないことがあるため、求められるまで待つ
+                    let focused = window.focused(cx).map(|focus| focus.downgrade());
+                    if *state.seen_focus.borrow() != focused {
+                        *state.seen_focus.borrow_mut() = focused;
+                        state.pending.set(true);
+                    }
+                    let view = scroll.bounds();
                     let Some(target) = scope.take() else {
-                        // 仮想化した一覧の行のように、フォーカスを受けた要素が後のフレームで描かれる場合に応じ直す
-                        state.last_focus.take();
+                        // 領域自身にフォーカスがあれば、外側の領域に表示範囲を収めるよう求める
+                        if let Some(outer) = outer
+                            && focus_handle.is_focused(window)
+                        {
+                            outer.set(Some(view));
+                        }
                         return;
                     };
-                    let focused = window.focused(cx).map(|focus| focus.downgrade());
-                    let moved = *state.last_focus.borrow() != focused;
-                    *state.last_focus.borrow_mut() = focused;
-                    let view = scroll.bounds();
                     let mut shown = target;
-                    if moved {
+                    if state.pending.replace(false) {
                         let offset = scroll.offset().y;
                         let delta =
                             if target.top() < view.top() || target.size.height > view.size.height {
@@ -208,9 +223,13 @@ impl RenderOnce for ScrollArea {
                             window.request_animation_frame();
                         }
                     }
-                    // 外側の領域には、この領域の表示範囲で切り取った範囲を収めるよう求める
-                    if let Some(outer) = outer {
-                        outer.set(Some(shown.intersect(&view)));
+                    // 外側の領域には、この領域の表示範囲で切り取った範囲を収めるよう求める。
+                    // 切り取った範囲が空なら、外側を動かしても見えないため求めない
+                    let shown = shown.intersect(&view);
+                    if let Some(outer) = outer
+                        && !shown.is_empty()
+                    {
+                        outer.set(Some(shown));
                     }
                 },
                 |_, _, _, _| {},
@@ -266,6 +285,16 @@ impl RenderOnce for ScrollArea {
             .on_key_down(on_key_down)
             .on_a11y_action(accesskit::Action::ScrollUp, page_action(1.))
             .on_a11y_action(accesskit::Action::ScrollDown, page_action(-1.))
+            .a11y_synthetic_children({
+                let scroll = scroll.clone();
+                // prepaint の後に呼ばれるため、このフレームで補正した位置と範囲を書ける
+                move |builder| {
+                    let node = builder.parent_node();
+                    node.set_scroll_y(f64::from(-scroll.offset().y / px(1.)));
+                    node.set_scroll_y_min(0.);
+                    node.set_scroll_y_max(f64::from(scroll.max_offset().y / px(1.)));
+                }
+            })
             .child(enter)
             // スクロール領域の直下の子は縮むため、内容の高さを保つ箱に入れる
             .child(div().flex().flex_col().flex_none().children(self.children))
@@ -276,8 +305,8 @@ impl RenderOnce for ScrollArea {
 #[cfg(test)]
 mod tests {
     use gpui::{
-        Context, Hsla, KeyDownEvent, KeyUpEvent, Keystroke, Render, ScrollDelta, ScrollEvent,
-        TestAppContext, VisualTestContext, point, px,
+        AppContext as _, Context, Hsla, KeyDownEvent, KeyUpEvent, Keystroke, Render, ScrollDelta,
+        ScrollEvent, TestAppContext, VisualTestContext, point, px,
     };
 
     use super::*;
@@ -398,6 +427,7 @@ mod tests {
         outside: FocusHandle,
         area: FocusHandle,
         inner: FocusHandle,
+        inner_area: FocusHandle,
         content: f32,
         /// ルートまで伝わったキーの数
         bubbled: usize,
@@ -419,13 +449,17 @@ mod tests {
                         .h(px(200.))
                         .child(div().flex_none().h(px(self.content)))
                         .child(
-                            ScrollArea::new("inner").flex_none().h(px(100.)).child(
-                                Button::new("button")
-                                    .track_focus(&self.inner)
-                                    .flex_none()
-                                    .h(px(50.))
-                                    .bg(color(0)),
-                            ),
+                            ScrollArea::new("inner")
+                                .track_focus(&self.inner_area)
+                                .flex_none()
+                                .h(px(100.))
+                                .child(
+                                    Button::new("button")
+                                        .track_focus(&self.inner)
+                                        .flex_none()
+                                        .h(px(50.))
+                                        .bg(color(0)),
+                                ),
                         ),
                 )
         }
@@ -439,6 +473,7 @@ mod tests {
             outside: cx.focus_handle(),
             area: cx.focus_handle(),
             inner: cx.focus_handle(),
+            inner_area: cx.focus_handle(),
             content,
             bubbled: 0,
         })
@@ -452,6 +487,76 @@ mod tests {
         next_frame(cx);
         // 内側の領域の上端 400 から高さ 50 のボタンの下端 450 を、外側の表示範囲の下端 200 に合わせる
         assert_eq!(top(cx, 0), Some(150.));
+    }
+
+    #[gpui::test]
+    fn 内側の領域自身のフォーカスでは_内側の表示範囲を外側で収める(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = setup_nested(cx, 400.);
+        let inner_area = view.read_with(cx, |view, _| view.inner_area.clone());
+        cx.update(|window, cx| window.focus(&inner_area, cx));
+        next_frame(cx);
+        // 内側の領域の 400..500 を外側の表示範囲の下端 200 に合わせる
+        assert_eq!(top(cx, 0), Some(100.));
+    }
+
+    /// キャッシュして描くビューに置いた、色 `color(0)` の高さ 50 のボタン
+    struct CachedButton {
+        focus: FocusHandle,
+    }
+
+    impl Render for CachedButton {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            Button::new("button")
+                .track_focus(&self.focus)
+                .h(px(50.))
+                .bg(color(0))
+        }
+    }
+
+    /// 高さ 200 の領域に、高さ 400 の空白とキャッシュして描く [`CachedButton`] を置いたビュー
+    struct CachedView {
+        button: gpui::Entity<CachedButton>,
+    }
+
+    impl Render for CachedView {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child(div().h(px(10.))).child(
+                ScrollArea::new("area")
+                    .h(px(200.))
+                    .child(div().flex_none().h(px(400.)))
+                    .child(
+                        gpui::AnyView::from(self.button.clone())
+                            .cached(StyleRefinement::default().flex_none().h(px(50.))),
+                    ),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn キャッシュした子が求めない描画の後も_ホイールの後にスクロールし直さない(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = add_test_window(cx, |_, cx| CachedView {
+            button: cx.new(|cx| CachedButton {
+                focus: cx.focus_handle(),
+            }),
+        });
+        let focus = view.read_with(cx, |view, cx| view.button.read(cx).focus.clone());
+        cx.update(|window, cx| window.focus(&focus, cx));
+        next_frame(cx);
+        assert_eq!(top(cx, 0), Some(150.));
+        // 領域だけを描き直し、キャッシュしたボタンは描き直さない
+        view.update(cx, |_, cx| cx.notify());
+        next_frame(cx);
+        cx.simulate_event(ScrollEvent {
+            position: point(px(5.), px(100.)),
+            delta: ScrollDelta::Pixels(point(px(0.), px(30.))),
+            ..Default::default()
+        });
+        next_frame(cx);
+        assert_eq!(top(cx, 0), Some(180.), "ホイールで動かした位置を保つ");
     }
 
     #[gpui::test]

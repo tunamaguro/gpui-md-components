@@ -103,7 +103,8 @@ impl ModalBottomSheet {
     /// 開いたときに、Tab で到達できる最初の要素の代わりに `focus_handle` の要素へフォーカスを移す
     ///
     /// `focus_handle` はシートの中の要素のフォーカスにすること。
-    /// 要素が表示範囲の外にあれば、シートの中をスクロールして表示する。そのため、内容の冒頭が見えなくなることがある。
+    /// 要素が gpui-headless の部品か `gpui_headless::scroll_area::scroll_into_view_on_focus` を置いた要素で、表示範囲の外にあれば、
+    /// シートの中をスクロールして表示する。そのため、内容の冒頭が見えなくなることがある。
     /// 取り消せない操作を含むシートで、閉じるボタンにフォーカスしたいときなどに使う
     pub fn initial_focus(mut self, focus_handle: &FocusHandle) -> Self {
         self.initial_focus = Some(focus_handle.clone());
