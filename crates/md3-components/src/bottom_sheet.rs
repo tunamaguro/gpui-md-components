@@ -257,8 +257,9 @@ type ValueChangeHandler = Rc<dyn Fn(&BottomSheetValue, &mut Window, &mut App)>;
 /// - 一部だけを見せている間も、隠れた部分の要素は Tab で到達でき、支援技術にも公開される。
 ///   キーボードの操作で内容の中の要素にフォーカスが移ると、[`StandardBottomSheet::on_value_change`] のハンドラに
 ///   [`BottomSheetValue::Expanded`] を渡す。フォーカスが内容の中にある間は、1 度だけ渡す
-/// - 内容の中にフォーカスがあるまま [`BottomSheetValue::PartiallyExpanded`] に変わると、ドラッグハンドルがあれば
-///   フォーカスをドラッグハンドルへ移す。変わった描画の後にフォーカスが別の要素へ移されていれば移さない
+/// - 内容の中にフォーカスがあるまま [`BottomSheetValue::PartiallyExpanded`] に変わると、フォーカスをドラッグハンドルへ移す。
+///   ドラッグハンドルが無ければ、Tab では到達しないシート自身へ移す。変わった描画の後にフォーカスが別の要素へ移されていれば移さない
+/// - 一部だけを見せている間も、支援技術からは隠れた部分の要素を操作できる。キーボード以外でフォーカスが移った場合は開くよう求めない
 /// - シートの中の要素にフォーカスが移ると、その要素が表示範囲に収まるようシートの中をスクロールする。
 ///   対象は `gpui_headless::scroll_area::scroll_into_view_on_focus` を子に置いた要素で、
 ///   シートの内容との間に `gpui::deferred` で遅らせて描く要素が無いもの
@@ -383,19 +384,21 @@ impl RenderOnce for StandardBottomSheet {
         let drag_focus = self.drag_handle.as_ref().map(|_| {
             util::keyed_focus_handle(&(self.id.clone(), "drag-handle").into(), window, cx)
         });
-        // 内容にフォーカスがあるまま一部だけにすると、フォーカスのある要素が隠れることがあるため、ハンドルへ移す。
-        // contains_focused は前の描画の要素の木で判定する
+        // ハンドルが無いときに、一部だけにしたときのフォーカスの移り先にする、Tab で到達しないシートのフォーカス
+        let sheet_focus = util::keyed_focus_handle(&(self.id.clone(), "sheet").into(), window, cx);
+        // 内容にフォーカスがあるまま一部だけにすると、フォーカスのある要素が隠れることがあるため、
+        // 見えているハンドル (無ければシート) へ移す。contains_focused は前の描画の要素の木で判定する
         if *was_expanded.read(cx) != expanded {
             was_expanded.update(cx, |was_expanded, _| *was_expanded = expanded);
-            if !expanded
-                && content_scope.contains_focused(window, cx)
-                && let Some(drag_focus) = drag_focus.clone()
-            {
+            if !expanded && content_scope.contains_focused(window, cx) {
+                // 移す前の描画で、内容にフォーカスがあるとして開くよう求め直さない
+                focus_requested.update(cx, |requested, _| *requested = true);
+                let target = drag_focus.clone().unwrap_or_else(|| sheet_focus.clone());
                 let focused = window.focused(cx);
                 // 描画中のフォーカスの移動は再描画されないため、描き終えてから移す
                 window.defer(cx, move |window, cx| {
                     if window.focused(cx) == focused {
-                        window.focus(&drag_focus, cx);
+                        window.focus(&target, cx);
                     }
                 });
             }
@@ -513,6 +516,7 @@ impl RenderOnce for StandardBottomSheet {
         };
         let mut sheet = div()
             .id(self.id.clone())
+            .track_focus(&sheet_focus)
             .occlude()
             .absolute()
             .left_0()
@@ -800,6 +804,10 @@ mod tests {
         width: f32,
         background_clicks: usize,
         peek: f32,
+        /// ドラッグハンドルを置くか
+        handle: bool,
+        /// 内容の中のボタンのフォーカス
+        inner: FocusHandle,
     }
 
     impl Render for StandardView {
@@ -816,14 +824,18 @@ mod tests {
                 .child(
                     StandardBottomSheet::new("standard", self.value, "Details")
                         .peek_height(px(self.peek))
-                        .drag_handle("Drag handle")
+                        .when(self.handle, |this| this.drag_handle("Drag handle"))
                         .on_value_change(cx.listener(|this, value: &BottomSheetValue, _, cx| {
                             this.requested.push(*value);
                             this.value = *value;
                             cx.notify();
                         }))
                         .child(div().flex_none().h(px(self.content)).bg(gpui::red()))
-                        .child(gpui_headless::button::Button::new("inner").h(px(20.))),
+                        .child(
+                            gpui_headless::button::Button::new("inner")
+                                .track_focus(&self.inner)
+                                .h(px(20.)),
+                        ),
                 )
         }
     }
@@ -843,6 +855,8 @@ mod tests {
                 width: 600.,
                 background_clicks: 0,
                 peek: 56.,
+                handle: true,
+                inner: cx.focus_handle(),
             }
         });
         standard_frame(cx);
@@ -1045,5 +1059,66 @@ mod tests {
                 .expect("内容を描くこと")
         });
         assert_eq!(top, 400. - 56. + HANDLE);
+    }
+
+    #[gpui::test]
+    fn ハンドルで開いてから内容にフォーカスして一部だけにしても_開くよう求め直さない(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = open_standard(cx, 200.);
+        cx.update(|window, _| window.activate_window());
+        cx.simulate_keystrokes("tab");
+        standard_frame(cx);
+        let keystroke = gpui::Keystroke::parse("enter").expect("キーを解釈できること");
+        cx.simulate_event(gpui::KeyDownEvent {
+            keystroke: keystroke.clone(),
+            is_held: false,
+            prefer_character_input: false,
+        });
+        cx.simulate_event(gpui::KeyUpEvent { keystroke });
+        standard_frame(cx);
+        cx.simulate_keystrokes("tab");
+        standard_frame(cx);
+        let inner = view.read_with(cx, |view, _| view.inner.clone());
+        assert!(
+            cx.update(|window, _| inner.is_focused(window)),
+            "内容のボタンにフォーカスすること"
+        );
+        view.update(cx, |view, cx| {
+            view.value = BottomSheetValue::PartiallyExpanded;
+            cx.notify();
+        });
+        standard_frame(cx);
+        assert_eq!(
+            view.read_with(cx, |view, _| view.requested.clone()),
+            vec![BottomSheetValue::Expanded]
+        );
+    }
+
+    #[gpui::test]
+    fn ハンドルが無いと_内容にフォーカスがあるまま一部だけにしたときシートへフォーカスを移す(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = open_standard(cx, 200.);
+        view.update(cx, |view, cx| {
+            view.handle = false;
+            view.value = BottomSheetValue::Expanded;
+            cx.notify();
+        });
+        standard_frame(cx);
+        cx.update(|window, _| window.activate_window());
+        cx.simulate_keystrokes("tab");
+        standard_frame(cx);
+        let inner = view.read_with(cx, |view, _| view.inner.clone());
+        assert!(
+            cx.update(|window, _| inner.is_focused(window)),
+            "内容のボタンにフォーカスすること"
+        );
+        view.update(cx, |view, cx| {
+            view.value = BottomSheetValue::PartiallyExpanded;
+            cx.notify();
+        });
+        standard_frame(cx);
+        assert!(cx.update(|window, cx| !inner.is_focused(window) && window.focused(cx).is_some()));
     }
 }
