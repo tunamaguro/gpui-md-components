@@ -94,6 +94,7 @@ pub struct ScrollArea {
     children: Vec<AnyElement>,
     aria_label: Option<SharedString>,
     focus_handle: Option<FocusHandle>,
+    scroll_handle: Option<ScrollHandle>,
 }
 
 impl ScrollArea {
@@ -110,12 +111,22 @@ impl ScrollArea {
             children: Vec::new(),
             aria_label: None,
             focus_handle: None,
+            scroll_handle: None,
         }
     }
 
     /// 支援技術に公開するアクセシブルな名前を設定する
     pub fn aria_label(mut self, label: impl Into<SharedString>) -> Self {
         self.aria_label = Some(label.into());
+        self
+    }
+
+    /// `scroll_handle` で領域のスクロールの位置を追う
+    ///
+    /// 呼び出し側から `scroll_handle` で、直前の描画でのスクロールの位置と範囲を読める。
+    /// 描画のたびに同じハンドルを渡すこと。指定しない場合は領域が内部でハンドルを持つ
+    pub fn track_scroll(mut self, scroll_handle: &ScrollHandle) -> Self {
+        self.scroll_handle = Some(scroll_handle.clone());
         self
     }
 
@@ -171,7 +182,7 @@ impl RenderOnce for ScrollArea {
                 .read(cx)
                 .clone()
         });
-        let scroll = state.scroll.clone();
+        let scroll = self.scroll_handle.unwrap_or_else(|| state.scroll.clone());
         // 大きさが 0 の表示範囲では、フォーカスを受けても見えないため Tab で到達させない
         let scrollable = overflows(&scroll);
         // 内容が収まった後も、フォーカス中はフォーカスを保つ
@@ -197,13 +208,14 @@ impl RenderOnce for ScrollArea {
         // 内容より後に prepaint し、内容の中の要素が求めた表示に応じる
         let leave = {
             let state = state.clone();
+            let scroll_in_leave = scroll.clone();
             let focus_handle = focus_handle.clone();
             canvas(
                 move |_, window, cx| {
                     let scopes = &mut cx.default_global::<RevealScopes>().0;
                     scopes.pop();
                     let outer = scopes.last().cloned();
-                    let scroll = &state.scroll;
+                    let scroll = &scroll_in_leave;
                     // 内容があふれたかが描画時と変わったら、Tab で到達できるかを描き直す
                     if overflows(scroll) != scrollable {
                         window.request_animation_frame();

@@ -1,13 +1,16 @@
 //! MD3 の Full-screen dialog
 
 use gpui::{
-    AnyElement, App, ElementId, FocusHandle, InteractiveElement, IntoElement, ParentElement,
-    RenderOnce, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
+    AnyElement, App, ElementId, FocusHandle, IntoElement, ParentElement, RenderOnce, ScrollHandle,
+    SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
 };
 use gpui_headless::dialog::{Dialog as HeadlessDialog, DismissReason};
+use gpui_headless::scroll_area::ScrollArea;
 use md3_theme::md3_color::ColorRole;
-use md3_theme::{SharedTheme, ThemeExt};
+use md3_theme::md3_tokens::focus_ring;
+use md3_theme::{SharedTheme, ThemeExt, dp};
 
+use crate::util;
 use crate::{IconButton, TopAppBar};
 
 type DismissHandler = Box<dyn Fn(&DismissReason, &mut Window, &mut App)>;
@@ -27,8 +30,11 @@ type DismissHandler = Box<dyn Fn(&DismissReason, &mut Window, &mut App)>;
 /// - 開いたとき、[`FullScreenDialog::initial_focus`] の要素か、ダイアログの中で Tab で到達できる最初の要素にフォーカスを移す。
 ///   Tab の順は、ナビゲーションのアイコン、確定するボタン、内容の順になる
 /// - Tab と Shift+Tab は、ダイアログの中だけを巡る
-/// - フォーカスが表示範囲の外の要素に移っても、内容はスクロールしない。
-///   キーボードで内容をスクロールする操作も無いため、フォーカスできる要素の無い内容は、ポインターでしかスクロールできない
+/// - 内容の中の要素にフォーカスが移ると、その要素が表示範囲に収まるよう内容をスクロールする。
+///   対象は `gpui_headless::scroll_area::ScrollArea` の表示範囲に収める要素 (`scroll_into_view_on_focus` を置いた要素) で、
+///   内容との間に `gpui::deferred` で遅らせて描く要素が無いもの
+/// - 内容が収まらない間は、内容の領域が Tab で到達できる要素になり、フォーカス中は上下の矢印キー・Page Up・Page Down・
+///   Home・End でスクロールする。キーボードでフォーカスした間は、領域の内側にフォーカスリングを描く
 /// - 修飾キーなしの Escape で、[`FullScreenDialog::on_dismiss`] のハンドラを呼ぶ
 /// - 閉じたとき、フォーカスがダイアログの中にあれば、開く前にフォーカスのあった要素へ戻す
 ///
@@ -129,9 +135,11 @@ impl RenderOnce for FullScreenDialog {
         }
         let theme = self.theme.unwrap_or_else(|| cx.md3_theme().clone());
         let scroll = window
-            .use_keyed_state((self.id, "scroll"), cx, |_, _| ScrollHandle::new())
+            .use_keyed_state((self.id.clone(), "scroll"), cx, |_, _| ScrollHandle::new())
             .read(cx)
             .clone();
+        let content_focus = util::keyed_focus_handle(&(self.id, "content").into(), window, cx);
+        let content_focus_visible = gpui_headless::is_focus_visible(&content_focus, window, cx);
         // 内容の要素はスクロールの範囲を超えた位置を prepaint で戻す。ホイールで範囲を超えた位置を受けた直後の描画でも
         // 戻した後の位置で判定するよう、直前の prepaint で記録したスクロールの最大量で抑える。
         // Pixels の比較は -0 を 0 より小さいとするため、f32 で比べる
@@ -147,7 +155,7 @@ impl RenderOnce for FullScreenDialog {
         }
         dialog
             .scrim(div())
-            .aria_label(self.headline)
+            .aria_label(self.headline.clone())
             .size_full()
             .flex()
             .flex_col()
@@ -158,15 +166,32 @@ impl RenderOnce for FullScreenDialog {
             .child(div().flex_none().child(bar))
             .child(
                 div()
-                    .id("content")
-                    .track_scroll(&scroll)
+                    .relative()
                     .flex()
                     .flex_col()
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
-                    // スクロール領域の直下の子は縮むため、内容の高さを保つ箱に入れる
-                    .child(div().flex().flex_col().flex_none().children(self.children)),
+                    .child(
+                        ScrollArea::new("content")
+                            .aria_label(self.headline)
+                            .track_scroll(&scroll)
+                            .track_focus(&content_focus)
+                            .flex_1()
+                            .min_h_0()
+                            .children(self.children),
+                    )
+                    .when(content_focus_visible, |this| {
+                        this.child(
+                            div()
+                                .absolute()
+                                .top_0()
+                                .left_0()
+                                .right_0()
+                                .bottom_0()
+                                .border(dp(focus_ring::WIDTH))
+                                .border_color(theme.color(focus_ring::COLOR)),
+                        )
+                    }),
             )
     }
 }
@@ -345,9 +370,23 @@ mod tests {
         let field = view.read_with(cx, |view, _| view.field.clone());
         cx.simulate_keystrokes("tab");
         assert!(
-            cx.update(|window, _| field.is_focused(window)),
-            "確定するボタンの後は内容"
+            cx.update(|window, _| !confirm.is_focused(window) && !field.is_focused(window)),
+            "確定するボタンの後は、収まらない内容の領域"
         );
+        cx.simulate_keystrokes("tab");
+        assert!(
+            cx.update(|window, _| field.is_focused(window)),
+            "内容の領域の後は内容の中のボタン"
+        );
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+        // 内容の領域は高さ 1080 - 64 で、内容の高さ 2000 + 40 の末尾のボタンを下端に合わせる
+        assert_eq!(
+            content(cx),
+            Some((0., 64. - (2040. - 1016.))),
+            "フォーカスを受けたボタンまでスクロールすること"
+        );
+        cx.simulate_keystrokes("shift-tab");
         cx.simulate_keystrokes("shift-tab");
         press(cx, "space");
         cx.simulate_keystrokes("shift-tab");

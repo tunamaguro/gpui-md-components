@@ -134,6 +134,7 @@ mod tooltip;
     feature = "checkbox",
     feature = "chip",
     feature = "fab",
+    feature = "full-screen-dialog",
     feature = "list",
     feature = "menu",
     feature = "navigation-bar",
