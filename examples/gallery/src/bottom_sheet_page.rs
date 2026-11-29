@@ -113,6 +113,12 @@ impl Render for BottomSheetPage {
                                 this.standard = *value;
                                 cx.notify();
                             }))
+                            .peek(
+                                div()
+                                    .px(px(16.))
+                                    .pb(px(16.))
+                                    .child(label(&theme, "standard-title", "Golden Gate Park")),
+                            )
                             .child(
                                 div()
                                     .px(px(16.))
@@ -120,7 +126,6 @@ impl Render for BottomSheetPage {
                                     .flex()
                                     .flex_col()
                                     .gap(px(8.))
-                                    .child(label(&theme, "standard-title", "Golden Gate Park"))
                                     .child(label(
                                         &theme,
                                         "standard-body",

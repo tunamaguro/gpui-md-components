@@ -37,7 +37,7 @@ pub mod toolbar;
 pub mod tooltip;
 pub mod year_grid;
 
-pub use focus_visible::{is_focus_visible, is_focus_within_visible};
+pub use focus_visible::is_focus_visible;
 pub use interaction::InteractionSource;
 pub use root::{Root, root};
 

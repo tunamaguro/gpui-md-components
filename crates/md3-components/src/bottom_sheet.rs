@@ -9,16 +9,15 @@
 
 //! MD3 のボトムシート
 
-use std::rc::Rc;
-
 use gpui::{
     AnimationExt, AnyElement, App, ElementId, FocusHandle, InteractiveElement, IntoElement,
-    ParentElement, Pixels, Refineable, RenderOnce, SharedString, SpringAnimation,
-    StatefulInteractiveElement, StyleRefinement, Styled, Window, canvas, div,
+    ParentElement, Refineable, RenderOnce, SharedString, SpringAnimation,
+    StatefulInteractiveElement, StyleRefinement, Styled, Window, accesskit, canvas, div,
     prelude::FluentBuilder, px, relative,
 };
 use gpui_headless::button::Button as HeadlessButton;
 use gpui_headless::dialog::{Dialog as HeadlessDialog, DismissReason};
+use gpui_headless::disclosure::DisclosurePanel;
 use gpui_headless::scroll_area::ScrollArea;
 use md3_theme::md3_color::ColorRole;
 use md3_theme::md3_tokens::component::{scrim, sheet_bottom as tokens};
@@ -31,9 +30,6 @@ use crate::util;
 
 /// シートの最大幅 (Compose の `BottomSheetDefaults.SheetMaxWidth`)
 const MAX_WIDTH: Dp = Dp(640.0);
-
-/// 一部だけを見せるときの既定の高さ (Compose の `BottomSheetDefaults.SheetPeekHeight`)
-const PEEK_HEIGHT: Dp = Dp(56.0);
 
 /// ドラッグハンドルの上下の余白 (Compose の `DragHandleVerticalPadding`)
 const DRAG_HANDLE_VERTICAL_PADDING: Dp = Dp(22.0);
@@ -227,46 +223,49 @@ impl RenderOnce for ModalBottomSheet {
 /// [`StandardBottomSheet`] の開き具合
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum BottomSheetValue {
-    /// シートの上端から [`StandardBottomSheet::peek_height`] の高さだけを見せる
+    /// ドラッグハンドルと [`StandardBottomSheet::peek`] の内容だけを見せる
     #[default]
     PartiallyExpanded,
-    /// シート全体を見せる
+    /// [`StandardBottomSheet`] の子の要素も見せる
     Expanded,
 }
 
-type ValueChangeHandler = Rc<dyn Fn(&BottomSheetValue, &mut Window, &mut App)>;
+type ValueChangeHandler = Box<dyn Fn(&BottomSheetValue, &mut Window, &mut App)>;
 
 /// MD3 の標準のボトムシート (Compose の `BottomSheetScaffold` のシート)
 ///
 /// 置いた場所の親の大きさいっぱいに層を重ね、その下端の中央にシートを描く。置いた場所のレイアウトには影響しないため、
 /// 親を `relative` にすること。シートの外は覆わず、親の中のほかの要素はそのまま操作できる。
-/// シートは幅 640dp まで親の幅に広がり、高さは子の内容に合わせて [`StandardBottomSheet::peek_height`] から親の高さまで伸びる。
-/// 上側の角を丸め、SurfaceContainerLow で塗る。子の内容が収まらない場合は、シートの中が縦にスクロールする。
 /// シートの上のマウス操作は、シートの下の要素に届かない。
+/// シートは幅 640dp まで親の幅に広がり、上側の角を丸め、SurfaceContainerLow で塗る
+///
+/// 開き具合は呼び出し側が持ち、[`StandardBottomSheet::new`] に毎回渡す。
+/// シートには上から、ドラッグハンドル ([`StandardBottomSheet::drag_handle`] を設定した場合)、
+/// [`StandardBottomSheet::peek`] の内容、子の要素を並べる。子の要素は [`BottomSheetValue::Expanded`] の間だけ描き、
+/// [`BottomSheetValue::PartiallyExpanded`] の間は描かない (Tab で到達できず、支援技術にも公開されない)。
+/// シートの高さは並べた内容に合わせて親の高さまで伸び、収まらない場合は、ドラッグハンドルより下が縦にスクロールする。
+/// 開くときは、シートは一部だけの位置から DefaultSpatial のバネで動く。一部だけにするときは、すぐにその位置へ戻る。
+/// Compose と異なり、一部だけのときの高さは固定の値ではなく、ドラッグハンドルと peek の内容の高さになる。
+/// ドラッグで動かす操作は持たない
+///
 /// 余白は付けないため、子の要素で付けること。子はシートの角丸で切り抜かないため、
 /// ドラッグハンドルを置かずに背景を付けた子がシートの上端に来る場合 (スクロールで上端に来る場合を含む) は、
 /// 角丸の内側に収まるよう、内容全体の左右に余白を空けること
 ///
-/// 開き具合は呼び出し側が持ち、[`StandardBottomSheet::new`] に毎回渡す。
-/// [`BottomSheetValue::PartiallyExpanded`] では、シートを下へずらして上端から [`StandardBottomSheet::peek_height`] の高さだけを見せ、
-/// 残りは親の下端で切り取る。開き具合が変わると、シートはバネで動く。ドラッグで動かす操作は持たない
-///
 /// - [`StandardBottomSheet::drag_handle`] を設定すると、シートの上端に開き具合を切り替えるボタン (ドラッグハンドル) を置く。
 ///   クリック・フォーカス中の Enter と Space・支援技術からのクリック操作で、[`StandardBottomSheet::on_value_change`] の
 ///   ハンドラに、もう一方の開き具合を渡す
-/// - 一部だけを見せている間も、隠れた部分の要素は Tab で到達でき、支援技術にも公開される。
-///   キーボードの操作で内容の中の要素にフォーカスが移ると、[`StandardBottomSheet::on_value_change`] のハンドラに
-///   [`BottomSheetValue::Expanded`] を渡す。フォーカスが内容の中にある間は、1 度だけ渡す
-/// - 内容の中にフォーカスがあるまま [`BottomSheetValue::PartiallyExpanded`] に変わると、フォーカスをドラッグハンドルへ移す。
-///   ドラッグハンドルが無ければ、Tab では到達しないシート自身へ移す。変わった描画の後にフォーカスが別の要素へ移されていれば移さない
-/// - 一部だけを見せている間も、支援技術からは隠れた部分の要素を操作できる。キーボード以外でフォーカスが移った場合は開くよう求めない
+/// - 子の要素にフォーカスがあるまま一部だけにすると、フォーカスをドラッグハンドルへ移す。
+///   ドラッグハンドルが無ければ、Tab では到達しないシート自身へ移し、キーボードの操作の後ならシートにフォーカスリングを描く。
+///   変わった描画の後にフォーカスが別の要素へ移されていれば移さない
+/// - ドラッグハンドルも peek の内容も無いと、一部だけのときのシートは高さ 0 になる。開く操作をシートの外に置くこと
 /// - シートの中の要素にフォーカスが移ると、その要素が表示範囲に収まるようシートの中をスクロールする。
 ///   対象は `gpui_headless::scroll_area::scroll_into_view_on_focus` を子に置いた要素で、
 ///   シートの内容との間に `gpui::deferred` で遅らせて描く要素が無いもの
 /// - 内容が収まらない間は、内容の領域が Tab で到達できる要素になり、フォーカス中は上下の矢印キー・Page Up・Page Down・
 ///   Home・End でスクロールする。キーボードでフォーカスした間は、領域の内側にフォーカスリングを描く
 ///
-/// 支援技術には、内容の領域が [`StandardBottomSheet::new`] の `label` を名前とするスクロールの領域として公開される。
+/// 支援技術には、シートが [`StandardBottomSheet::new`] の `label` を名前とする領域として公開される。
 /// ドラッグハンドルは、開いているかどうかを `aria-expanded` で持つボタンとして公開される。
 /// [`Styled`] で付けたスタイルはシートに適用する。シートの背景はシートの色の層で塗るため、背景を付けても色は変わらない
 #[derive(IntoElement)]
@@ -274,7 +273,7 @@ pub struct StandardBottomSheet {
     id: ElementId,
     value: BottomSheetValue,
     label: SharedString,
-    peek_height: Pixels,
+    peek: Option<AnyElement>,
     drag_handle: Option<SharedString>,
     on_value_change: Option<ValueChangeHandler>,
     children: Vec<AnyElement>,
@@ -285,7 +284,7 @@ pub struct StandardBottomSheet {
 impl StandardBottomSheet {
     /// 開き具合が `value` のシートを作る
     ///
-    /// `label` は内容の領域のアクセシブルな名前にする。画面には表示しない。
+    /// `label` はシートのアクセシブルな名前にする。画面には表示しない。
     /// `id` は同じ親の中で一意にし、描画のたびに同じ値を渡すこと
     pub fn new(
         id: impl Into<ElementId>,
@@ -296,7 +295,7 @@ impl StandardBottomSheet {
             id: id.into(),
             value,
             label: label.into(),
-            peek_height: dp(PEEK_HEIGHT),
+            peek: None,
             drag_handle: None,
             on_value_change: None,
             children: Vec::new(),
@@ -305,11 +304,9 @@ impl StandardBottomSheet {
         }
     }
 
-    /// 一部だけを見せるときに見せる、シートの上端からの高さを設定する。既定は 56dp
-    ///
-    /// シートの最小の高さにもなる。親の高さより大きい場合は、親の高さまでになる
-    pub fn peek_height(mut self, height: Pixels) -> Self {
-        self.peek_height = height;
+    /// どちらの開き具合でも見せる内容を、ドラッグハンドルの下、子の要素の上に置く。複数回呼んだ場合は最後に渡した内容だけを置く
+    pub fn peek(mut self, content: impl IntoElement) -> Self {
+        self.peek = Some(content.into_any_element());
         self
     }
 
@@ -319,19 +316,19 @@ impl StandardBottomSheet {
         self
     }
 
-    /// ドラッグハンドルや内容へのフォーカスで開き具合を切り替えるよう求められたときに、求められた開き具合を渡して
-    /// `handler` を呼ぶ。複数回呼んだ場合は最後に渡した `handler` だけを呼ぶ
+    /// ドラッグハンドルで開き具合を切り替えるよう求められたときに、求められた開き具合を渡して `handler` を呼ぶ。
+    /// 複数回呼んだ場合は最後に渡した `handler` だけを呼ぶ
     ///
     /// 切り替えるには、`handler` で呼び出し側の状態を更新し、次の描画で [`StandardBottomSheet::new`] に渡すこと
     pub fn on_value_change(
         mut self,
         handler: impl Fn(&BottomSheetValue, &mut Window, &mut App) + 'static,
     ) -> Self {
-        self.on_value_change = Some(Rc::new(handler));
+        self.on_value_change = Some(Box::new(handler));
         self
     }
 
-    /// 色と形と、開き具合が変わるときの動きに使うテーマを設定する。設定しない場合はアプリのテーマを使う
+    /// 色と形と、開くときの動きに使うテーマを設定する。設定しない場合はアプリのテーマを使う
     pub fn theme(mut self, theme: SharedTheme) -> Self {
         self.theme = Some(theme);
         self
@@ -354,71 +351,48 @@ impl RenderOnce for StandardBottomSheet {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = self.theme.unwrap_or_else(|| cx.md3_theme().clone());
         let expanded = self.value == BottomSheetValue::Expanded;
-        let (height, parent_height, focus_requested, was_expanded) =
-            window.with_element_namespace(self.id.clone(), |window| {
-                (
-                    // 前の描画で測ったシートの高さ
-                    window.use_keyed_state("height", cx, |_, _| px(0.)),
-                    // 前の描画で測った親の高さ
-                    window.use_keyed_state("parent-height", cx, |_, _| px(0.)),
-                    // 内容へのフォーカスで開くよう求めたか
-                    window.use_keyed_state("focus-requested", cx, |_, _| false),
-                    // 前の描画で開いていたか
-                    window.use_keyed_state("was-expanded", cx, |_, _| false),
-                )
-            });
-        let measured = *height.read(cx);
+        let (height, partial_height) = window.with_element_namespace(self.id.clone(), |window| {
+            (
+                // 前の描画で測ったシートの高さ
+                window.use_keyed_state("height", cx, |_, _| px(0.)),
+                // 一部だけのときに最後に測ったシートの高さ (ドラッグハンドルと peek の内容の高さ)
+                window.use_keyed_state("partial-height", cx, |_, _| px(0.)),
+            )
+        });
+        let measured = (*height.read(cx), *partial_height.read(cx));
         let measure = canvas(
             move |bounds, window, cx| {
-                if *height.read(cx) != bounds.size.height {
-                    height.update(cx, |height, _| *height = bounds.size.height);
+                let size = bounds.size.height;
+                if *height.read(cx) != size {
+                    height.update(cx, |height, _| *height = size);
                     window.request_animation_frame();
+                }
+                if !expanded && *partial_height.read(cx) != size {
+                    partial_height.update(cx, |height, _| *height = size);
                 }
             },
             |_, _, _, _| {},
         )
         .absolute()
         .size_full();
-        let content_scope =
-            util::keyed_focus_handle(&(self.id.clone(), "content-scope").into(), window, cx);
+        let sheet_focus = util::keyed_focus_handle(&(self.id.clone(), "sheet").into(), window, cx);
+        let sheet_focus_visible = gpui_headless::is_focus_visible(&sheet_focus, window, cx);
         let drag_focus = self.drag_handle.as_ref().map(|_| {
             util::keyed_focus_handle(&(self.id.clone(), "drag-handle").into(), window, cx)
         });
-        // ハンドルが無いときに、一部だけにしたときのフォーカスの移り先にする、Tab で到達しないシートのフォーカス
-        let sheet_focus = util::keyed_focus_handle(&(self.id.clone(), "sheet").into(), window, cx);
-        // 内容にフォーカスがあるまま一部だけにすると、フォーカスのある要素が隠れることがあるため、
-        // 見えているハンドル (無ければシート) へ移す。contains_focused は前の描画の要素の木で判定する
-        if *was_expanded.read(cx) != expanded {
-            was_expanded.update(cx, |was_expanded, _| *was_expanded = expanded);
-            if !expanded && content_scope.contains_focused(window, cx) {
-                // 移す前の描画で、内容にフォーカスがあるとして開くよう求め直さない
-                focus_requested.update(cx, |requested, _| *requested = true);
-                let target = drag_focus.clone().unwrap_or_else(|| sheet_focus.clone());
-                let focused = window.focused(cx);
-                // 描画中のフォーカスの移動は再描画されないため、描き終えてから移す
-                window.defer(cx, move |window, cx| {
-                    if window.focused(cx) == focused {
-                        window.focus(&target, cx);
-                    }
-                });
-            }
-        }
-        // 内容の中の要素にキーボードでフォーカスが移ったら、隠れた部分を見せるよう開くことを求める
-        let focus_within = gpui_headless::is_focus_within_visible(&content_scope, window, cx);
-        if !focus_within {
-            if *focus_requested.read(cx) {
-                focus_requested.update(cx, |requested, _| *requested = false);
-            }
-        } else if !expanded
-            && !*focus_requested.read(cx)
-            && let Some(handler) = self.on_value_change.clone()
-        {
-            focus_requested.update(cx, |requested, _| *requested = true);
-            // 描画中に呼び出し側の状態を変えると描き直されないため、描き終えてから呼ぶ
-            window.defer(cx, move |window, cx| {
-                handler(&BottomSheetValue::Expanded, window, cx)
-            });
-        }
+        // 一部だけにして子の要素が消えるとき、フォーカスを移す先
+        let trigger = drag_focus.clone().unwrap_or_else(|| sheet_focus.clone());
+        let focus_ring = |rounded: bool| {
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .right_0()
+                .bottom_0()
+                .when(rounded, |this| this.rounded_full())
+                .border(dp(focus_ring::WIDTH))
+                .border_color(theme.color(focus_ring::COLOR))
+        };
         // 角丸は描画時の大きさで決まるため、背景と影は Shaped で包んだ層に描く
         let container = Shaped::new(
             div()
@@ -444,7 +418,7 @@ impl RenderOnce for StandardBottomSheet {
                 .track_focus(&focus)
                 .aria_label(label)
                 .aria_expanded(expanded)
-                .when_some(self.on_value_change.clone(), |this, handler| {
+                .when_some(self.on_value_change, |this, handler| {
                     this.on_click(move |_, window, cx| handler(&next, window, cx))
                 })
                 .flex()
@@ -456,19 +430,7 @@ impl RenderOnce for StandardBottomSheet {
                 .rounded_full()
                 .cursor_pointer()
                 // 大きさを変えないよう、フォーカスリングは重ねて描く
-                .when(focus_visible, |this| {
-                    this.child(
-                        div()
-                            .absolute()
-                            .top_0()
-                            .left_0()
-                            .right_0()
-                            .bottom_0()
-                            .rounded_full()
-                            .border(dp(focus_ring::WIDTH))
-                            .border_color(theme.color(focus_ring::COLOR)),
-                    )
-                })
+                .when(focus_visible, |this| this.child(focus_ring(true)))
                 .child(
                     div()
                         .w(dp(tokens::DOCKED_DRAG_HANDLE_WIDTH))
@@ -482,51 +444,38 @@ impl RenderOnce for StandardBottomSheet {
             util::keyed_focus_handle(&(self.id.clone(), "content").into(), window, cx);
         let content_focus_visible = gpui_headless::is_focus_visible(&content_focus, window, cx);
         let content = div()
-            .id("content-scope")
-            .track_focus(&content_scope)
             .relative()
             .flex()
             .flex_col()
             .min_h_0()
             .child(
                 ScrollArea::new("content")
-                    .aria_label(self.label)
                     .track_focus(&content_focus)
                     .min_h_0()
-                    .children(self.children),
+                    .children(self.peek)
+                    .child(
+                        DisclosurePanel::new("expanded-content", expanded, &trigger)
+                            .flex()
+                            .flex_col()
+                            .children(self.children),
+                    ),
             )
-            .when(content_focus_visible, |this| {
-                this.child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .right_0()
-                        .bottom_0()
-                        .border(dp(focus_ring::WIDTH))
-                        .border_color(theme.color(focus_ring::COLOR)),
-                )
-            });
-        // 親より高くするとシートの上端が切れるため、前の描画で測った親の高さまでにする
-        let parent = *parent_height.read(cx);
-        let peek = if parent > px(0.) {
-            self.peek_height.min(parent)
-        } else {
-            self.peek_height
-        };
+            .when(content_focus_visible, |this| this.child(focus_ring(false)));
         let mut sheet = div()
             .id(self.id.clone())
             .track_focus(&sheet_focus)
+            .role(accesskit::Role::Region)
+            .aria_label(self.label)
             .occlude()
             .absolute()
             .left_0()
             .right_0()
+            .bottom_0()
             .mx_auto()
             .flex()
             .flex_col()
             .w_full()
             .max_w(dp(MAX_WIDTH))
-            .min_h(peek)
             .max_h(relative(1.))
             // シートは置いた場所の文字のスタイルを受け継ぐため、折り返しを戻す
             .whitespace_normal()
@@ -534,26 +483,23 @@ impl RenderOnce for StandardBottomSheet {
             .child(container)
             .child(measure)
             .children(drag_handle)
-            .child(content);
+            .child(content)
+            .when(sheet_focus_visible, |this| this.child(focus_ring(false)));
         sheet.style().refine(&self.style);
-        // Compose の `StandardBottomSheet` と同じく、開くときは DefaultSpatial、一部だけにするときは FastEffects のバネで動く
-        let spring = theme.spring(if expanded {
-            MotionSchemeKey::DefaultSpatial
-        } else {
-            MotionSchemeKey::FastEffects
-        });
-        // 静止した位置は親の端から決め、測った高さは動いている途中にだけ使う。内容の高さが変わった描画でも、
-        // 前の描画の高さで位置がずれない。行き過ぎて戻るバネでは、シートの下端が親の下端から離れないよう 1 で止める
-        let hidden = (measured - peek).max(px(0.));
+        // 静止したシートは親の下端に揃える。開く途中は、一部だけの位置 (親の下端からハンドルと peek の高さ) から
+        // 測ったシートの高さまで上へ動かし、それより下は親の下端で切り取る。開いた最初の描画では前の描画の高さを使うが、
+        // 進み具合が 0 の位置は一部だけの位置と同じになる。行き過ぎて戻るバネでは、下端が親の下端から離れないよう 1 で止める
+        let (sheet_height, partial) = measured;
         let sheet = sheet.with_spring(
             (self.id, "offset"),
-            SpringAnimation::new(spring).to(expanded),
+            SpringAnimation::new(theme.spring(MotionSchemeKey::DefaultSpatial)).to(expanded),
             move |this, phase| {
                 let progress = phase.0.min(1.);
-                if progress <= 0.5 {
-                    this.top(relative(1.)).mt(-(peek + hidden * progress))
+                if expanded && progress < 1. {
+                    let rise = partial + (sheet_height - partial).max(px(0.)) * progress;
+                    this.top(relative(1.)).mt(-rise)
                 } else {
-                    this.bottom_0().mb(-(hidden * (1. - progress)))
+                    this
                 }
             },
         );
@@ -564,19 +510,6 @@ impl RenderOnce for StandardBottomSheet {
             .right_0()
             .bottom_0()
             .overflow_hidden()
-            .child(
-                canvas(
-                    move |bounds, window, cx| {
-                        if *parent_height.read(cx) != bounds.size.height {
-                            parent_height.update(cx, |height, _| *height = bounds.size.height);
-                            window.request_animation_frame();
-                        }
-                    },
-                    |_, _, _, _| {},
-                )
-                .absolute()
-                .size_full(),
-            )
             .child(sheet)
     }
 }
@@ -795,18 +728,17 @@ mod tests {
         );
     }
 
-    /// 開き具合と求められた開き具合を持ち、高さ `content` の赤い内容と高さ 20 のボタンを入れた標準のシートを、
-    /// 幅 `width`・高さ 400 の親に置いて描くビュー。親を押した回数を数える
+    /// 開き具合と求められた開き具合を持つ標準のシートを、幅 `width`・高さ 400 の親に置いて描くビュー。
+    /// peek の内容は高さ `peek` の赤い箱で、子の要素は高さ 200 の青い箱と高さ 20 のボタン。親を押した回数を数える
     struct StandardView {
         value: BottomSheetValue,
         requested: Vec<BottomSheetValue>,
-        content: f32,
+        peek: f32,
         width: f32,
         background_clicks: usize,
-        peek: f32,
         /// ドラッグハンドルを置くか
         handle: bool,
-        /// 内容の中のボタンのフォーカス
+        /// 子の要素のボタンのフォーカス
         inner: FocusHandle,
     }
 
@@ -823,14 +755,14 @@ mod tests {
                 }))
                 .child(
                     StandardBottomSheet::new("standard", self.value, "Details")
-                        .peek_height(px(self.peek))
                         .when(self.handle, |this| this.drag_handle("Drag handle"))
                         .on_value_change(cx.listener(|this, value: &BottomSheetValue, _, cx| {
                             this.requested.push(*value);
                             this.value = *value;
                             cx.notify();
                         }))
-                        .child(div().flex_none().h(px(self.content)).bg(gpui::red()))
+                        .peek(div().flex_none().h(px(self.peek)).bg(gpui::red()))
+                        .child(div().flex_none().h(px(200.)).bg(gpui::blue()))
                         .child(
                             gpui_headless::button::Button::new("inner")
                                 .track_focus(&self.inner)
@@ -842,7 +774,6 @@ mod tests {
 
     fn open_standard(
         cx: &mut TestAppContext,
-        content: f32,
     ) -> (gpui::Entity<StandardView>, &mut VisualTestContext) {
         cx.update(crate::init);
         let (view, cx) = cx.add_window_view(move |window, cx| {
@@ -851,10 +782,9 @@ mod tests {
             StandardView {
                 value: BottomSheetValue::PartiallyExpanded,
                 requested: Vec::new(),
-                content,
+                peek: 50.,
                 width: 600.,
                 background_clicks: 0,
-                peek: 56.,
                 handle: true,
                 inner: cx.focus_handle(),
             }
@@ -870,55 +800,41 @@ mod tests {
         }
     }
 
-    /// 赤い内容の左上の位置
-    fn red_origin(cx: &mut VisualTestContext) -> (f32, f32) {
+    /// `color` で塗った矩形の左上の位置
+    fn origin_of(cx: &mut VisualTestContext, color: gpui::Hsla) -> Option<(f32, f32)> {
         cx.update(|window, _| {
             let scale = window.scale_factor();
             window
                 .painted_quads()
                 .into_iter()
-                .find(|quad| quad.background == gpui::red().into())
+                .find(|quad| quad.background == color.into())
                 .map(|quad| {
                     (
                         quad.bounds.origin.x.0 / scale,
                         quad.bounds.origin.y.0 / scale,
                     )
                 })
-                .expect("内容を描くこと")
         })
     }
 
-    /// 赤い内容の上端
+    /// peek の内容の上端
     fn red_top(cx: &mut VisualTestContext) -> f32 {
-        red_origin(cx).1
+        origin_of(cx, gpui::red()).expect("peek の内容を描くこと").1
     }
 
-    /// ドラッグハンドルの押せる範囲の高さ
-    const HANDLE: f32 = 48.;
-
-    #[gpui::test]
-    fn 標準のシートは一部だけを見せ_開くとシート全体を見せる(
-        cx: &mut TestAppContext,
+    fn set_value(
+        view: &gpui::Entity<StandardView>,
+        cx: &mut VisualTestContext,
+        value: BottomSheetValue,
     ) {
-        let (view, cx) = open_standard(cx, 200.);
-        // シートの上端は親の下端から 56 の位置で、内容はドラッグハンドルの下に続く
-        assert_eq!(red_top(cx), 400. - 56. + HANDLE);
         view.update(cx, |view, cx| {
-            view.value = BottomSheetValue::Expanded;
+            view.value = value;
             cx.notify();
         });
         standard_frame(cx);
-        assert_eq!(red_top(cx), 400. - (HANDLE + 200. + 20.) + HANDLE);
     }
 
-    #[gpui::test]
-    fn ドラッグハンドルはクリックとエンターキーで開き具合を切り替えるよう求める(
-        cx: &mut TestAppContext,
-    ) {
-        let (view, cx) = open_standard(cx, 200.);
-        cx.update(|window, _| window.activate_window());
-        cx.simulate_keystrokes("tab");
-        standard_frame(cx);
+    fn press_enter(cx: &mut VisualTestContext) {
         let keystroke = gpui::Keystroke::parse("enter").expect("キーを解釈できること");
         cx.simulate_event(gpui::KeyDownEvent {
             keystroke: keystroke.clone(),
@@ -927,13 +843,39 @@ mod tests {
         });
         cx.simulate_event(gpui::KeyUpEvent { keystroke });
         standard_frame(cx);
+    }
+
+    /// ドラッグハンドルの押せる範囲の高さ
+    const HANDLE: f32 = 48.;
+
+    #[gpui::test]
+    fn 一部だけのときはハンドルと_peek_の内容だけを描き_開くと子の要素も描く(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = open_standard(cx);
+        assert_eq!(red_top(cx), 400. - 50.);
+        assert_eq!(origin_of(cx, gpui::blue()), None, "子の要素は描かないこと");
+        set_value(&view, cx, BottomSheetValue::Expanded);
+        assert_eq!(red_top(cx), 400. - (50. + 200. + 20.));
+        assert_eq!(origin_of(cx, gpui::blue()), Some((0., 400. - 220.)));
+    }
+
+    #[gpui::test]
+    fn ドラッグハンドルはクリックとエンターキーで開き具合を切り替えるよう求める(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = open_standard(cx);
+        cx.update(|window, _| window.activate_window());
+        cx.simulate_keystrokes("tab");
+        standard_frame(cx);
+        press_enter(cx);
         assert_eq!(
             view.read_with(cx, |view, _| view.requested.clone()),
             vec![BottomSheetValue::Expanded]
         );
-        // 開いたシートの上端は 400 - (48 + 200 + 20) で、ハンドルはその直下にある
+        // 開いたシートの上端は 400 - (48 + 50 + 200 + 20) で、ハンドルはその直下にある
         cx.simulate_click(
-            point(px(300.), px(400. - (HANDLE + 200. + 20.) + HANDLE / 2.)),
+            point(px(300.), px(400. - (HANDLE + 270.) + HANDLE / 2.)),
             Modifiers::none(),
         );
         standard_frame(cx);
@@ -944,36 +886,53 @@ mod tests {
                 BottomSheetValue::PartiallyExpanded
             ]
         );
-        assert_eq!(red_top(cx), 400. - 56. + HANDLE);
+        assert_eq!(red_top(cx), 400. - 50.);
     }
 
     #[gpui::test]
     fn 標準のシートは親の高さまでしか伸びない(cx: &mut TestAppContext) {
-        let (view, cx) = open_standard(cx, 1000.);
+        let (view, cx) = open_standard(cx);
         view.update(cx, |view, cx| {
-            view.value = BottomSheetValue::Expanded;
+            view.peek = 1000.;
             cx.notify();
         });
         standard_frame(cx);
-        assert_eq!(red_top(cx), HANDLE, "シートの上端は親の上端に揃うこと");
+        assert_eq!(red_top(cx), HANDLE, "ハンドルは親の上端に収まること");
     }
 
     #[gpui::test]
     fn 標準のシートは幅_640_までに収めて親の中央に置く(
         cx: &mut TestAppContext,
     ) {
-        let (view, cx) = open_standard(cx, 200.);
+        let (view, cx) = open_standard(cx);
         view.update(cx, |view, cx| {
             view.width = 1000.;
             cx.notify();
         });
         standard_frame(cx);
-        assert_eq!(red_origin(cx), ((1000. - 640.) / 2., 400. - 56. + HANDLE));
+        assert_eq!(
+            origin_of(cx, gpui::red()),
+            Some(((1000. - 640.) / 2., 400. - 50.))
+        );
+    }
+
+    #[gpui::test]
+    fn 一部だけのときに_peek_の高さが変わっても_同じ描画で下端に揃える(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = open_standard(cx);
+        view.update(cx, |view, _| view.peek = 80.);
+        // 測った高さによる描き直しを挟まず、高さが変わった 1 回の描画だけを確かめる
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        assert_eq!(red_top(cx), 400. - 80.);
     }
 
     #[gpui::test]
     fn シートの上のクリックは下の要素に届かない(cx: &mut TestAppContext) {
-        let (view, cx) = open_standard(cx, 200.);
+        let (view, cx) = open_standard(cx);
         cx.simulate_click(point(px(100.), px(390.)), Modifiers::none());
         standard_frame(cx);
         assert_eq!(view.read_with(cx, |view, _| view.background_clicks), 0);
@@ -987,30 +946,23 @@ mod tests {
     }
 
     #[gpui::test]
-    fn 一部だけを見せる間にキーボードで内容にフォーカスが移ると開くよう求める(
+    fn 子の要素にフォーカスがあるまま一部だけにすると_ハンドルへフォーカスを移す(
         cx: &mut TestAppContext,
     ) {
-        let (view, cx) = open_standard(cx, 200.);
+        let (view, cx) = open_standard(cx);
+        set_value(&view, cx, BottomSheetValue::Expanded);
         cx.update(|window, _| window.activate_window());
-        // ドラッグハンドルの次に内容の中のボタンへ移る
+        // ドラッグハンドルの次に子の要素のボタンへ移る
         for _ in 0..2 {
             cx.simulate_keystrokes("tab");
             standard_frame(cx);
         }
-        assert_eq!(
-            view.read_with(cx, |view, _| view.requested.clone()),
-            vec![BottomSheetValue::Expanded]
+        let inner = view.read_with(cx, |view, _| view.inner.clone());
+        assert!(
+            cx.update(|window, _| inner.is_focused(window)),
+            "子の要素のボタンにフォーカスすること"
         );
-        // 内容にフォーカスがあるまま一部だけにすると、フォーカスをハンドルへ移し、開くよう求め直さない
-        view.update(cx, |view, cx| {
-            view.value = BottomSheetValue::PartiallyExpanded;
-            cx.notify();
-        });
-        standard_frame(cx);
-        assert_eq!(
-            view.read_with(cx, |view, _| view.requested.clone()),
-            vec![BottomSheetValue::Expanded]
-        );
+        set_value(&view, cx, BottomSheetValue::PartiallyExpanded);
         let ring = cx.update(|_, cx| cx.md3_theme().color(focus_ring::COLOR));
         let rings: Vec<f32> = cx.update(|window, _| {
             let scale = window.scale_factor();
@@ -1022,84 +974,16 @@ mod tests {
                 .collect()
         });
         assert!(
-            !rings.is_empty() && rings.iter().all(|y| *y == 400. - 56.),
+            !rings.is_empty() && rings.iter().all(|y| *y == 400. - 50. - HANDLE),
             "フォーカスリングをハンドルに描くこと: {rings:?}"
         );
     }
 
     #[gpui::test]
-    fn 見せる高さが親より高いと_親の高さまでにする(cx: &mut TestAppContext) {
-        let (view, cx) = open_standard(cx, 1000.);
-        view.update(cx, |view, cx| {
-            view.peek = 500.;
-            cx.notify();
-        });
-        standard_frame(cx);
-        assert_eq!(red_top(cx), HANDLE, "シートの上端は親の上端に揃うこと");
-    }
-
-    #[gpui::test]
-    fn 一部だけを見せる間に内容の高さが変わっても_同じ描画で見せる高さを保つ(
+    fn ハンドルが無いと_子の要素にフォーカスがあるまま一部だけにしたときシートへフォーカスを移す(
         cx: &mut TestAppContext,
     ) {
-        let (view, cx) = open_standard(cx, 200.);
-        view.update(cx, |view, _| {
-            view.content = 50.;
-        });
-        // 測った高さによる描き直しを挟まず、高さが変わった 1 回の描画だけを確かめる
-        let top = cx.update(|window, cx| {
-            window.refresh();
-            window.draw(cx).clear(cx);
-            let scale = window.scale_factor();
-            window
-                .painted_quads()
-                .into_iter()
-                .find(|quad| quad.background == gpui::red().into())
-                .map(|quad| quad.bounds.origin.y.0 / scale)
-                .expect("内容を描くこと")
-        });
-        assert_eq!(top, 400. - 56. + HANDLE);
-    }
-
-    #[gpui::test]
-    fn ハンドルで開いてから内容にフォーカスして一部だけにしても_開くよう求め直さない(
-        cx: &mut TestAppContext,
-    ) {
-        let (view, cx) = open_standard(cx, 200.);
-        cx.update(|window, _| window.activate_window());
-        cx.simulate_keystrokes("tab");
-        standard_frame(cx);
-        let keystroke = gpui::Keystroke::parse("enter").expect("キーを解釈できること");
-        cx.simulate_event(gpui::KeyDownEvent {
-            keystroke: keystroke.clone(),
-            is_held: false,
-            prefer_character_input: false,
-        });
-        cx.simulate_event(gpui::KeyUpEvent { keystroke });
-        standard_frame(cx);
-        cx.simulate_keystrokes("tab");
-        standard_frame(cx);
-        let inner = view.read_with(cx, |view, _| view.inner.clone());
-        assert!(
-            cx.update(|window, _| inner.is_focused(window)),
-            "内容のボタンにフォーカスすること"
-        );
-        view.update(cx, |view, cx| {
-            view.value = BottomSheetValue::PartiallyExpanded;
-            cx.notify();
-        });
-        standard_frame(cx);
-        assert_eq!(
-            view.read_with(cx, |view, _| view.requested.clone()),
-            vec![BottomSheetValue::Expanded]
-        );
-    }
-
-    #[gpui::test]
-    fn ハンドルが無いと_内容にフォーカスがあるまま一部だけにしたときシートへフォーカスを移す(
-        cx: &mut TestAppContext,
-    ) {
-        let (view, cx) = open_standard(cx, 200.);
+        let (view, cx) = open_standard(cx);
         view.update(cx, |view, cx| {
             view.handle = false;
             view.value = BottomSheetValue::Expanded;
@@ -1112,13 +996,27 @@ mod tests {
         let inner = view.read_with(cx, |view, _| view.inner.clone());
         assert!(
             cx.update(|window, _| inner.is_focused(window)),
-            "内容のボタンにフォーカスすること"
+            "子の要素のボタンにフォーカスすること"
         );
-        view.update(cx, |view, cx| {
-            view.value = BottomSheetValue::PartiallyExpanded;
-            cx.notify();
+        set_value(&view, cx, BottomSheetValue::PartiallyExpanded);
+        let ring = cx.update(|_, cx| cx.md3_theme().color(focus_ring::COLOR));
+        let rings: Vec<(f32, f32)> = cx.update(|window, _| {
+            let scale = window.scale_factor();
+            window
+                .painted_quads()
+                .into_iter()
+                .filter(|quad| quad.border_color == ring)
+                .map(|quad| {
+                    (
+                        quad.bounds.origin.y.0 / scale,
+                        quad.bounds.size.height.0 / scale,
+                    )
+                })
+                .collect()
         });
-        standard_frame(cx);
-        assert!(cx.update(|window, cx| !inner.is_focused(window) && window.focused(cx).is_some()));
+        assert!(
+            !rings.is_empty() && rings.iter().all(|ring| *ring == (400. - 50., 50.)),
+            "フォーカスリングをシートに描くこと: {rings:?}"
+        );
     }
 }
