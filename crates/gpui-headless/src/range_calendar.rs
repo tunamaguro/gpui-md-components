@@ -6,6 +6,7 @@
 
 //! 月を縦に並べて日付の範囲を選ぶ、見た目を持たないカレンダー
 
+use crate::scroll_area::scroll_into_view_on_focus;
 use std::cell::Cell;
 use std::ops::RangeInclusive;
 use std::rc::Rc;
@@ -603,6 +604,7 @@ impl RenderOnce for RangeCalendar {
 
         self.inner
             .id(self.id)
+            .child(scroll_into_view_on_focus(&focus))
             .track_focus(&focus.tab_stop(true))
             .role(accesskit::Role::Group)
             .on_key_down(on_key_down)

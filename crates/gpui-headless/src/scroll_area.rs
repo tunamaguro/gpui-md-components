@@ -1,10 +1,10 @@
 //! 縦にスクロールする領域と、フォーカスを受けた要素をその表示範囲に収める仕組み
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, Bounds, Div, ElementId, FocusHandle, InteractiveElement, IntoElement,
+    AnyElement, App, Bounds, Div, ElementId, FocusHandle, Global, InteractiveElement, IntoElement,
     KeyDownEvent, ParentElement, Pixels, RenderOnce, ScrollHandle, SharedString,
     StatefulInteractiveElement, StyleRefinement, Styled, WeakFocusHandle, Window, accesskit,
     canvas, div, point, prelude::FluentBuilder, px,
@@ -16,17 +16,26 @@ const LINE_STEP: Pixels = px(40.);
 /// 前の表示範囲の末尾が次の表示範囲に残るよう、1 より小さくする
 const PAGE_RATIO: f32 = 0.875;
 
+/// prepaint 中の [`ScrollArea`] の入れ子。内側ほど後ろに置き、各領域が内容の中から求められた表示の範囲を持つ
+#[derive(Default)]
+struct RevealScopes(Vec<Rc<Cell<Option<Bounds<Pixels>>>>>);
+
+impl Global for RevealScopes {}
+
 /// フォーカスを受けたときに、`focus_handle` の要素を囲む [`ScrollArea`] の表示範囲に収めるよう求める要素
 ///
 /// `focus_handle` の要素の子に置くと、その要素と同じ位置と大きさで、見た目を持たずに置かれる。
-/// `focus_handle` にフォーカスがある間は描画ごとに求め、[`ScrollArea`] はフォーカスが移った描画でだけ応じる。
-/// 囲む [`ScrollArea`] が無い場合は何もしない
+/// 求める先は、この要素を内容に持つ最も内側の [`ScrollArea`] で、囲む [`ScrollArea`] が無い場合は何もしない。
+/// gpui の `List` などの、gpui の自動スクロールを扱う要素には影響しない
 pub fn scroll_into_view_on_focus(focus_handle: &FocusHandle) -> impl IntoElement {
     let focus_handle = focus_handle.clone();
     canvas(
-        move |bounds, window, _| {
-            if focus_handle.is_focused(window) {
-                window.request_autoscroll(bounds);
+        move |bounds, window, cx| {
+            // フォーカスがある間は描画ごとに求め、応じるかは領域がフォーカスの移動で決める
+            if focus_handle.is_focused(window)
+                && let Some(scope) = cx.default_global::<RevealScopes>().0.last()
+            {
+                scope.set(Some(bounds));
             }
         },
         |_, _, _, _| {},
@@ -40,7 +49,7 @@ pub fn scroll_into_view_on_focus(focus_handle: &FocusHandle) -> impl IntoElement
 /// フレームをまたいで持つ領域の状態
 struct ScrollState {
     scroll: ScrollHandle,
-    /// 直前の描画でのウィンドウのフォーカス
+    /// 直前に表示を求められた描画でのウィンドウのフォーカス。求められなかった描画の後は `None`
     last_focus: RefCell<Option<WeakFocusHandle>>,
 }
 
@@ -48,7 +57,7 @@ struct ScrollState {
 ///
 /// 内容が収まらない間は、Tab で到達できる要素として、フォーカスを受ける。
 /// フォーカスを受けている間は、修飾キーなしの次のキーでスクロールする。
-/// 内容の中の要素にフォーカスがある間は、その要素がキーを受ける
+/// 内容の中の要素にフォーカスがある間と、内容が収まっている間は、キーを受けずに伝える
 ///
 /// - 上下の矢印キーで 40px ずつ
 /// - Page Up と Page Down で表示範囲の高さの 7/8 ずつ
@@ -56,10 +65,16 @@ struct ScrollState {
 ///
 /// 内容の中で [`scroll_into_view_on_focus`] を置いた要素にフォーカスが移ると、次の描画でその要素が表示範囲に収まるようスクロールする。
 /// 要素が表示範囲より高い場合は、要素の上端を表示範囲の上端に合わせる。
-/// ポインターやキーでスクロールした後も、フォーカスが移らない限りはスクロールし直さない
+/// [`ScrollArea`] の中に [`ScrollArea`] を置いた場合は、内側で収めた後の範囲を外側でも収める。
+/// ポインターやキーでスクロールした後も、フォーカスが移らない限りはスクロールし直さない。
+/// [`scroll_into_view_on_focus`] を置いていない要素にフォーカスが移っても、スクロールしない
 ///
-/// 支援技術には role `scroll view` として公開される。アクセシブルな名前は [`ScrollArea::aria_label`] で与えること。
-/// フォーカスの見た目は [`ScrollArea::track_focus`] で渡したフォーカスで呼び出し側が描く
+/// 支援技術には role `scroll view` として公開される。スクロールの位置と範囲は公開しない。
+/// 支援技術からのスクロールの操作 (ScrollUp・ScrollDown) では、Page Up と Page Down と同じ量だけスクロールする。
+/// 支援技術から内容の中の要素に ScrollIntoView を求めても、スクロールしない。
+/// アクセシブルな名前は [`ScrollArea::aria_label`] で与えること。
+/// フォーカスの見た目は [`ScrollArea::track_focus`] で渡したフォーカスで呼び出し側が描く。
+/// [`Styled`] は表示範囲の要素に適用し、子は表示範囲の中の縦に並べる箱に入れる。表示範囲の高さは呼び出し側が制約すること
 #[derive(IntoElement)]
 pub struct ScrollArea {
     id: ElementId,
@@ -113,6 +128,11 @@ impl Styled for ScrollArea {
     }
 }
 
+/// `scroll` を `y` だけ動かした位置。範囲の外は範囲に収める
+fn scrolled_by(scroll: &ScrollHandle, y: Pixels) -> Pixels {
+    (scroll.offset().y + y).clamp(-scroll.max_offset().y, px(0.))
+}
+
 impl RenderOnce for ScrollArea {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let state = window
@@ -131,35 +151,66 @@ impl RenderOnce for ScrollArea {
                 .clone()
         });
         let scroll = state.scroll.clone();
+        // スクロールの最大量は直前の prepaint で記録した値。
         // Pixels の比較は -0 を 0 より小さいとするため、f32 で比べる
-        let scrollable = scroll.max_offset().y / px(1.) > 0.;
+        let max_y = scroll.max_offset().y / px(1.);
+        let scrollable = max_y > 0.;
         // 内容が収まった後も、フォーカス中はフォーカスを保つ
         let focusable = scrollable || focus_handle.is_focused(window);
+        let scope = Rc::new(Cell::new(None));
 
-        // 内容より前に prepaint し、領域の外の要素が求めた表示を取り除く
-        let clear = canvas(
-            |_, window, _| {
-                window.take_autoscroll();
-            },
-            |_, _, _, _| {},
-        )
-        .absolute();
+        // 内容より前に prepaint し、内容の中の要素が表示を求める先をこの領域にする
+        let enter = {
+            let scope = scope.clone();
+            canvas(
+                move |_, _, cx| cx.default_global::<RevealScopes>().0.push(scope.clone()),
+                |_, _, _, _| {},
+            )
+            .absolute()
+        };
         // 内容より後に prepaint し、内容の中の要素が求めた表示に応じる
-        let reveal = {
+        let leave = {
             let state = state.clone();
             canvas(
                 move |_, window, cx| {
-                    let target = window.take_autoscroll();
-                    let focused = window.focused(cx).map(|focus| focus.downgrade());
-                    if *state.last_focus.borrow() == focused {
-                        return;
-                    }
-                    *state.last_focus.borrow_mut() = focused;
-                    if let Some(target) = target
-                        && let Some(y) = reveal_offset(&state.scroll, target)
-                    {
-                        state.scroll.set_offset(point(state.scroll.offset().x, y));
+                    let scopes = &mut cx.default_global::<RevealScopes>().0;
+                    scopes.pop();
+                    let outer = scopes.last().cloned();
+                    let scroll = &state.scroll;
+                    // 内容があふれたかが描画時と変わったら、Tab で到達できるかを描き直す
+                    if (scroll.max_offset().y / px(1.) > 0.) != scrollable {
                         window.request_animation_frame();
+                    }
+                    let Some(target) = scope.take() else {
+                        // 仮想化した一覧の行のように、フォーカスを受けた要素が後のフレームで描かれる場合に応じ直す
+                        state.last_focus.take();
+                        return;
+                    };
+                    let focused = window.focused(cx).map(|focus| focus.downgrade());
+                    let moved = *state.last_focus.borrow() != focused;
+                    *state.last_focus.borrow_mut() = focused;
+                    let view = scroll.bounds();
+                    let mut shown = target;
+                    if moved {
+                        let offset = scroll.offset().y;
+                        let delta =
+                            if target.top() < view.top() || target.size.height > view.size.height {
+                                view.top() - target.top()
+                            } else if target.bottom() > view.bottom() {
+                                view.bottom() - target.bottom()
+                            } else {
+                                px(0.)
+                            };
+                        let y = scrolled_by(scroll, delta);
+                        if y / px(1.) != offset / px(1.) {
+                            scroll.set_offset(point(scroll.offset().x, y));
+                            shown.origin.y += y - offset;
+                            window.request_animation_frame();
+                        }
+                    }
+                    // 外側の領域には、この領域の表示範囲で切り取った範囲を収めるよう求める
+                    if let Some(outer) = outer {
+                        outer.set(Some(shown.intersect(&view)));
                     }
                 },
                 |_, _, _, _| {},
@@ -171,26 +222,38 @@ impl RenderOnce for ScrollArea {
             let focus_handle = focus_handle.clone();
             let scroll = scroll.clone();
             move |event: &KeyDownEvent, window: &mut Window, cx: &mut App| {
-                if event.keystroke.modifiers.modified() || !focus_handle.is_focused(window) {
+                if event.keystroke.modifiers.modified()
+                    || !focus_handle.is_focused(window)
+                    || scroll.max_offset().y / px(1.) <= 0.
+                {
                     return;
                 }
-                let offset = scroll.offset();
                 let page = scroll.bounds().size.height * PAGE_RATIO;
                 let y = match event.keystroke.key.as_str() {
-                    "up" => offset.y + LINE_STEP,
-                    "down" => offset.y - LINE_STEP,
-                    "pageup" => offset.y + page,
-                    "pagedown" => offset.y - page,
+                    "up" => scrolled_by(&scroll, LINE_STEP),
+                    "down" => scrolled_by(&scroll, -LINE_STEP),
+                    "pageup" => scrolled_by(&scroll, page),
+                    "pagedown" => scrolled_by(&scroll, -page),
                     "home" => px(0.),
                     "end" => -scroll.max_offset().y,
                     _ => return,
                 };
                 cx.stop_propagation();
-                scroll.set_offset(point(offset.x, y.clamp(-scroll.max_offset().y, px(0.))));
+                scroll.set_offset(point(scroll.offset().x, y));
                 window.refresh();
             }
         };
-
+        let page_action = |direction: f32| {
+            let scroll = scroll.clone();
+            move |_: Option<&accesskit::ActionData>, window: &mut Window, _: &mut App| {
+                let page = scroll.bounds().size.height * PAGE_RATIO;
+                scroll.set_offset(point(
+                    scroll.offset().x,
+                    scrolled_by(&scroll, page * direction),
+                ));
+                window.refresh();
+            }
+        };
         self.inner
             .id(self.id)
             .overflow_y_scroll()
@@ -201,26 +264,13 @@ impl RenderOnce for ScrollArea {
                 this.track_focus(&focus_handle.clone().tab_index(0).tab_stop(scrollable))
             })
             .on_key_down(on_key_down)
-            .child(clear)
+            .on_a11y_action(accesskit::Action::ScrollUp, page_action(1.))
+            .on_a11y_action(accesskit::Action::ScrollDown, page_action(-1.))
+            .child(enter)
             // スクロール領域の直下の子は縮むため、内容の高さを保つ箱に入れる
             .child(div().flex().flex_col().flex_none().children(self.children))
-            .child(reveal)
+            .child(leave)
     }
-}
-
-/// 表示範囲に `target` を収めるスクロールの位置。今の位置で収まっていれば `None`
-fn reveal_offset(scroll: &ScrollHandle, target: Bounds<Pixels>) -> Option<Pixels> {
-    let view = scroll.bounds();
-    let offset = scroll.offset().y;
-    let y = if target.top() < view.top() || target.size.height > view.size.height {
-        offset + (view.top() - target.top())
-    } else if target.bottom() > view.bottom() {
-        offset - (target.bottom() - view.bottom())
-    } else {
-        return None;
-    };
-    let y = y.clamp(-scroll.max_offset().y, px(0.));
-    (y / px(1.) != offset / px(1.)).then_some(y)
 }
 
 #[cfg(test)]
@@ -339,6 +389,123 @@ mod tests {
             top(cx, 4),
             Some(200. - 150.),
             "フォーカスが移らなければスクロールし直さない"
+        );
+    }
+
+    /// 領域の前のボタンと、高さ 200 の領域に高さ `content` の空白を置いたビュー。空白の後に高さ 100 の内側の領域を置き、
+    /// その中に色 `color(0)` の高さ 50 のボタンを置く
+    struct NestedView {
+        outside: FocusHandle,
+        area: FocusHandle,
+        inner: FocusHandle,
+        content: f32,
+        /// ルートまで伝わったキーの数
+        bubbled: usize,
+    }
+
+    impl Render for NestedView {
+        fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .on_key_down(cx.listener(|this, _: &KeyDownEvent, _, _| this.bubbled += 1))
+                .child(
+                    Button::new("outside")
+                        .track_focus(&self.outside)
+                        .size(px(10.)),
+                )
+                .child(
+                    ScrollArea::new("area")
+                        .track_focus(&self.area)
+                        .h(px(200.))
+                        .child(div().flex_none().h(px(self.content)))
+                        .child(
+                            ScrollArea::new("inner").flex_none().h(px(100.)).child(
+                                Button::new("button")
+                                    .track_focus(&self.inner)
+                                    .flex_none()
+                                    .h(px(50.))
+                                    .bg(color(0)),
+                            ),
+                        ),
+                )
+        }
+    }
+
+    fn setup_nested(
+        cx: &mut TestAppContext,
+        content: f32,
+    ) -> (gpui::Entity<NestedView>, &mut VisualTestContext) {
+        add_test_window(cx, move |_, cx| NestedView {
+            outside: cx.focus_handle(),
+            area: cx.focus_handle(),
+            inner: cx.focus_handle(),
+            content,
+            bubbled: 0,
+        })
+    }
+
+    #[gpui::test]
+    fn 内側の領域で収めた要素を外側の領域でも収める(cx: &mut TestAppContext) {
+        let (view, cx) = setup_nested(cx, 400.);
+        let inner = view.read_with(cx, |view, _| view.inner.clone());
+        cx.update(|window, cx| window.focus(&inner, cx));
+        next_frame(cx);
+        // 内側の領域の上端 400 から高さ 50 のボタンの下端 450 を、外側の表示範囲の下端 200 に合わせる
+        assert_eq!(top(cx, 0), Some(150.));
+    }
+
+    #[gpui::test]
+    fn 内容があふれた最初の描画の後に_tab_で領域に到達できる(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = setup_nested(cx, 0.);
+        let (outside, area) =
+            view.read_with(cx, |view, _| (view.outside.clone(), view.area.clone()));
+        cx.update(|window, cx| window.focus(&outside, cx));
+        next_frame(cx);
+        assert!(
+            !cx.update(|window, _| area.is_focused(window)),
+            "内容が収まっている間は到達しない"
+        );
+        // 外のボタンにフォーカスを保ったまま、内容をあふれさせる
+        view.update(cx, |view, cx| {
+            view.content = 400.;
+            cx.notify();
+        });
+        // 内容があふれた描画では、まだ Tab で到達できない。その描画が次のフレームを求めることで到達できるようになる。
+        // テストの Tab はキーを送る前に描き直すため、次のフレームを求めたことを直接確かめる
+        cx.update(|_, _| ());
+        assert!(
+            cx.update(|window, cx| window.simulate_next_frame(cx)) > 0,
+            "内容があふれたら描き直すこと"
+        );
+        cx.run_until_parked();
+        cx.simulate_keystrokes("tab");
+        assert!(cx.update(|window, _| area.is_focused(window)));
+        press(cx, "end");
+        assert_eq!(top(cx, 0), Some(400. - 300.));
+    }
+
+    #[gpui::test]
+    fn 内容が収まった領域はキーを受けずに伝える(cx: &mut TestAppContext) {
+        let (view, cx) = setup_nested(cx, 400.);
+        let area = view.read_with(cx, |view, _| view.area.clone());
+        next_frame(cx);
+        cx.update(|window, cx| window.focus(&area, cx));
+        view.update(cx, |view, cx| {
+            view.content = 0.;
+            cx.notify();
+        });
+        next_frame(cx);
+        assert!(
+            cx.update(|window, _| area.is_focused(window)),
+            "内容が収まった後もフォーカスを保つ"
+        );
+        press(cx, "pagedown");
+        assert_eq!(
+            view.read_with(cx, |view, _| view.bubbled),
+            1,
+            "動かせないキーを伝えること"
         );
     }
 

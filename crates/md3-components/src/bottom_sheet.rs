@@ -43,7 +43,8 @@ type DismissHandler = Box<dyn Fn(&DismissReason, &mut Window, &mut App)>;
 ///
 /// - 開いたとき、[`ModalBottomSheet::initial_focus`] の要素か、シートの中で Tab で到達できる最初の要素にフォーカスを移す。
 ///   どちらも無ければシートにフォーカスを移す
-/// - シートの中の要素にフォーカスが移ると、その要素が表示範囲に収まるようシートの中をスクロールする
+/// - シートの中の要素にフォーカスが移ると、その要素が表示範囲に収まるようシートの中をスクロールする。
+///   対象は gpui-headless の部品と、`gpui_headless::scroll_area::scroll_into_view_on_focus` を置いた要素
 /// - 内容が収まらない間は、内容の領域が Tab で到達できる要素になり、フォーカス中は上下の矢印キー・Page Up・Page Down・
 ///   Home・End でスクロールする。キーボードでフォーカスした間は、領域の内側にフォーカスリングを描く
 /// - Tab と Shift+Tab はシートの中だけを巡る
@@ -101,8 +102,8 @@ impl ModalBottomSheet {
 
     /// 開いたときに、Tab で到達できる最初の要素の代わりに `focus_handle` の要素へフォーカスを移す
     ///
-    /// `focus_handle` はシートの中の要素のフォーカスにし、開いたときの表示範囲に入る要素にすること。
-    /// シートの中はフォーカスに合わせてスクロールしない。
+    /// `focus_handle` はシートの中の要素のフォーカスにすること。
+    /// 要素が表示範囲の外にあれば、シートの中をスクロールして表示する。そのため、内容の冒頭が見えなくなることがある。
     /// 取り消せない操作を含むシートで、閉じるボタンにフォーカスしたいときなどに使う
     pub fn initial_focus(mut self, focus_handle: &FocusHandle) -> Self {
         self.initial_focus = Some(focus_handle.clone());
