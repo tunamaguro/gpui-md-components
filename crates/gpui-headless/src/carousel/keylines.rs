@@ -763,6 +763,18 @@ impl Strategy {
         }
     }
 
+    /// `default`・`available_space`・`item_spacing` に、前後の余白を 0 として作った段階か
+    pub(crate) fn is_built_from(
+        &self,
+        default: &KeylineList,
+        available_space: f32,
+        item_spacing: f32,
+    ) -> bool {
+        self.default == *default
+            && self.available_space == available_space
+            && self.item_spacing == item_spacing
+    }
+
     /// キーラインがあり、項目の大きさが 0 でないか
     pub(crate) fn is_valid(&self) -> bool {
         !self.default.0.is_empty() && self.available_space != 0.0 && self.item_size() != 0.0
