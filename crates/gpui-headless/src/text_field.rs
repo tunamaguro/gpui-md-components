@@ -274,7 +274,7 @@ impl TextField {
 
     /// 支援技術に、入力欄を操作すると `popup` の種類のポップアップを開くことを公開する。`None` を渡すと公開しない。既定では公開しない
     ///
-    /// 開く処理は呼び出し側が持つ
+    /// 開く処理は呼び出し側が持つ。固定版の AccessKit は Windows にだけ渡し、Linux (AT-SPI) と macOS には渡さない
     pub fn has_popup(mut self, popup: Option<accesskit::HasPopup>) -> Self {
         self.has_popup = popup;
         self
