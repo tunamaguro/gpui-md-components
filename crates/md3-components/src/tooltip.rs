@@ -40,11 +40,11 @@ pub enum TooltipVariant {
 /// 表示中のツールチップにマウスを動かしても表示を続け、Escape で閉じる。
 /// テーマの密度 ([`ThemeSettings::density`](md3_theme::ThemeSettings::density)) は反映しない
 ///
-/// [`TooltipTarget`] を実装した部品には [`Tooltip::trigger`] で付ける。この crate の部品は、部品のテーマで描く。
+/// [`TooltipTarget`] を実装した部品には [`Tooltip::trigger`] で付ける。この crate の `TooltipTarget` の部品に付けた場合は、部品のテーマで描く。
 /// それ以外の要素には [`Tooltip::attach`] で付ける。
 ///
 /// 支援技術には、文字列をトリガーの説明として公開する。見出しを持つ場合は、見出しと本文を改行でつないだ文字列にする。
-/// この crate の部品に付け、部品の名前を `aria_label` (IconButton と IconToggleButton は `label`) で与えた場合、文字列がその名前と同じなら、
+/// この crate の `TooltipTarget` の部品に `trigger` で付け、部品の名前を `aria_label` (IconButton と IconToggleButton は `label`) で与えた場合、文字列がその名前と同じなら、
 /// 重ねて読まれないよう説明にしない。子のテキストから決まる名前とは比べないため、子と同じ文字列を渡さないこと。
 /// ツールチップはフォーカスを受け取らないため、押せる要素は持てない。アクションを持つ Rich のツールチップには
 /// `RichTooltip` (feature `icon-button`) を使う
@@ -79,7 +79,7 @@ impl Tooltip {
     }
 
     /// [`Tooltip::attach`] で付けたときに、アプリ全体のテーマ ([`ThemeExt::md3_theme`]) の代わりに `theme` で描く。
-    /// この crate の部品に [`Tooltip::trigger`] で付けたときは部品のテーマで描くため、使われない
+    /// この crate の `TooltipTarget` の部品に [`Tooltip::trigger`] で付けたときは部品のテーマで描くため、使われない
     pub fn theme(mut self, theme: SharedTheme) -> Self {
         self.theme = Some(theme);
         self
@@ -558,7 +558,7 @@ mod target_tests {
     enum Target {
         Button,
         ToggleButton,
-        /// [`Tooltip::attach`] で付けた、この crate の部品でない要素
+        /// [`Tooltip::attach`] で付けた、`TooltipTarget` を実装していない要素
         Custom,
     }
 
