@@ -7,6 +7,7 @@ use gpui::{
 use gpui_headless::dialog::{Dialog as HeadlessDialog, DismissReason};
 use gpui_headless::scroll_area::ScrollArea;
 use md3_theme::md3_color::ColorRole;
+use md3_theme::md3_tokens::component::app_bar;
 use md3_theme::md3_tokens::focus_ring;
 use md3_theme::{SharedTheme, ThemeExt, dp};
 
@@ -154,7 +155,15 @@ impl RenderOnce for FullScreenDialog {
             bar = bar.navigation_icon(icon);
         }
         if let Some(button) = self.confirm_button {
-            bar = bar.child(button);
+            // Text button のリングはボタンの外側に広がり、バーの右の余白に収まらずウィンドウの端で切れるため、
+            // 足りない分をボタンの右に空ける
+            let ring_outset = dp(focus_ring::OUTWARD_OFFSET) + dp(focus_ring::WIDTH);
+            bar = bar.child(
+                div()
+                    .flex()
+                    .pr((ring_outset - dp(app_bar::TRAILING_SPACE)).max(px(0.)))
+                    .child(button),
+            );
         }
         dialog
             .scrim(div())
@@ -246,7 +255,14 @@ mod tests {
                     .confirm_button(
                         Button::new("save")
                             .track_focus(&self.confirm)
-                            .size(px(40.))
+                            // ラベルを持つ Text button と同じく、操作の枠の最小幅 48 より広くする
+                            .w(px(80.))
+                            .h(px(40.))
+                            .child(
+                                div()
+                                    .size_full()
+                                    .bg(cx.md3_theme().color(ColorRole::Primary)),
+                            )
                             .on_click(move |_, _, _| confirm.borrow_mut().push("save")),
                     )
                     .child(div().flex_none().h(px(self.content_height)).bg(gpui::red()))
@@ -468,6 +484,23 @@ mod tests {
         });
         ring.dedup();
         ring
+    }
+
+    #[gpui::test]
+    fn 確定するボタンはリングが収まるようウィンドウの右端から離す(
+        cx: &mut TestAppContext,
+    ) {
+        let (_, cx) = setup(cx, 2000.);
+        let width = cx.update(|window, _| window.viewport_size().width / px(1.));
+        let (x, _, w, _) = *quads(cx, ColorRole::Primary)
+            .first()
+            .expect("確定するボタンの中の要素を描くこと");
+        // リングはボタンの外側 5 に広がる
+        assert_eq!(
+            x + w,
+            width - 5.,
+            "ボタンの右端をウィンドウの右端から 5 離すこと"
+        );
     }
 
     #[gpui::test]
