@@ -60,7 +60,8 @@ type EditHandler = Box<dyn Fn(&TextEdit, &mut Window, &mut App)>;
 /// 入力欄にキーボードでフォーカスを移した間は、容器の内側に Secondary のフォーカスリングを描く。
 ///
 /// [`SearchBar::placeholder`] のプレースホルダーは、文字列が空の間だけ入力欄に表示する。
-/// 検索の候補を表示する画面 (Compose の `ExpandedFullScreenSearchBar` や `ExpandedDockedSearchBar`) は持たない
+/// 検索の候補を表示する画面 (Compose の `ExpandedFullScreenSearchBar` や `ExpandedDockedSearchBar`) は持たない。
+/// 候補の画面が要るときは、検索バーと候補の画面を組にした `SearchView` を使う
 ///
 /// 支援技術には、入力欄が [`SearchBar::new`] の `label` を名前とする role `textbox` として、文字列と選択とともに公開される。
 /// プレースホルダーはプレースホルダーとして公開する
@@ -75,6 +76,7 @@ pub struct SearchBar {
     on_change: Option<EditHandler>,
     on_search: Option<ChangeHandler>,
     focus_handle: Option<FocusHandle>,
+    opens_dialog: bool,
     style: StyleRefinement,
     theme: Option<SharedTheme>,
 }
@@ -100,6 +102,7 @@ impl SearchBar {
             on_change: None,
             on_search: None,
             focus_handle: None,
+            opens_dialog: false,
             style: StyleRefinement::default(),
             theme: None,
         }
@@ -143,6 +146,13 @@ impl SearchBar {
         handler: impl Fn(&TextEdit, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.on_change = Some(Box::new(handler));
+        self
+    }
+
+    /// 入力欄を操作するとダイアログを開くことを支援技術に伝える
+    #[cfg(feature = "search-view")]
+    pub(crate) fn opens_dialog(mut self) -> Self {
+        self.opens_dialog = true;
         self
     }
 
@@ -204,6 +214,10 @@ impl RenderOnce for SearchBar {
                     .opacity(supplement::SELECTION_OPACITY),
             )
             .aria_label(self.label)
+            .has_popup(
+                self.opens_dialog
+                    .then_some(gpui::accesskit::HasPopup::Dialog),
+            )
             .w_full();
         if let Some(placeholder) = &self.placeholder {
             input = input.placeholder(placeholder.clone());
