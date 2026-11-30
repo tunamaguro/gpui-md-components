@@ -341,7 +341,11 @@ impl RenderOnce for Carousel {
                         return false;
                     }
                     if snap != CarouselSnap::None && state.gesture_start.is_none() {
-                        let start = state.snapped.unwrap_or_else(|| layout.nearest(before));
+                        // 止まる位置へ動いている途中は、行き先ではなく描いている位置の項目から数える
+                        let start = state
+                            .snapped
+                            .filter(|_| !state.animate)
+                            .unwrap_or_else(|| layout.nearest(before));
                         state.gesture_start = Some((start, before));
                     }
                     state.target = target;
@@ -911,6 +915,24 @@ mod tests {
         scroll(cx, -stride * 3.);
         settle(cx);
         assert_eq!(active(&view, cx), Some(2));
+    }
+
+    #[gpui::test]
+    fn 一つずつ進めるときに遠くへ動いている途中で戻すと描いている項目から数える(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = setup(cx, |view| view.snap = CarouselSnap::SingleAdvance);
+        // バネは実時間で進むため、End の直後はまだ最初の項目の近くを描いている
+        cx.update(|_, cx| cx.set_reduce_motion(false));
+        cx.simulate_keystrokes("tab tab end");
+        assert_eq!(active(&view, cx), Some(9));
+        scroll(cx, 10.);
+        settle(cx);
+        let active = active(&view, cx).expect("操作する対象があること");
+        assert!(
+            active <= 1,
+            "行き先ではなく描いている項目の隣までに止めること: {active}"
+        );
     }
 
     #[gpui::test]
