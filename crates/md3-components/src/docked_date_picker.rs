@@ -8,8 +8,8 @@ use std::rc::Rc;
 
 use gpui::{
     App, ElementId, FocusHandle, InteractiveElement, IntoElement, ParentElement, Refineable,
-    RenderOnce, SharedString, StatefulInteractiveElement, StyleRefinement, Styled, Window, div,
-    prelude::FluentBuilder, size, svg,
+    RenderOnce, SharedString, StatefulInteractiveElement, StyleRefinement, Styled, Transformation,
+    Window, div, prelude::FluentBuilder, radians, size, svg,
 };
 use gpui_headless::calendar::Date;
 use gpui_headless::listbox::{Listbox, ListboxOption};
@@ -41,6 +41,8 @@ enum View {
 struct PickerState {
     /// 前の描画で開いていたか
     expanded: bool,
+    /// 前の描画で選ばれていた日付
+    selected: Option<Date>,
     /// カレンダーで選んだ、まだ確定していない日付
     pending: Option<Date>,
     /// 表示している月。日は使わない
@@ -189,20 +191,30 @@ impl RenderOnce for DockedDatePicker {
 
         let state = window.use_keyed_state((id.clone(), "state"), cx, |_, _| PickerState {
             expanded: false,
+            selected,
             pending: None,
             displayed: initial_month,
             view: View::Days,
         });
-        // 開いたときは、選ばれている日付から始める
+        // 開いたときは、選ばれている日付から始める。
+        // 開いている間に欄の入力などで選ばれている日付が変わったときは、仮に選んだ日付と表示する月をそれに合わせる
         if self.expanded && !state.read(cx).expanded {
             state.update(cx, |state, _| {
                 state.pending = selected;
                 state.displayed = initial_month;
                 state.view = View::Days;
             });
+        } else if self.expanded && state.read(cx).selected != selected {
+            state.update(cx, |state, _| {
+                state.pending = selected;
+                if let Some(date) = selected {
+                    state.displayed = date;
+                }
+            });
         }
         state.update(cx, |state, _| {
             state.expanded = self.expanded;
+            state.selected = selected;
             // year_range が変わって表示している月が範囲の外になった場合は、範囲の端の月を表示する
             state.displayed = state.displayed.clamp(first, last);
         });
@@ -222,7 +234,19 @@ impl RenderOnce for DockedDatePicker {
         let grid_focus = focus("grid-focus", window, cx);
         let month_focus = focus("month-focus", window, cx);
         let year_focus = focus("year-focus", window, cx);
-        let list_focus = focus("list-focus", window, cx);
+        // 月と年の一覧の項目のフォーカス
+        let item_focus = |view: View, value: i32, window: &mut Window, cx: &mut App| {
+            let key = match view {
+                View::Months => format!("month-item-{value}"),
+                _ => format!("year-item-{value}"),
+            };
+            window
+                .use_keyed_state((id.clone(), key), cx, |_, cx| cx.focus_handle())
+                .read(cx)
+                .clone()
+        };
+        let month_item_focus = item_focus(View::Months, i32::from(month), window, cx);
+        let year_item_focus = item_focus(View::Years, year, window, cx);
 
         let on_expanded_change = self.on_expanded_change;
         let close = {
@@ -283,8 +307,10 @@ impl RenderOnce for DockedDatePicker {
                            text: String,
                            label: String,
                            target: View,
-                           focus_handle: &FocusHandle| {
+                           focus_handle: &FocusHandle,
+                           list_focus: &FocusHandle| {
             let open = view == target;
+            let disabled = view != View::Days && !open;
             let set_state = set_state.clone();
             let list_focus = list_focus.clone();
             Button::new((id.clone(), name))
@@ -295,7 +321,7 @@ impl RenderOnce for DockedDatePicker {
                 })
                 .track_focus(focus_handle)
                 .expanded(open)
-                .disabled(view != View::Days && !open)
+                .disabled(disabled)
                 .aria_label(label)
                 .on_click(move |_, window, cx| {
                     set_state(cx, &|state| {
@@ -317,14 +343,30 @@ impl RenderOnce for DockedDatePicker {
                         )
                         .flex_none()
                         .size(dp(tokens::MENU_BUTTON_ICON_SIZE))
-                        .text_color(theme.color(tokens::MENU_BUTTON_CONTENT_COLOR)),
+                        .text_color(if disabled {
+                            theme
+                                .color(tokens::MENU_BUTTON_DISABLED_ICON_COLOR)
+                                .opacity(tokens::MENU_BUTTON_DISABLED_ICON_OPACITY)
+                        } else {
+                            theme.color(tokens::MENU_BUTTON_CONTENT_COLOR)
+                        })
+                        .when(open, |this| {
+                            this.with_transformation(Transformation::rotate(radians(
+                                std::f32::consts::PI,
+                            )))
+                        }),
                 )
                 .theme(theme.clone())
         };
         let arrow = |name: &'static str, icon, label: &'static str, months: i64| {
-            let target = displayed
-                .add_months(months)
-                .map(|date| date.clamp(first, last));
+            // 前後の年へ移るボタンは、範囲の外の年なら端の月へ寄せずに無効にする
+            let target = displayed.add_months(months).and_then(|date| {
+                if months.abs() == 12 {
+                    in_range(&date).then_some(date)
+                } else {
+                    Some(date.clamp(first, last))
+                }
+            });
             let target = target.filter(|&target| (target.year(), target.month()) != (year, month));
             let set_state = set_state.clone();
             IconButton::new((id.clone(), name), icon, label)
@@ -366,6 +408,7 @@ impl RenderOnce for DockedDatePicker {
                     format!("Select month, {month_name}"),
                     View::Months,
                     &month_focus,
+                    &month_item_focus,
                 ),
                 arrow("next-month", md3_icons::CHEVRON_RIGHT, "Next month", 1),
             ))
@@ -382,6 +425,7 @@ impl RenderOnce for DockedDatePicker {
                     format!("Select year, {year}"),
                     View::Years,
                     &year_focus,
+                    &year_item_focus,
                 ),
                 arrow("next-year", md3_icons::CHEVRON_RIGHT, "Next year", 12),
             ));
@@ -484,45 +528,47 @@ impl RenderOnce for DockedDatePicker {
                         )
                     };
                 let item_color = theme.color(tokens::MENU_LIST_ITEM_LABEL_TEXT_COLOR);
-                let options = items.into_iter().map(|(value, text)| {
-                    let selected = value == current;
-                    let focus_visible =
-                        selected && gpui_headless::is_focus_visible(&list_focus, window, cx);
-                    let group_name: SharedString =
-                        format!("docked-date-picker-item-{value}").into();
-                    let option = ListboxOption::new(value, value, text.clone())
-                        .group(group_name.clone())
-                        .relative()
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .gap(gpui::px(LIST_ITEM_PADDING))
-                        .h(dp(tokens::MENU_LIST_ITEM_CONTAINER_HEIGHT))
-                        .px(gpui::px(LIST_ITEM_PADDING))
-                        .text_color(item_color);
-                    let option = if selected {
+                let options: Vec<_> = items
+                    .into_iter()
+                    .map(|(value, text)| {
+                        let selected = value == current;
+                        let focus_handle = item_focus(view, value, window, cx);
+                        let focus_visible =
+                            gpui_headless::is_focus_visible(&focus_handle, window, cx);
+                        let group_name: SharedString =
+                            format!("docked-date-picker-item-{value}").into();
+                        let option = ListboxOption::new(value, value, text.clone())
+                            .group(group_name.clone())
+                            .relative()
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .gap(gpui::px(LIST_ITEM_PADDING))
+                            .h(dp(tokens::MENU_LIST_ITEM_CONTAINER_HEIGHT))
+                            .px(gpui::px(LIST_ITEM_PADDING))
+                            .text_color(item_color)
+                            .track_focus(&focus_handle);
+                        let option = if selected {
+                            option.bg(theme.color(tokens::MENU_LIST_ITEM_SELECTED_CONTAINER_COLOR))
+                        } else {
+                            option
+                        };
+                        let check = selected.then(|| {
+                            svg()
+                                .data(StyledIcon::from(md3_icons::CHECK).svg().as_bytes())
+                                .size_full()
+                                .text_color(
+                                    theme.color(tokens::MENU_LIST_ITEM_SELECTED_LEADING_ICON_COLOR),
+                                )
+                        });
+                        let ring = focus_visible.then(|| {
+                            div()
+                                .absolute()
+                                .inset(dp(focus_ring::INWARD_OFFSET))
+                                .border(dp(focus_ring::WIDTH))
+                                .border_color(theme.color(focus_ring::COLOR))
+                        });
                         option
-                            .track_focus(&list_focus)
-                            .bg(theme.color(tokens::MENU_LIST_ITEM_SELECTED_CONTAINER_COLOR))
-                    } else {
-                        option
-                    };
-                    let check = selected.then(|| {
-                        svg()
-                            .data(StyledIcon::from(md3_icons::CHECK).svg().as_bytes())
-                            .size_full()
-                            .text_color(
-                                theme.color(tokens::MENU_LIST_ITEM_SELECTED_LEADING_ICON_COLOR),
-                            )
-                    });
-                    let ring = focus_visible.then(|| {
-                        div()
-                            .absolute()
-                            .inset(dp(focus_ring::INWARD_OFFSET))
-                            .border(dp(focus_ring::WIDTH))
-                            .border_color(theme.color(focus_ring::COLOR))
-                    });
-                    option
                         .child(
                             div()
                                 .absolute()
@@ -543,7 +589,8 @@ impl RenderOnce for DockedDatePicker {
                         )
                         .child(div().relative().child(text))
                         .children(ring)
-                });
+                    })
+                    .collect();
                 let back = {
                     let set_state = set_state.clone();
                     let menu_focus = menu_focus.clone();
@@ -746,6 +793,9 @@ mod tests {
         press(cx, "enter");
         assert_eq!(changes(&view, cx), [Some(date(2026, 11, 24))]);
         assert!(!expanded(&view, cx));
+        // 閉じるとフォーカスは開閉するボタンに戻る
+        press(cx, "enter");
+        assert!(expanded(&view, cx));
     }
 
     #[gpui::test]
@@ -758,11 +808,67 @@ mod tests {
         press(cx, "enter");
         assert!(!expanded(&view, cx));
 
-        open(&view, cx);
+        // Cancel の後もフォーカスは開閉するボタンにある
+        press(cx, "enter");
+        assert!(expanded(&view, cx));
         press(cx, "enter");
         press(cx, "escape");
         assert!(!expanded(&view, cx));
         assert!(changes(&view, cx).is_empty());
+        press(cx, "enter");
+        assert!(expanded(&view, cx));
+    }
+
+    #[gpui::test]
+    fn 一覧の項目のフォーカスを示す(cx: &mut TestAppContext) {
+        let (view, cx) = setup(cx);
+        open(&view, cx);
+        for _ in 0..5 {
+            press(cx, "shift-tab");
+        }
+        press(cx, "enter");
+        press(cx, "up");
+        let rings = cx.update(|window, cx| {
+            let color = cx.md3_theme().color(focus_ring::COLOR);
+            window
+                .painted_quads()
+                .into_iter()
+                .filter(|quad| quad.border_color == color)
+                .map(|quad| quad.bounds)
+                .collect::<Vec<_>>()
+        });
+        // 描画を繰り返した分だけ同じ枠が記録されるため、位置で数える
+        assert!(
+            !rings.is_empty(),
+            "選ばれていない項目のフォーカスも示すこと"
+        );
+        assert!(rings.iter().all(|bounds| *bounds == rings[0]), "{rings:?}");
+    }
+
+    #[gpui::test]
+    fn 開いている間に欄で入れた日付を_ok_で上書きしない(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = setup(cx);
+        open(&view, cx);
+        cx.simulate_click(cell_center(1, 3), Modifiers::none());
+        // 欄はアンカーの中なので、押しても閉じない
+        cx.simulate_click(point(px(100.), px(28.)), Modifiers::none());
+        cx.run_until_parked();
+        assert!(expanded(&view, cx));
+        cx.simulate_input("12012026");
+        cx.run_until_parked();
+        // 欄から開閉するボタン、見出しの 6 つのボタン、格子、Cancel を通って OK へ
+        for _ in 0..10 {
+            press(cx, "tab");
+        }
+        press(cx, "enter");
+        assert!(!expanded(&view, cx));
+        assert_eq!(
+            changes(&view, cx).last().copied().flatten(),
+            Some(date(2026, 12, 1))
+        );
+        assert!(!changes(&view, cx).contains(&Some(date(2026, 11, 11))));
     }
 
     #[gpui::test]

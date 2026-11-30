@@ -34,6 +34,10 @@ pub const MENU_BUTTON_CONTAINER_SHAPE: ShapeKey = ShapeKey::CornerFull;
 pub const MENU_BUTTON_ICON_SIZE: Dp = Dp(18.0);
 /// 月と年を選ぶボタンの文字と矢印の色 (`menu-button-label-text-color`、`menu-button-icon-color`)
 pub const MENU_BUTTON_CONTENT_COLOR: ColorRole = ColorRole::OnSurfaceVariant;
+/// 無効な月と年を選ぶボタンの矢印の色 (`menu-button-disabled-icon-color`)
+pub const MENU_BUTTON_DISABLED_ICON_COLOR: ColorRole = ColorRole::OnSurface;
+/// 無効な月と年を選ぶボタンの矢印の不透明度 (`menu-button-disabled-icon-opacity`)
+pub const MENU_BUTTON_DISABLED_ICON_OPACITY: f32 = 0.38;
 /// 月と年を選ぶボタンの書体 (`menu-button-label-text-font`)
 pub const MENU_BUTTON_LABEL_TEXT_FONT: TypeScale = TypeScale::LabelLarge;
 /// 月と年の一覧の項目の高さ (`menu-list-item-container-height`)
