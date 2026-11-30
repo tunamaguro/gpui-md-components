@@ -52,11 +52,13 @@ use md3_theme::{SharedTheme, ThemeExt, dp, easing};
 ///   平らな線と波の間は 0.5 秒かけて振れ幅を変える。最初に描いたときは変えずにその形で描く
 /// - 進み具合が分からないときは、常に波打つ。直線は 2 本の線が左から右へ流れ、円は弧が伸び縮みしながら回る。
 ///   動きは分からなくなった時点から始める
-/// - 分からない状態から分かる状態に変わると、直線は流れている線を速めて流し終え、すぐに振れ幅を変えてから、
-///   進んだ部分と終端の点を 0.5 秒かけて伸ばす。円は回る弧を 0.3〜0.6 秒かけて進んだ割合の弧へつなぐ
+/// - 分からない状態から分かる状態に変わると、直線は流れている線を速めて流し終え (2 本目の線が現れる前なら 1 本目の線が抜けるまで)、
+///   すぐに振れ幅を変えてから、進んだ部分と終端の点を 0.5 秒かけて伸ばす。流し終える前に分からない状態へ戻ると、
+///   その位置から動きを続ける。円は回る弧を 0.3〜0.6 秒かけて進んだ割合の弧へつなぐ
 /// - 波打つ間は、波が 1 秒に 1 波長の速さで流れる。直線は右から左へ、円は反時計回りに流れる
 ///
 /// モーション低減の設定 ([`App::reduce_motion`]) では、波は流れず、振れ幅もすぐに変わる。
+/// 分からない状態から分かる状態に変わると、すぐに進んだ割合の形で描く。
 /// 進み具合が分からないときは、線の位置が変わらない 1 枚の絵になる
 #[derive(IntoElement)]
 pub struct WavyProgressIndicator {
@@ -136,6 +138,10 @@ struct WaveState {
     exit: Option<Exit>,
     /// 決定的へ切り替わった後に、不確定の形から決定的な形へつなぐ動き
     handoff: Option<Handoff>,
+    /// 直線の 2 本目の線を描かない周期の終わり。2 本目の線を描かずに流し終える途中で不確定に戻ったときに持つ
+    hide_second_line_until: Option<web_time::Instant>,
+    /// 前の描画の形が円か
+    circular: bool,
 }
 
 /// 直線が決定的へ切り替わるときに、残りの周期を速めて流し終える動き
@@ -216,8 +222,10 @@ enum Motion {
 }
 
 impl WaveState {
-    fn new(now: web_time::Instant, target: f32) -> Self {
+    fn new(now: web_time::Instant, target: f32, circular: bool) -> Self {
         Self {
+            hide_second_line_until: None,
+            circular,
             epoch: now,
             from: target,
             to: target,
@@ -254,21 +262,40 @@ impl WaveState {
         circular: bool,
         reduce_motion: bool,
     ) -> Motion {
+        // 形が変わると、前の形の切り替えの動きは使えないため捨てる
+        if self.circular != circular {
+            self.circular = circular;
+            self.exit = None;
+            self.handoff = None;
+            self.hide_second_line_until = None;
+        }
         if reduce_motion {
             self.cycle_start = fraction.is_none().then_some(now);
             self.exit = None;
             self.handoff = None;
+            self.hide_second_line_until = None;
             let target = fraction.map_or(1.0, determinate_amplitude);
             self.from = target;
             self.to = target;
         } else if fraction.is_none() {
             self.handoff = None;
-            // 流し終える途中で不確定に戻ると、その時刻から周期を続ける
-            if let Some(exit) = self.exit.take() {
-                let time = exit.time(now).unwrap_or(exit.from + exit.distance);
-                self.cycle_start = Some(now.checked_sub(time).unwrap_or(now));
+            // 流し終える途中で不確定に戻ると、その時刻から周期を続ける。2 本目の線を描かずに流していたら、
+            // その周期の終わりまで描かない。流し終えていれば周期を始めからやり直す
+            if let Some(exit) = self.exit.take()
+                && let Some(time) = exit.time(now)
+                && let Some(start) = now.checked_sub(time)
+            {
+                self.cycle_start = Some(start);
+                self.hide_second_line_until =
+                    (!exit.second_line).then(|| start + supplement::LINEAR_INDETERMINATE_DURATION);
             }
             self.cycle_start.get_or_insert(now);
+            if self
+                .hide_second_line_until
+                .is_some_and(|until| now >= until)
+            {
+                self.hide_second_line_until = None;
+            }
         } else if let Some(start) = self.cycle_start.take() {
             let time = cycle_time(now.saturating_duration_since(start), circular);
             if circular {
@@ -286,7 +313,11 @@ impl WaveState {
                 });
             } else {
                 // 2 本目の線が現れる前なら 1 本目の線が抜けるまで、現れた後なら周期の終わりまで流す
-                let second_line = time > supplement::LINEAR_SECOND_LINE_HEAD_DELAY;
+                let second_line = self
+                    .hide_second_line_until
+                    .take()
+                    .is_none_or(|until| now >= until)
+                    && time > supplement::LINEAR_SECOND_LINE_HEAD_DELAY;
                 let end = if second_line {
                     supplement::LINEAR_INDETERMINATE_DURATION
                 } else {
@@ -329,7 +360,7 @@ impl WaveState {
         match (self.cycle_start, fraction) {
             (Some(start), None) => Motion::Indeterminate {
                 time: cycle_time(now.saturating_duration_since(start), circular),
-                second_line: true,
+                second_line: self.hide_second_line_until.is_none(),
             },
             _ => {
                 let handoff = self.handoff.map_or(1.0, |handoff| handoff.fraction(now));
@@ -394,7 +425,7 @@ impl RenderOnce for WavyProgressIndicator {
         let now = cx.background_executor().now();
         let circular = self.variant == ProgressIndicatorVariant::Circular;
         let state = window.use_keyed_state((self.id.clone(), "wave"), cx, |_, _| {
-            WaveState::new(now, fraction.map_or(1.0, determinate_amplitude))
+            WaveState::new(now, fraction.map_or(1.0, determinate_amplitude), circular)
         });
         let (motion, amplitude, elapsed, animating) = state.update(cx, |state, _| {
             let motion = state.advance(now, fraction, circular, reduce_motion);
@@ -1179,7 +1210,7 @@ mod tests {
     #[test]
     fn 不確定になった時刻を周期の始まりにする() {
         let t0 = web_time::Instant::now();
-        let mut state = WaveState::new(t0, 1.0);
+        let mut state = WaveState::new(t0, 1.0, false);
         state.advance(t0, Some(0.5), false, false);
         assert_eq!(
             state.advance(t0 + ms(1000), None, false, false),
@@ -1201,7 +1232,7 @@ mod tests {
     #[test]
     fn 直線は決定的へ切り替わると残りの周期を速めて流し終えてから進んだ部分を伸ばす() {
         let t0 = web_time::Instant::now();
-        let mut state = WaveState::new(t0, 1.0);
+        let mut state = WaveState::new(t0, 1.0, false);
         state.advance(t0, None, false, false);
         // 2 本目の線が現れた後 (650 ms より後) なので、周期の終わり (1750 ms) まで 750 ms を流す
         assert_eq!(
@@ -1261,7 +1292,7 @@ mod tests {
     #[test]
     fn 直線は_2_本目の線が現れる前に切り替わると_2_本目を描かず_1_本目が抜けるまで流す() {
         let t0 = web_time::Instant::now();
-        let mut state = WaveState::new(t0, 1.0);
+        let mut state = WaveState::new(t0, 1.0, false);
         state.advance(t0, None, false, false);
         assert_eq!(
             state.advance(t0 + ms(300), Some(0.5), false, false),
@@ -1269,14 +1300,14 @@ mod tests {
         );
         // 1 本目の線が抜ける 1250 ms まで 950 ms を、150 + (950 - 262.5) / 2.5 = 425 ms で流す
         assert!(matches!(
-            state.advance(t0 + ms(300 + 424), Some(0.5), false, false),
+            state.advance(t0 + ms(300 + 420), Some(0.5), false, false),
             Motion::Indeterminate {
                 second_line: false,
                 ..
             }
         ));
         assert!(matches!(
-            state.advance(t0 + ms(300 + 425), Some(0.5), false, false),
+            state.advance(t0 + ms(300 + 430), Some(0.5), false, false),
             Motion::Determinate { .. }
         ));
     }
@@ -1284,7 +1315,7 @@ mod tests {
     #[test]
     fn 流し終える途中で不確定に戻ると_その時刻から周期を続ける() {
         let t0 = web_time::Instant::now();
-        let mut state = WaveState::new(t0, 1.0);
+        let mut state = WaveState::new(t0, 1.0, false);
         state.advance(t0, None, false, false);
         state.advance(t0 + ms(1000), Some(0.5), false, false);
         // 100 ms で 1150 ms まで流した
@@ -1304,7 +1335,7 @@ mod tests {
     #[test]
     fn 円は決定的へ切り替わると弧の長さと回転を決定的な形へつなぐ() {
         let t0 = web_time::Instant::now();
-        let mut state = WaveState::new(t0, 1.0);
+        let mut state = WaveState::new(t0, 1.0, true);
         state.advance(t0, None, true, false);
         // 周期の始まりは、回転が基準の 90 度で弧の長さが最小の 0.1。残りの回転 270 度の割合 0.75 で、
         // つなぐ時間は 300 ms と 600 ms の間の 525 ms
@@ -1328,9 +1359,109 @@ mod tests {
     }
 
     #[test]
+    fn _2_本目の線を描かずに流す途中で不確定に戻ると_その周期の終わりまで_2_本目の線を描かない() {
+        let t0 = web_time::Instant::now();
+        let mut state = WaveState::new(t0, 1.0, false);
+        state.advance(t0, None, false, false);
+        state.advance(t0 + ms(300), Some(0.5), false, false);
+        // 100 ms で 150 ms 流し、周期の 450 ms から続ける。周期の始まりは t0 - 50 ms になる
+        let Motion::Indeterminate { second_line, .. } =
+            state.advance(t0 + ms(400), None, false, false)
+        else {
+            panic!("不確定の形で描くこと");
+        };
+        assert!(!second_line);
+        // 同じ周期の中でもう一度切り替えると、2 本目の線を描かずに 1 本目の線が抜けるまで流す
+        let Motion::Indeterminate { time, second_line } =
+            state.advance(t0 + ms(1000), Some(0.5), false, false)
+        else {
+            panic!("流している間は不確定の形で描くこと");
+        };
+        assert_close(time.as_secs_f32(), 1.050, "周期の時刻");
+        assert!(!second_line);
+        let Motion::Indeterminate { second_line, .. } =
+            state.advance(t0 + ms(1010), None, false, false)
+        else {
+            panic!("不確定の形で描くこと");
+        };
+        assert!(!second_line, "周期の終わりまでは描かないこと");
+        let Motion::Indeterminate { second_line, .. } =
+            state.advance(t0 + ms(1750), None, false, false)
+        else {
+            panic!("不確定の形で描くこと");
+        };
+        assert!(second_line, "次の周期からは描くこと");
+    }
+
+    #[test]
+    fn 流し終えた後に不確定に戻ると周期を始めからやり直す() {
+        let t0 = web_time::Instant::now();
+        let mut state = WaveState::new(t0, 1.0, false);
+        state.advance(t0, None, false, false);
+        state.advance(t0 + ms(300), Some(0.5), false, false);
+        assert_eq!(
+            state.advance(t0 + ms(1300), None, false, false),
+            indeterminate(ms(0), true)
+        );
+    }
+
+    #[test]
+    fn 形が変わると切り替えの動きを捨てる() {
+        let t0 = web_time::Instant::now();
+        let mut state = WaveState::new(t0, 1.0, false);
+        state.advance(t0, None, false, false);
+        state.advance(t0 + ms(1000), Some(0.5), false, false);
+        assert_eq!(
+            state.advance(t0 + ms(1010), Some(0.5), true, false),
+            Motion::Determinate {
+                handoff: 1.0,
+                from: (0.0, 0.0)
+            }
+        );
+    }
+
+    #[test]
+    fn モーション低減では切り替えの動きをせず決定的な形で描く() {
+        let t0 = web_time::Instant::now();
+        for circular in [false, true] {
+            let mut state = WaveState::new(t0, 1.0, circular);
+            state.advance(t0, None, circular, true);
+            assert_eq!(
+                state.advance(t0 + ms(1000), Some(0.5), circular, true),
+                Motion::Determinate {
+                    handoff: 1.0,
+                    from: (0.0, 0.0)
+                }
+            );
+            assert!(!state.changing(t0 + ms(1000)));
+        }
+    }
+
+    /// 周期の 1000 ms の回転は、全体の回転 1080 × 1000 / 6000 = 180 度と、追加の回転 90 度と、基準の 90 度で 360 度
+    #[test]
+    fn 円の回転がちょうど一周なら_360_度から決定的な形へつなぐ() {
+        let t0 = web_time::Instant::now();
+        let mut state = WaveState::new(t0, 1.0, true);
+        state.advance(t0, None, true, false);
+        let Motion::Determinate { handoff, from } =
+            state.advance(t0 + ms(1000), Some(0.5), true, false)
+        else {
+            panic!("決定的な形で描くこと");
+        };
+        assert_eq!(handoff, 0.0);
+        assert_close(from.0, 0.1 + 0.77 / 3.0, "弧の長さ");
+        assert_eq!(from.1, 360.0);
+        // 残りの回転が無いため、最小の 300 ms でつなぐ
+        assert!(matches!(
+            state.advance(t0 + ms(1000 + 300), Some(0.5), true, false),
+            Motion::Determinate { handoff: 1.0, .. }
+        ));
+    }
+
+    #[test]
     fn 決定的へつなぐ途中で不確定に戻ると周期を始めからやり直す() {
         let t0 = web_time::Instant::now();
-        let mut state = WaveState::new(t0, 1.0);
+        let mut state = WaveState::new(t0, 1.0, true);
         state.advance(t0, None, true, false);
         state.advance(t0 + ms(1000), Some(0.5), true, false);
         assert_eq!(
