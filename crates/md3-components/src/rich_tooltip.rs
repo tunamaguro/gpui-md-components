@@ -44,6 +44,8 @@ type ActionHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 /// - アクションを押すと [`RichTooltip::action`] のハンドラを呼ぶ。閉じるかどうかはハンドラで決める
 ///
 /// トリガーの上に左右中央をそろえて開き、上に収まらなければ下に開く。
+/// ウィンドウの高さに収まらない本文はスクロールする領域にし、見出しとアクションは常に表示する。
+/// 本文の領域は本文が収まらない間だけ Tab で到達でき、上下の矢印キーなどでスクロールする。
 ///
 /// 支援技術には、トリガーは開くものがダイアログであることと開いているかどうかを持つボタンとして、
 /// 開いたツールチップはモーダルでない role `dialog` として公開される。ダイアログの名前は見出し
@@ -142,6 +144,9 @@ impl RenderOnce for RichTooltip {
         };
         let trigger_focus = focus("trigger-focus", window, cx);
         let action_focus = focus("action-focus", window, cx);
+        let body_focus = focus("body-focus", window, cx);
+        let body_focus_visible = gpui_headless::is_focus_visible(&body_focus, window, cx);
+        let window_margin = dp(supplement::tooltip::SPACING_BETWEEN_TOOLTIP_AND_ANCHOR);
         let on_expanded_change = self.on_expanded_change;
         let expanded = self.expanded;
 
@@ -173,6 +178,11 @@ impl RenderOnce for RichTooltip {
                 .into_any_element()
         });
         let shadow = theme.shadow(rich_tooltip::CONTAINER_ELEVATION);
+        let paint_margin = util::shadow_margin(&shadow);
+        // ポップアップは影の余白を含めてウィンドウの高さまでに収められるため、容器は影の余白とウィンドウの端からの余白の
+        // 両方を除いた高さまでにし、本文をスクロールしてアクションを常に表示する
+        let max_height = window.viewport_size().height
+            - (paint_margin.top + paint_margin.bottom).max(window_margin * 2.);
         let popover = Popover::new((id.clone(), "popover"), expanded, &trigger_focus)
             .placement(PopoverPlacement::Above {
                 gap: dp(supplement::tooltip::SPACING_BETWEEN_TOOLTIP_AND_ANCHOR),
@@ -180,11 +190,8 @@ impl RenderOnce for RichTooltip {
             .aria_label(self.title.clone().unwrap_or(self.trigger_label))
             .aria_description(self.text.clone())
             .when(has_action, |this| this.initial_focus(&action_focus))
-            .window_margin(size(
-                dp(supplement::tooltip::SPACING_BETWEEN_TOOLTIP_AND_ANCHOR),
-                dp(supplement::tooltip::SPACING_BETWEEN_TOOLTIP_AND_ANCHOR),
-            ))
-            .paint_margin(util::shadow_margin(&shadow))
+            .window_margin(size(window_margin, window_margin))
+            .paint_margin(paint_margin)
             .when_some(on_expanded_change, |this, handler| {
                 this.on_expanded_change(move |expanded, window, cx| handler(expanded, window, cx))
             })
@@ -194,11 +201,17 @@ impl RenderOnce for RichTooltip {
                 self.title.as_ref(),
                 &self.text,
                 action,
+                Some((&body_focus, body_focus_visible, max_height)),
             ));
 
         // ツールチップはアンカーの範囲に対して置き、外側の押下もアンカーの外で判定するため、
         // Styled で広げられる外の箱とは別に、トリガーと同じ大きさのアンカーを置く
-        let anchor = div().relative().flex_none().child(trigger).child(popover);
+        let anchor = div()
+            .relative()
+            .flex_none()
+            .self_start()
+            .child(trigger)
+            .child(popover);
         let mut root = div().id(id).flex().child(anchor);
         root.style().refine(&self.style);
         root
@@ -229,8 +242,11 @@ mod tests {
         expanded: bool,
         actions: Rc<Cell<usize>>,
         text: &'static str,
-        /// `Some` なら、トリガーを包む箱をこの幅に広げる
+        /// `Some` なら、トリガーを包む箱をこの幅と高さに広げる
         width: Option<f32>,
+        height: Option<f32>,
+        /// ツールチップの上端の位置
+        top: f32,
     }
 
     impl Render for RichTooltipView {
@@ -253,8 +269,9 @@ mod tests {
                     }))
                     .absolute()
                     .left(px(200.))
-                    .top(px(300.))
-                    .when_some(self.width, |this, width| this.w(px(width))),
+                    .top(px(self.top))
+                    .when_some(self.width, |this, width| this.w(px(width)))
+                    .when_some(self.height, |this, height| this.h(px(height))),
             )
         }
     }
@@ -268,6 +285,8 @@ mod tests {
                 actions: Rc::default(),
                 text: "Files sync every hour.",
                 width: None,
+                height: None,
+                top: 300.,
             }
         });
         cx.update(|window, _| window.activate_window());
@@ -355,6 +374,7 @@ mod tests {
         let (view, cx) = setup(cx);
         view.update(cx, |view, cx| {
             view.width = Some(300.);
+            view.height = Some(120.);
             cx.notify();
         });
         cx.simulate_click(
@@ -385,7 +405,59 @@ mod tests {
         }
         cx.simulate_click(point(px(400.), px(TRIGGER_CENTER.1)), Modifiers::none());
         cx.run_until_parked();
-        assert!(!expanded(&view, cx), "トリガーの外を押すと閉じること");
+        assert!(!expanded(&view, cx), "トリガーの右を押すと閉じること");
+        cx.simulate_click(
+            point(px(TRIGGER_CENTER.0), px(TRIGGER_CENTER.1)),
+            Modifiers::none(),
+        );
+        cx.run_until_parked();
+        cx.simulate_click(point(px(TRIGGER_CENTER.0), px(400.)), Modifiers::none());
+        cx.run_until_parked();
+        assert!(!expanded(&view, cx), "トリガーの下を押すと閉じること");
+    }
+
+    /// ウィンドウが低いと、本文をスクロールする領域にして、見出しとアクションをウィンドウの中に収める。
+    /// 本文の領域は Tab で到達でき、アクションから Shift+Tab で移ってもツールチップを閉じない
+    #[gpui::test]
+    fn 低いウィンドウでは本文をスクロールしてアクションを表示する(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = setup(cx);
+        cx.simulate_resize(gpui::size(px(800.), px(240.)));
+        view.update(cx, |view, cx| {
+            view.top = 150.;
+            view.text = "Long text. Long text. Long text. Long text. Long text. Long text. \
+                         Long text. Long text. Long text. Long text. Long text. Long text. \
+                         Long text. Long text. Long text. Long text. Long text. Long text. \
+                         Long text. Long text. Long text. Long text. Long text. Long text. \
+                         Long text. Long text. Long text. Long text. Long text. Long text.";
+            cx.notify();
+        });
+        cx.run_until_parked();
+        press(cx, "tab");
+        press(cx, "enter");
+        assert!(expanded(&view, cx));
+        let containers = cx.update(|window, cx| {
+            let color = cx.md3_theme().color(rich_tooltip::CONTAINER_COLOR);
+            let scale = window.scale_factor();
+            window
+                .painted_quads()
+                .into_iter()
+                .filter(|quad| quad.background == color.into())
+                .map(|quad| (quad.bounds.top().0 / scale, quad.bounds.bottom().0 / scale))
+                .collect::<Vec<_>>()
+        });
+        assert!(!containers.is_empty(), "容器を描くこと");
+        for (top, bottom) in containers {
+            assert!(
+                top >= 4. && bottom <= 236.,
+                "容器がウィンドウに収まること: {top}..{bottom}"
+            );
+        }
+        press(cx, "shift-tab");
+        assert!(expanded(&view, cx), "本文の領域に移っても閉じないこと");
+        press(cx, "shift-tab");
+        assert!(!expanded(&view, cx), "本文の領域の前は外になること");
     }
 
     #[gpui::test]
