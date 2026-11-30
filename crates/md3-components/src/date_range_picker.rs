@@ -73,8 +73,9 @@ type EnabledFn = Rc<dyn Fn(&Date) -> bool>;
 /// [`DatePickerDisplayMode::Input`] では、タイトルを Enter dates にし、区切り線の下に始まりと終わりの日付を
 /// MM/DD/YYYY の形で入れる 2 つの欄を並べる。8 桁そろった日付が選べない日付か年の範囲の外であるか、
 /// 始まりが終わりより後になると、欄の下に誤りを示し、[`DateRangePicker::on_change`] にはその側を `None` にした範囲を渡す。
-/// 誤りは欄の文字か選ばれている日付が変わったときだけ確かめ、もう一方の欄を直しても示し続ける。
-/// [`DateRangePicker::enabled`] や [`DateRangePicker::year_range`] を後から変えても、入れ直すまで誤りの表示は変わらない。
+/// 誤りは、欄を表示し始めたときと、表示中にその欄の文字かその欄の日付 (年の範囲の外の日付は無いものとする) が
+/// 変わったときだけ確かめ、もう一方の欄を直しても示し続ける。
+/// それ以外で [`DateRangePicker::enabled`] や [`DateRangePicker::year_range`] を変えても、誤りの表示は変わらない。
 /// 終わりだけを入れた範囲も渡し、保つ (カレンダーの表示では、始まりの無い終わりは無いものとして扱う)。
 /// 表示し始めたとき、始まりの欄にフォーカスを移す。
 /// [`DateRangePicker::on_display_mode_change`] を設定すると、見出しの右に表示を切り替えるボタンを置く
