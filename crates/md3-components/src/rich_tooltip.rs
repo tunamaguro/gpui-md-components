@@ -541,6 +541,31 @@ mod tests {
         );
     }
 
+    /// 小数のスケールでも、レイアウトの丸めで上の空き (142) を超えて下に回らない
+    #[gpui::test]
+    fn 小数のスケールでも上の空きに収める(cx: &mut TestAppContext) {
+        let (view, cx) = setup(cx);
+        cx.simulate_resize(gpui::size(px(800.), px(240.)));
+        cx.simulate_scale_factor_change(1.4);
+        view.update(cx, |view, cx| {
+            view.top = 150.;
+            view.text = "Long text. Long text. Long text. Long text. Long text. Long text. \
+                         Long text. Long text. Long text. Long text. Long text. Long text. \
+                         Long text. Long text. Long text. Long text. Long text. Long text. \
+                         Long text. Long text. Long text. Long text. Long text. Long text.";
+            view.expanded = true;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+        let (top, bottom) = container(cx);
+        assert!(
+            top >= 4. && bottom <= 146.,
+            "容器がトリガーの上の空きに収まること: {top}..{bottom}"
+        );
+    }
+
     /// 描いた容器の上端と下端
     fn container(cx: &mut VisualTestContext) -> (f32, f32) {
         let containers = cx.update(|window, cx| {
