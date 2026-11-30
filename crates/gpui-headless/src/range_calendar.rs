@@ -656,6 +656,9 @@ impl Shared {
             .as_ref()
             .map(|build| build(&month_first, window, cx));
         let mut weeks = Vec::with_capacity(WEEKS);
+        let rows_with_days = (0..WEEKS)
+            .filter(|row| (0..7).any(|column| date_at(row * 7 + column).is_some()))
+            .count();
         for row in 0..WEEKS {
             let dates: Vec<Option<Date>> = (0..7).map(|column| date_at(row * 7 + column)).collect();
             let covered: Vec<(usize, Date)> = dates
@@ -694,12 +697,14 @@ impl Shared {
                 Some(build) => build(&RangeWeek { band }, week),
                 None => week,
             };
-            weeks.push(
-                week.id(("week", row))
-                    .role(accesskit::Role::Row)
-                    .aria_row_index(row)
-                    .children(cells),
-            );
+            // 日付の無い週も高さをそろえるために置くが、セルの無い行は支援技術に公開しない
+            let week = week.id(("week", row));
+            let week = if dates.iter().any(Option::is_some) {
+                week.role(accesskit::Role::Row).aria_row_index(row)
+            } else {
+                week
+            };
+            weeks.push(week.children(cells));
         }
         // 週の行の位置と高さ。格子の子を描いた後に、月の大きさと合わせて状態に入れる
         let rows = Rc::new(Cell::new(None));
@@ -727,11 +732,13 @@ impl Shared {
         let first_year = self.first.year();
         let content = div().flex().flex_col().children(header).child(
             grid.role(accesskit::Role::Grid)
-                .aria_row_count(WEEKS)
+                .aria_row_count(rows_with_days)
                 .aria_column_count(7)
                 .flex()
                 .flex_col()
-                .children(weeks),
+                .children(weeks)
+                // 始まりと終わりの 2 つの日付が選ばれた状態になる
+                .a11y_info(|node: &mut accesskit::Node| node.set_multiselectable()),
         );
         // 操作日の週を見える位置までスクロールするために、月と週の行の大きさを測る。
         // 子の余白も月の高さに含めるため、月の中身を包んだ要素から測る
