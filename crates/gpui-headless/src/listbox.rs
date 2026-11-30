@@ -164,7 +164,16 @@ impl<T: PartialEq + 'static> RenderOnce for Listbox<T> {
                     .or_else(|| {
                         (cfg!(target_family = "wasm") && key.chars().count() == 1).then_some(key)
                     })
-                    .filter(|_| !(modifiers.control || modifiers.alt || modifiers.platform))
+                    .filter(|_| {
+                        // prefer_character_input は Windows 版だけが立て、AltGr (Ctrl+Alt) で打った文字と
+                        // デッドキー (合成の途中のキー) で立つ。AltGr の文字だけを打った文字として扱う
+                        let altgr = modifiers.control && modifiers.alt && !modifiers.platform;
+                        if event.prefer_character_input {
+                            altgr
+                        } else {
+                            !(modifiers.control || modifiers.alt || modifiers.platform)
+                        }
+                    })
                     .filter(|text| {
                         !text.trim().is_empty() && text.chars().all(|c| !c.is_control())
                     });
@@ -755,6 +764,49 @@ mod tests {
             modifiers: Modifiers::none(),
             key: "é".into(),
             key_char: None,
+        };
+        cx.simulate_event(KeyDownEvent {
+            keystroke: keystroke.clone(),
+            is_held: false,
+            prefer_character_input: false,
+        });
+        cx.simulate_event(KeyUpEvent { keystroke });
+        assert_eq!(focused_label(&view, cx), Some("Été"));
+    }
+
+    /// gpui の Windows 版は、AltGr で打った文字とデッドキーに prefer_character_input を立てる
+    #[gpui::test]
+    fn altgr_で打った文字で探しデッドキーは無視する(cx: &mut TestAppContext) {
+        let (view, cx) = setup_labels(cx, vec!["Automne", "Été", "Łódź"], 0);
+        let press = |cx: &mut VisualTestContext, modifiers: Modifiers, key: &str| {
+            let keystroke = Keystroke {
+                modifiers,
+                key: key.into(),
+                key_char: Some(key.into()),
+            };
+            cx.simulate_event(KeyDownEvent {
+                keystroke: keystroke.clone(),
+                is_held: false,
+                prefer_character_input: true,
+            });
+            cx.simulate_event(KeyUpEvent { keystroke });
+        };
+        let altgr = Modifiers {
+            control: true,
+            alt: true,
+            ..Modifiers::none()
+        };
+        press(cx, altgr, "ł");
+        assert_eq!(focused_label(&view, cx), Some("Łódź"));
+        // デッドキーの ´ は検索の文字列に加えないため、続けて打った é で探す
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+        press(cx, Modifiers::none(), "´");
+        assert_eq!(focused_label(&view, cx), Some("Łódź"));
+        let keystroke = Keystroke {
+            modifiers: Modifiers::none(),
+            key: "e".into(),
+            key_char: Some("é".into()),
         };
         cx.simulate_event(KeyDownEvent {
             keystroke: keystroke.clone(),
