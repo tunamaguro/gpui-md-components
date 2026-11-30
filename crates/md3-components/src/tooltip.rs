@@ -224,7 +224,13 @@ pub(crate) fn rich_container(
         .bg(theme.color(rich_tooltip::CONTAINER_COLOR))
         .shadow(theme.shadow(rich_tooltip::CONTAINER_ELEVATION));
     let container = match scrollable {
+        // 最大の高さが最小の高さより低い場合も、最大の高さを優先する
         Some(scrollable) => container
+            .min_h(
+                scrollable
+                    .max_height
+                    .min(dp(supplement::tooltip::MIN_HEIGHT)),
+            )
             .max_h(scrollable.max_height)
             .child(
                 ScrollArea::new("content")

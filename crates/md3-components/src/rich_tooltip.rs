@@ -13,13 +13,13 @@ use std::{cell::Cell, rc::Rc};
 use gpui::{
     App, Bounds, ClickEvent, ElementId, InteractiveElement, IntoElement, ParentElement, Pixels,
     Refineable, RenderOnce, SharedString, StatefulInteractiveElement, StyleRefinement, Styled,
-    Window, canvas, div, prelude::FluentBuilder, size,
+    Window, canvas, div, prelude::FluentBuilder, px, size,
 };
 use gpui_headless::popover::{Popover, PopoverPlacement};
 use gpui_headless::scroll_area::scroll_into_view_on_focus;
 use md3_icons::StyledIcon;
 use md3_theme::md3_tokens::component::rich_tooltip;
-use md3_theme::md3_tokens::supplement;
+use md3_theme::md3_tokens::{focus_ring, supplement};
 use md3_theme::{SharedTheme, ThemeExt, dp};
 
 use crate::button::{Button, ButtonColors, ButtonVariant};
@@ -184,12 +184,22 @@ impl RenderOnce for RichTooltip {
                 .when_some(handler, |this, handler| this.on_click(handler))
                 .child(gpui::text!(id = "label", label))
                 .theme(theme.clone());
-            // アクションにフォーカスが移ったら、スクロールする内容の中でアクションを表示する
+            let ring_outset = dp(focus_ring::OUTWARD_OFFSET) + dp(focus_ring::WIDTH);
+            // アクションにフォーカスが移ったら、スクロールする内容の中でフォーカスリングまで表示する。
+            // ボタン自身も表示を求めるが、後に prepaint した求めが使われるため、リングを含む範囲をボタンの後に置く
             div()
                 .debug_selector(|| "md3-rich-tooltip-action".into())
                 .relative()
-                .child(scroll_into_view_on_focus(&action_focus))
                 .child(button)
+                .child(
+                    div()
+                        .absolute()
+                        .top(-ring_outset)
+                        .left(-ring_outset)
+                        .right(-ring_outset)
+                        .bottom(-ring_outset)
+                        .child(scroll_into_view_on_focus(&action_focus)),
+                )
                 .into_any_element()
         });
         let shadow = theme.shadow(rich_tooltip::CONTAINER_ELEVATION);
@@ -203,8 +213,12 @@ impl RenderOnce for RichTooltip {
         if let Some(bounds) = anchor_bounds.get() {
             let above = bounds.top() - gap - window_margin;
             let below = viewport_height - bounds.bottom() - gap - window_margin;
-            max_height = max_height.min(above.max(below)).max(Pixels::ZERO);
+            max_height = max_height.min(above.max(below));
         }
+        // レイアウトは高さを物理ピクセルに丸めて最大 1 ピクセル大きくするため、その分を除いて、
+        // 上の空きに収まる容器が丸めで下に回らないようにする
+        let scale = window.scale_factor();
+        let max_height = px(((f32::from(max_height) * scale).floor() - 1.).max(0.) / scale);
         let label = self.title.clone().unwrap_or(self.trigger_label);
         let popover = Popover::new((id.clone(), "popover"), expanded, &trigger_focus)
             .placement(PopoverPlacement::Above { gap })
@@ -238,7 +252,13 @@ impl RenderOnce for RichTooltip {
             .self_start()
             .child(
                 canvas(
-                    move |bounds, _, _| anchor_bounds.set(Some(bounds)),
+                    move |bounds, window, _| {
+                        // 高さの上限は前の描画のアンカーの範囲で求めるため、範囲が変わったら描き直して求め直す。
+                        // 描画中の refresh は効かないため、次のフレームを求める
+                        if anchor_bounds.replace(Some(bounds)) != Some(bounds) {
+                            window.request_animation_frame();
+                        }
+                    },
                     |_, _, _, _| {},
                 )
                 .absolute()
@@ -479,18 +499,7 @@ mod tests {
         // 内容の領域は、アクションを最初に描いた後の描画でアクションを表示範囲に収める
         cx.update(|window, cx| window.simulate_next_frame(cx));
         cx.run_until_parked();
-        let containers = cx.update(|window, cx| {
-            let color = cx.md3_theme().color(rich_tooltip::CONTAINER_COLOR);
-            let scale = window.scale_factor();
-            window
-                .painted_quads()
-                .into_iter()
-                .filter(|quad| quad.background == color.into())
-                .map(|quad| (quad.bounds.top().0 / scale, quad.bounds.bottom().0 / scale))
-                .collect::<Vec<_>>()
-        });
-        assert_eq!(containers.len(), 1, "容器を 1 つ描くこと");
-        let (top, bottom) = containers[0];
+        let (top, bottom) = container(cx);
         assert!(
             top >= 4. && bottom <= 146.,
             "容器がトリガーの上の空きに収まること: {top}..{bottom}"
@@ -515,6 +524,37 @@ mod tests {
             !expanded(&view, cx),
             "覆われていないトリガーを押すと閉じること"
         );
+        // 開いたままトリガーを 60..100 に動かすと、下の空き 240 - 100 - 8 = 132 に収めて下に置き直す
+        cx.simulate_click(point(px(TRIGGER_CENTER.0), px(170.)), Modifiers::none());
+        cx.run_until_parked();
+        view.update(cx, |view, cx| {
+            view.top = 60.;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+        let (top, bottom) = container(cx);
+        assert!(
+            top >= 104. && bottom <= 236.,
+            "動かしたトリガーの下の空きに収まること: {top}..{bottom}"
+        );
+    }
+
+    /// 描いた容器の上端と下端
+    fn container(cx: &mut VisualTestContext) -> (f32, f32) {
+        let containers = cx.update(|window, cx| {
+            let color = cx.md3_theme().color(rich_tooltip::CONTAINER_COLOR);
+            let scale = window.scale_factor();
+            window
+                .painted_quads()
+                .into_iter()
+                .filter(|quad| quad.background == color.into())
+                .map(|quad| (quad.bounds.top().0 / scale, quad.bounds.bottom().0 / scale))
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(containers.len(), 1, "容器を 1 つ描くこと");
+        containers[0]
     }
 
     #[gpui::test]
