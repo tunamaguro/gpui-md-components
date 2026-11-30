@@ -56,7 +56,7 @@ impl Scale {
             return next;
         };
         // 段階の値に乗っていない値から段階を引いた値は、手前の段階の値より下に丸められることがある。
-        // 段階の値に乗っている値では below が value かそれより下の段階になり、next より大きくならない
+        // そこで value 以下の段階の値 below を求め、value より小さく next より大きければ代わりに選ぶ
         let below = self.snap(self.start + ((value - self.start) / step).floor() * step);
         if below > next && below < value {
             below
@@ -468,16 +468,16 @@ impl RenderOnce for Slider {
                             return;
                         }
                         let next = match event.keystroke.key.as_str() {
-                            "right" | "up" => value + scale.key_delta(),
+                            "right" | "up" => scale.snap(value + scale.key_delta()),
                             "left" | "down" => scale.key_decrement(value),
-                            "pageup" => value + scale.page_delta(),
-                            "pagedown" => value - scale.page_delta(),
+                            "pageup" => scale.snap(value + scale.page_delta()),
+                            "pagedown" => scale.snap(value - scale.page_delta()),
                             "home" => scale.start,
                             "end" => scale.end,
                             _ => return,
                         };
                         cx.stop_propagation();
-                        request(scale.snap(next), window, cx);
+                        request(next, window, cx);
                     }
                 };
                 let increment = request.clone();
@@ -710,6 +710,16 @@ mod tests {
         focus(&view, cx);
         cx.simulate_keystrokes("right up left down down");
         assert_eq!(changes(&view, cx), vec![60.0, 70.0, 60.0, 50.0, 40.0]);
+    }
+
+    #[gpui::test]
+    fn 段階の途中にある終わりから左の矢印キーで手前の段階の値に減らす(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = setup(cx, 8.5, 0.0..=8.5, Some(2.0));
+        focus(&view, cx);
+        cx.simulate_keystrokes("left");
+        assert_eq!(changes(&view, cx), vec![8.0]);
     }
 
     #[gpui::test]
@@ -993,20 +1003,18 @@ mod tests {
     #[test]
     fn 段階に乗っていない値から減らすと下の段階の値になる() {
         let scale = scale(0.0, 10.0, 2.0);
-        assert_eq!(scale.key_decrement(5.0), 4.0);
+        assert_eq!(scale.key_decrement(4.5), 4.0);
     }
 
     #[test]
     fn 値に比べて小さな段階でも減らすと値が下がる() {
         let scale = scale(10000.0, 10005.0, 0.001);
-        let next = scale.key_decrement(10005.0);
-        assert!(next < 10005.0 && next > 10004.99, "{next}");
+        assert_eq!(scale.key_decrement(10005.0), 10005.0_f32.next_down());
     }
 
     #[test]
     fn 隣の段階が丸めで近い大きな値でも終わりから減らすと値が下がる() {
         let scale = scale(10_000_000.0, 10_000_100.0, 0.6);
-        let next = scale.key_decrement(10_000_100.0);
-        assert!(next < 10_000_100.0 && next > 10_000_098.0, "{next}");
+        assert_eq!(scale.key_decrement(10_000_100.0), 10_000_099.0);
     }
 }
