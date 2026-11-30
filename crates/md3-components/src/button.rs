@@ -833,7 +833,13 @@ impl Look {
                     let slot = slot.clone();
                     this.child(
                         canvas(
-                            move |bounds, _, _| {
+                            move |bounds, _, cx| {
+                                // リングの外周まで、囲む ScrollArea の表示範囲に収める
+                                let outset = dp(focus_ring::OUTWARD_OFFSET) + dp(focus_ring::WIDTH);
+                                gpui_headless::scroll_area::request_reveal(
+                                    bounds.dilate(outset),
+                                    cx,
+                                );
                                 let radii = shape.radii(bounds.size);
                                 slot.set(Some((
                                     bounds,

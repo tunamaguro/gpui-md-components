@@ -399,6 +399,7 @@ impl RenderOnce for YearGrid {
             // 常に付けると年の無い所を押したときに格子にフォーカスが移る
             .when(grid_focus.is_focused(window), |this| {
                 this.track_focus(&grid_focus)
+                    .child(scroll_into_view_on_focus(&grid_focus))
             })
             .role(accesskit::Role::Grid)
             .aria_row_count(rows)

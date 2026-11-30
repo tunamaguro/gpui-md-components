@@ -4,6 +4,57 @@ use gpui::{App, ElementId, FocusHandle, Window};
 #[cfg(any(feature = "menu", feature = "select", feature = "icon-button"))]
 use gpui::{BoxShadow, Edges, Pixels};
 
+/// フォーカスリングを描く要素 (太さ [`focus_ring::WIDTH`] の枠線を持つ要素) の子に置き、リングの外周の範囲を
+/// 囲む [`ScrollArea`] の表示範囲に収めるよう求める要素
+///
+/// リングと同じく、フォーカスが見えている間だけ置くこと。
+/// 求めに応じるのは、フォーカスが移った後に最初に求められた描画だけ ([`gpui_headless::scroll_area::request_reveal`])
+///
+/// [`focus_ring::WIDTH`]: md3_theme::md3_tokens::focus_ring::WIDTH
+/// [`ScrollArea`]: gpui_headless::scroll_area::ScrollArea
+#[cfg(any(
+    feature = "app-bar",
+    feature = "bottom-sheet",
+    feature = "side-sheet",
+    feature = "button",
+    feature = "card",
+    feature = "checkbox",
+    feature = "chip",
+    feature = "date-picker",
+    feature = "dialog",
+    feature = "fab",
+    feature = "fab-menu",
+    feature = "full-screen-dialog",
+    feature = "icon-button",
+    feature = "list",
+    feature = "menu",
+    feature = "navigation-bar",
+    feature = "navigation-drawer",
+    feature = "navigation-rail",
+    feature = "radio-button",
+    feature = "search-bar",
+    feature = "select",
+    feature = "slider",
+    feature = "switch",
+    feature = "tabs",
+    feature = "time-input",
+    feature = "time-picker",
+))]
+pub(crate) fn reveal_focus_ring() -> impl gpui::IntoElement {
+    use gpui::Styled as _;
+    // 子の要素は枠線の内側に置かれるため、枠線の太さだけ外へ広げてリングの外周に合わせる
+    let width = md3_theme::dp(md3_theme::md3_tokens::focus_ring::WIDTH);
+    gpui::canvas(
+        |bounds, _, cx| gpui_headless::scroll_area::request_reveal(bounds, cx),
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .top(-width)
+    .left(-width)
+    .right(-width)
+    .bottom(-width)
+}
+
 /// `id` に結び付いた、部品が内部で持つフォーカスを返す
 ///
 /// 同じ `id` で描画し続ける間は同じフォーカスを返す。`id` が変わるか 1 フレームでも描画されないと、新しいフォーカスになる

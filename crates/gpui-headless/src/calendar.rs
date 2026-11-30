@@ -586,6 +586,7 @@ impl RenderOnce for Calendar {
             // 常に付けると曜日の見出しや空白を押したときに格子にフォーカスが移り、日付のキー操作が届かない
             .when(grid_focus.is_focused(window), |this| {
                 this.track_focus(&grid_focus)
+                    .child(scroll_into_view_on_focus(&grid_focus))
             })
             .role(accesskit::Role::Grid)
             .aria_row_count(weeks + 1)

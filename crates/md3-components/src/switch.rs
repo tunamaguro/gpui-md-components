@@ -312,7 +312,8 @@ impl RenderOnce for SwitchIndicator {
                         .rounded_br(track_radii.bottom_right + outset)
                         .rounded_bl(track_radii.bottom_left + outset)
                         .border(dp(focus_ring::WIDTH))
-                        .border_color(ring),
+                        .border_color(ring)
+                        .child(crate::util::reveal_focus_ring()),
                 )
             })
     }

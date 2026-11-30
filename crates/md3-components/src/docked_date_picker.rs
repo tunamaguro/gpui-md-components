@@ -569,6 +569,7 @@ impl RenderOnce for DockedDatePicker {
                                 .inset(dp(focus_ring::INWARD_OFFSET))
                                 .border(dp(focus_ring::WIDTH))
                                 .border_color(theme.color(focus_ring::COLOR))
+                                .child(crate::util::reveal_focus_ring())
                         });
                         option
                         .child(

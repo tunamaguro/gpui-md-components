@@ -22,6 +22,22 @@ struct RevealScopes(Vec<Rc<Cell<Option<Bounds<Pixels>>>>>);
 
 impl Global for RevealScopes {}
 
+/// prepaint の中で呼ぶと、この位置を内容に持つ最も内側の [`ScrollArea`] に、`bounds` (ウィンドウの座標) を表示範囲に
+/// 収めるよう求める。囲む [`ScrollArea`] が無い場合と、prepaint の外で呼んだ場合は何もしない
+///
+/// 同じフレームに複数回求めた場合は、すべての範囲を含む範囲を収める。
+/// 応じるのは [`scroll_into_view_on_focus`] と同じく、フォーカスが移った後に最初に求められた描画だけで、
+/// フォーカスを受けた要素と、その要素の外側に描く見た目 (フォーカスリングなど) の範囲を求めるときに使う。
+/// 内容の外にはみ出す範囲は、スクロールできる範囲の端では収めきれない
+pub fn request_reveal(bounds: Bounds<Pixels>, cx: &mut App) {
+    if let Some(scope) = cx.default_global::<RevealScopes>().0.last() {
+        scope.set(Some(match scope.get() {
+            Some(requested) => requested.union(&bounds),
+            None => bounds,
+        }));
+    }
+}
+
 /// フォーカスを受けたときに、`focus_handle` の要素を囲む [`ScrollArea`] の表示範囲に収めるよう求める要素
 ///
 /// `focus_handle` の要素の子に置くと、その要素と同じ位置と大きさで、見た目を持たずに置かれる。
@@ -34,10 +50,8 @@ pub fn scroll_into_view_on_focus(focus_handle: &FocusHandle) -> impl IntoElement
     canvas(
         move |bounds, window, cx| {
             // フォーカスがある間は描画ごとに求め、応じるかは領域がフォーカスの移動で決める
-            if focus_handle.is_focused(window)
-                && let Some(scope) = cx.default_global::<RevealScopes>().0.last()
-            {
-                scope.set(Some(bounds));
+            if focus_handle.is_focused(window) {
+                request_reveal(bounds, cx);
             }
         },
         |_, _, _, _| {},
@@ -253,7 +267,9 @@ impl RenderOnce for ScrollArea {
                             && focus_handle.is_focused(window)
                             && !view.is_empty()
                         {
-                            outer.set(Some(view));
+                            outer.set(Some(
+                                outer.get().map_or(view, |requested| requested.union(&view)),
+                            ));
                         }
                         return;
                     };
@@ -282,7 +298,11 @@ impl RenderOnce for ScrollArea {
                     if let Some(outer) = outer
                         && !shown.is_empty()
                     {
-                        outer.set(Some(shown));
+                        outer.set(Some(
+                            outer
+                                .get()
+                                .map_or(shown, |requested| requested.union(&shown)),
+                        ));
                     }
                 },
                 |_, _, _, _| {},
@@ -376,6 +396,8 @@ mod tests {
         outside: FocusHandle,
         area: FocusHandle,
         buttons: Vec<FocusHandle>,
+        /// フォーカスのあるボタンが、上下左右に広げて求める範囲の大きさ (フォーカスリングの張り出しに当たる)
+        outset: f32,
     }
 
     fn color(index: usize) -> Hsla {
@@ -397,11 +419,26 @@ mod tests {
                         .track_focus(&self.area)
                         .h(px(200.))
                         .children(self.buttons.iter().enumerate().map(|(index, focus)| {
+                            let outset = px(self.outset);
+                            let focus_for_canvas = focus.clone();
                             Button::new(("item", index))
                                 .track_focus(focus)
                                 .flex_none()
                                 .h(px(50.))
                                 .bg(color(index))
+                                // ボタン自身の求めより前に置き、同じフレームの求めを合わせることを確かめる
+                                .child(
+                                    canvas(
+                                        move |bounds, window, cx| {
+                                            if focus_for_canvas.is_focused(window) {
+                                                request_reveal(bounds.dilate(outset), cx);
+                                            }
+                                        },
+                                        |_, _, _, _| {},
+                                    )
+                                    .absolute()
+                                    .size_full(),
+                                )
                         })),
                 )
         }
@@ -412,6 +449,7 @@ mod tests {
             outside: cx.focus_handle(),
             area: cx.focus_handle(),
             buttons: (0..10).map(|_| cx.focus_handle()).collect(),
+            outset: 0.,
         })
     }
 
@@ -477,6 +515,26 @@ mod tests {
             Some(200. - 150.),
             "フォーカスが移らなければスクロールし直さない"
         );
+    }
+
+    #[gpui::test]
+    fn 同じフレームに求めた範囲をすべて含めて表示範囲に収める(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = setup(cx);
+        view.update(cx, |view, cx| {
+            view.outset = 5.;
+            cx.notify();
+        });
+        let buttons = view.read_with(cx, |view, _| view.buttons.clone());
+        cx.update(|window, cx| window.focus(&buttons[8], cx));
+        next_frame(cx);
+        // 下端 450 に 5 を足した 455 を表示範囲の下端 200 に合わせる
+        assert_eq!(top(cx, 8), Some(145.));
+        cx.update(|window, cx| window.focus(&buttons[1], cx));
+        next_frame(cx);
+        // 上端 50 から 5 を引いた 45 を表示範囲の上端に合わせる
+        assert_eq!(top(cx, 1), Some(5.));
     }
 
     /// 領域の前のボタンと、高さ 200 の領域に高さ `content` の空白を置いたビュー。空白の後に高さ 100 の内側の領域を置き、

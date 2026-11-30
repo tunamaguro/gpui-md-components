@@ -404,7 +404,8 @@ impl Look {
                     .right(-outset)
                     .bottom(-outset)
                     .border(dp(focus_ring::WIDTH))
-                    .border_color(ring_color);
+                    .border_color(ring_color)
+                    .child(crate::util::reveal_focus_ring());
                 this.child(shaped(ring).outset(outset))
             })
     }
