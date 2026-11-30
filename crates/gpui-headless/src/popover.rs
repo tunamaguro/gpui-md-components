@@ -13,13 +13,13 @@ use crate::{
     popup::{self, Anchor, ExpandedChangeHandler},
 };
 
-/// ボタンで開閉し、別の要素 (アンカー) の下に置く、見た目を持たない非モーダルのダイアログ
+/// ボタンで開閉し、別の要素 (アンカー) の下か上に置く、見た目を持たない非モーダルのダイアログ
 ///
 /// 開いているかどうかは呼び出し側が持ち、[`Popover::new`] に毎回渡す。部品自身は状態を変えず、
 /// 閉じることを [`Popover::on_expanded_change`] で求める。
 /// アンカーの子に置き、アンカーの範囲を占める。アンカーには `relative` などで位置の基準を持たせ、
 /// 開閉するボタンもアンカーの中に置くこと。アンカーの外のボタンを押すと、閉じるよう求めた後にボタンの処理が動く。
-/// 開いている間は、アンカーの下に左端をそろえて手前に描き、収まらなければアンカーの上やウィンドウの中へ寄せる。
+/// 開いている間は、[`Popover::placement`] に従ってアンカーの下か上に手前に描き、収まらなければ反対側やウィンドウの中へ寄せる。
 /// ウィンドウより大きければ縦にスクロールする
 ///
 /// - 開いたとき、[`Popover::initial_focus`] の要素にフォーカスを移す。指定しなければダイアログにフォーカスを移す
@@ -43,6 +43,21 @@ pub struct Popover {
     initial_focus: Option<FocusHandle>,
     window_margin: Size<Pixels>,
     paint_margin: Edges<Pixels>,
+    placement: PopoverPlacement,
+}
+
+/// ダイアログをアンカーのどこに置くか
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum PopoverPlacement {
+    /// アンカーの下に左端をそろえて置く。収まらなければアンカーの上やウィンドウの中へ寄せる
+    #[default]
+    Below,
+    /// アンカーの上に `gap` を空けて左右中央をそろえて置く。上に収まらなければアンカーの下に `gap` を空けて置き、
+    /// 左右はウィンドウの中へ寄せる
+    Above {
+        /// アンカーとダイアログの間隔
+        gap: Pixels,
+    },
 }
 
 impl Popover {
@@ -62,7 +77,14 @@ impl Popover {
             initial_focus: None,
             window_margin: Size::default(),
             paint_margin: Edges::default(),
+            placement: PopoverPlacement::Below,
         }
+    }
+
+    /// ダイアログを置く位置を設定する。既定は [`PopoverPlacement::Below`]
+    pub fn placement(mut self, placement: PopoverPlacement) -> Self {
+        self.placement = placement;
+        self
     }
 
     /// 閉じることを求めるときに `handler` を呼ぶ。複数回呼んだ場合は最後に渡した `handler` だけを呼ぶ
@@ -172,6 +194,10 @@ impl RenderOnce for Popover {
             trigger_focus,
             window_margin: self.window_margin,
             paint_margin: self.paint_margin,
+            above_gap: match self.placement {
+                PopoverPlacement::Below => None,
+                PopoverPlacement::Above { gap } => Some(gap),
+            },
             popup,
             open_target: self.initial_focus.map(|focus_handle| (focus_handle, None)),
         }

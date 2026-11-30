@@ -9,15 +9,16 @@
 //! MD3 のツールチップ
 
 use gpui::{
-    FocusHandle, ParentElement, Pixels, Refineable, SharedString, StatefulInteractiveElement,
-    Styled, Window, div, px,
+    AnyElement, Div, FocusHandle, ParentElement, Pixels, Refineable, SharedString,
+    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
 };
+use gpui_headless::scroll_area::ScrollArea;
 use gpui_headless::tooltip::{Tooltip as HeadlessTooltip, TooltipRelation};
 
 use crate::shape::Shaped;
 use md3_theme::md3_tokens::component::{plain_tooltip, rich_tooltip};
-use md3_theme::md3_tokens::supplement;
 use md3_theme::md3_tokens::typography::TypeScale;
+use md3_theme::md3_tokens::{focus_ring, supplement};
 use md3_theme::{SharedTheme, dp};
 
 /// ツールチップの種類
@@ -42,7 +43,7 @@ pub enum TooltipVariant {
 ///
 /// 支援技術には、文字列をトリガーの説明として公開する。見出しを持つ場合は、見出しと本文を改行でつないだ文字列にする。
 /// 文字列がトリガーのアクセシブルな名前と同じ場合は、重ねて読まれないよう説明にしない。
-/// ツールチップはフォーカスを受け取らないため、押せる要素 (Rich のアクション) は持てない
+/// ツールチップはフォーカスを受け取らないため、押せる要素は持てない。アクションを持つ Rich のツールチップには [`crate::RichTooltip`] を使う
 #[derive(Clone, Debug, PartialEq)]
 pub struct Tooltip {
     text: SharedString,
@@ -75,31 +76,9 @@ impl Tooltip {
         theme: &SharedTheme,
         window: &Window,
     ) -> E {
-        let text_style = |scale: TypeScale| {
-            let mut element = div();
-            element.text_style().refine(&theme.text_style(scale));
-            element
-        };
-        // Compose の `paddingFromBaseline` と同じく、上端から最初の基準線までを `distance` にする上の余白。
-        // gpui は行の高さの中で文字の上下の余白を等しくして基準線を置く
-        let padding_from_baseline = |scale: TypeScale, text: &SharedString, distance: Pixels| {
-            let mut style = window.text_style();
-            style.refine(&theme.text_style(scale));
-            let font_size = style.font_size.to_pixels(window.rem_size());
-            let line_height = style.line_height_in_pixels(window.rem_size());
-            let line = window.text_system().shape_line(
-                text.clone(),
-                font_size,
-                &[style.to_run(text.len())],
-                None,
-            );
-            let baseline = (line_height - line.ascent - line.descent) / 2.0 + line.ascent;
-            (distance - baseline).max(px(0.))
-        };
-
         let (description, content) = match self.variant {
             TooltipVariant::Plain => {
-                let container = text_style(plain_tooltip::SUPPORTING_TEXT_FONT)
+                let container = text_style(theme, plain_tooltip::SUPPORTING_TEXT_FONT)
                     .min_w(dp(supplement::tooltip::MIN_WIDTH))
                     .max_w(dp(supplement::tooltip::PLAIN_MAX_WIDTH))
                     .min_h(dp(supplement::tooltip::MIN_HEIGHT))
@@ -114,49 +93,13 @@ impl Tooltip {
                 )
             }
             TooltipVariant::Rich { title } => {
-                // `textVerticalPadding`。見出しもアクションも無ければ Plain と同じ上下の余白を取る
-                let body = text_style(rich_tooltip::SUPPORTING_TEXT_FONT)
-                    .text_color(theme.color(rich_tooltip::SUPPORTING_TEXT_COLOR));
-                let body = if title.is_some() {
-                    body.pt(padding_from_baseline(
-                        rich_tooltip::SUPPORTING_TEXT_FONT,
-                        &self.text,
-                        dp(supplement::tooltip::HEIGHT_FROM_SUBHEAD_TO_TEXT_FIRST_LINE),
-                    ))
-                    .pb(dp(supplement::tooltip::TEXT_BOTTOM_PADDING))
-                } else {
-                    body.py(dp(supplement::tooltip::PLAIN_VERTICAL_PADDING))
-                }
-                .child(self.text.clone());
-                let heading = title.as_ref().map(|title| {
-                    text_style(rich_tooltip::SUBHEAD_FONT)
-                        .pt(padding_from_baseline(
-                            rich_tooltip::SUBHEAD_FONT,
-                            title,
-                            dp(supplement::tooltip::HEIGHT_TO_SUBHEAD_FIRST_LINE),
-                        ))
-                        .text_color(theme.color(rich_tooltip::SUBHEAD_COLOR))
-                        .child(title.clone())
-                });
-                let container = div()
-                    .flex()
-                    .flex_col()
-                    .min_w(dp(supplement::tooltip::MIN_WIDTH))
-                    .max_w(dp(supplement::tooltip::RICH_MAX_WIDTH))
-                    .min_h(dp(supplement::tooltip::MIN_HEIGHT))
-                    .px(dp(supplement::tooltip::RICH_HORIZONTAL_PADDING))
-                    .bg(theme.color(rich_tooltip::CONTAINER_COLOR))
-                    .shadow(theme.shadow(rich_tooltip::CONTAINER_ELEVATION))
-                    .children(heading)
-                    .child(body);
+                let container =
+                    rich_container(theme, window, title.as_ref(), &self.text, None, None);
                 let description = match title {
                     Some(title) => format!("{title}\n{}", self.text).into(),
                     None => self.text,
                 };
-                (
-                    description,
-                    Shaped::new(container, theme.clone(), rich_tooltip::CONTAINER_SHAPE),
-                )
+                (description, container)
             }
         };
         let relation = if description == *label {
@@ -169,6 +112,146 @@ impl Tooltip {
             .spacing(dp(supplement::tooltip::SPACING_BETWEEN_TOOLTIP_AND_ANCHOR))
             .attach(trigger)
     }
+}
+
+/// 書体 `scale` を付けた `div`
+fn text_style(theme: &SharedTheme, scale: TypeScale) -> Div {
+    let mut element = div();
+    element.text_style().refine(&theme.text_style(scale));
+    element
+}
+
+/// 書体 `scale` の `text` について、上端から最初の基準線までを `distance` にする上の余白
+/// (Compose の `paddingFromBaseline`)。gpui は行の高さの中で文字の上下の余白を等しくして基準線を置く
+fn padding_from_baseline(
+    theme: &SharedTheme,
+    window: &Window,
+    scale: TypeScale,
+    text: &SharedString,
+    distance: Pixels,
+) -> Pixels {
+    let mut style = window.text_style();
+    style.refine(&theme.text_style(scale));
+    let font_size = style.font_size.to_pixels(window.rem_size());
+    let line_height = style.line_height_in_pixels(window.rem_size());
+    // shape_line は改行を含む文字列を受け付けないため、最初の行で求める
+    let first_line: SharedString = text.lines().next().unwrap_or_default().to_owned().into();
+    let line = window.text_system().shape_line(
+        first_line.clone(),
+        font_size,
+        &[style.to_run(first_line.len())],
+        None,
+    );
+    let baseline = (line_height - line.ascent - line.descent) / 2.0 + line.ascent;
+    (distance - baseline).max(px(0.))
+}
+
+/// [`rich_container`] の内容をスクロールする領域にするときの設定
+pub(crate) struct ScrollableContent<'a> {
+    /// 領域のフォーカス
+    pub(crate) focus_handle: &'a FocusHandle,
+    /// 領域のフォーカスを示すか
+    pub(crate) focus_visible: bool,
+    /// 容器の最大の高さ
+    pub(crate) max_height: Pixels,
+    /// 領域のアクセシブルな名前
+    pub(crate) label: SharedString,
+}
+
+/// Rich のツールチップの容器 (`RichTooltip`)。見出し `title`、本文 `text`、アクションの行 `action` を縦に並べる。
+/// `action` と `scrollable` を渡すのは、容器をフォーカスを受け取れる場所 ([`crate::RichTooltip`]) に置く場合に限ること。
+/// `scrollable` を渡すと、容器の高さを最大の高さまでにし、見出しから アクションまでをまとめてスクロールする領域にする。
+/// 領域は内容が収まらない間だけ Tab で到達でき、キーでスクロールする。`action` の中で
+/// [`gpui_headless::scroll_area::scroll_into_view_on_focus`] を置いた要素にフォーカスが移ると、その要素を表示する
+pub(crate) fn rich_container(
+    theme: &SharedTheme,
+    window: &Window,
+    title: Option<&SharedString>,
+    text: &SharedString,
+    action: Option<AnyElement>,
+    scrollable: Option<ScrollableContent<'_>>,
+) -> Shaped {
+    // `textVerticalPadding`。見出しもアクションも無ければ Plain と同じ上下の余白を取る
+    let body = text_style(theme, rich_tooltip::SUPPORTING_TEXT_FONT)
+        .text_color(theme.color(rich_tooltip::SUPPORTING_TEXT_COLOR));
+    let body = if title.is_some() || action.is_some() {
+        body.pt(padding_from_baseline(
+            theme,
+            window,
+            rich_tooltip::SUPPORTING_TEXT_FONT,
+            text,
+            dp(supplement::tooltip::HEIGHT_FROM_SUBHEAD_TO_TEXT_FIRST_LINE),
+        ))
+        .pb(dp(supplement::tooltip::TEXT_BOTTOM_PADDING))
+    } else {
+        body.py(dp(supplement::tooltip::PLAIN_VERTICAL_PADDING))
+    }
+    .child(text.clone());
+    let heading = title.map(|title| {
+        text_style(theme, rich_tooltip::SUBHEAD_FONT)
+            .pt(padding_from_baseline(
+                theme,
+                window,
+                rich_tooltip::SUBHEAD_FONT,
+                title,
+                dp(supplement::tooltip::HEIGHT_TO_SUBHEAD_FIRST_LINE),
+            ))
+            .text_color(theme.color(rich_tooltip::SUBHEAD_COLOR))
+            .child(title.clone())
+    });
+    let action = action.map(|action| {
+        div()
+            .flex()
+            .items_center()
+            .min_h(dp(supplement::tooltip::ACTION_LABEL_MIN_HEIGHT))
+            .pb(dp(supplement::tooltip::ACTION_LABEL_BOTTOM_PADDING))
+            .child(action)
+    });
+    let content = div()
+        .flex()
+        .flex_col()
+        .px(dp(supplement::tooltip::RICH_HORIZONTAL_PADDING))
+        .children(heading)
+        .child(body)
+        .children(action);
+    let container = div()
+        .relative()
+        .flex()
+        .flex_col()
+        .min_w(dp(supplement::tooltip::MIN_WIDTH))
+        .max_w(dp(supplement::tooltip::RICH_MAX_WIDTH))
+        .min_h(dp(supplement::tooltip::MIN_HEIGHT))
+        .bg(theme.color(rich_tooltip::CONTAINER_COLOR))
+        .shadow(theme.shadow(rich_tooltip::CONTAINER_ELEVATION));
+    let container = match scrollable {
+        // 最大の高さが最小の高さより低い場合も、最大の高さを優先する
+        Some(scrollable) => container
+            .min_h(
+                scrollable
+                    .max_height
+                    .min(dp(supplement::tooltip::MIN_HEIGHT)),
+            )
+            .max_h(scrollable.max_height)
+            .child(
+                ScrollArea::new("content")
+                    .track_focus(scrollable.focus_handle)
+                    .aria_label(scrollable.label)
+                    .min_h_0()
+                    .child(content),
+            )
+            // 内容の左右の余白の外の、容器の縁に描き、文字に重ねない
+            .when(scrollable.focus_visible, |this| {
+                this.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .border(dp(focus_ring::WIDTH))
+                        .border_color(theme.color(focus_ring::COLOR)),
+                )
+            }),
+        None => container.child(content),
+    };
+    Shaped::new(container, theme.clone(), rich_tooltip::CONTAINER_SHAPE)
 }
 
 #[cfg(test)]

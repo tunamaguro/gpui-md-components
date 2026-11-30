@@ -134,6 +134,8 @@ mod time_input;
 mod time_picker;
 // ツールチップを付けられる部品の feature がすべて無効なときに未使用にならないよう、それらの feature で囲む
 #[cfg(feature = "icon-button")]
+mod rich_tooltip;
+#[cfg(feature = "icon-button")]
 mod tooltip;
 // 使う部品の feature がすべて無効なときに未使用にならないよう、それらの feature で囲む
 #[cfg(any(
@@ -265,6 +267,8 @@ pub use progress_indicator::{
 };
 #[cfg(feature = "radio-button")]
 pub use radio_button::{RadioButton, RadioButtonIndicator, RadioGroup};
+#[cfg(feature = "icon-button")]
+pub use rich_tooltip::RichTooltip;
 #[cfg(feature = "search-bar")]
 pub use search_bar::SearchBar;
 #[cfg(feature = "search-view")]

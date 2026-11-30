@@ -17,7 +17,7 @@ pub const MIN_HEIGHT: Dp = Dp(24.0);
 /// 容器の最小の幅。`TooltipMinWidth`
 pub const MIN_WIDTH: Dp = Dp(40.0);
 /// Plain の容器の上下の余白。`PlainTooltipVerticalPadding`。
-/// Rich で見出しを持たないときは、本文の上下の余白にも使う
+/// Rich で見出しもアクションも持たないときは、本文の上下の余白にも使う
 pub const PLAIN_VERTICAL_PADDING: Dp = Dp(4.0);
 /// Plain の容器の左右の余白。`PlainTooltipHorizontalPadding`
 pub const PLAIN_HORIZONTAL_PADDING: Dp = Dp(8.0);
@@ -29,7 +29,12 @@ pub const RICH_MAX_WIDTH: Dp = Dp(320.0);
 pub const RICH_HORIZONTAL_PADDING: Dp = Dp(16.0);
 /// Rich の容器の上端から見出しの最初の基準線までの距離。`HeightToSubheadFirstLine`
 pub const HEIGHT_TO_SUBHEAD_FIRST_LINE: Dp = Dp(28.0);
-/// Rich で見出しを持つときの、見出しの下端から本文の最初の基準線までの距離。`HeightFromSubheadToTextFirstLine`
+/// Rich で見出しかアクションを持つときの、本文の上端 (見出しがあればその下端) から本文の最初の基準線までの距離。
+/// `HeightFromSubheadToTextFirstLine`
 pub const HEIGHT_FROM_SUBHEAD_TO_TEXT_FIRST_LINE: Dp = Dp(24.0);
-/// Rich で見出しを持つときの、本文の下の余白。`TextBottomPadding`
+/// Rich で見出しかアクションを持つときの、本文の下の余白。`TextBottomPadding`
 pub const TEXT_BOTTOM_PADDING: Dp = Dp(16.0);
+/// Rich のアクションの行の最小の高さ。`ActionLabelMinHeight`
+pub const ACTION_LABEL_MIN_HEIGHT: Dp = Dp(36.0);
+/// Rich のアクションの行の下の余白。`ActionLabelBottomPadding`
+pub const ACTION_LABEL_BOTTOM_PADDING: Dp = Dp(8.0);
