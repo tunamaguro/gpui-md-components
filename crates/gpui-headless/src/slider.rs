@@ -182,7 +182,8 @@ impl Scale {
                 };
                 f32::from((position - x).abs())
             };
-            distance(*a).total_cmp(&distance(*b))
+            // 同じ距離なら、snap と同じく小さい方の値にする
+            distance(*a).total_cmp(&distance(*b)).then(a.total_cmp(b))
         })
         .unwrap_or(min)
     }
@@ -1045,6 +1046,15 @@ mod tests {
         assert_eq!(scale.snap(0.125), 0.0);
         // 割り切れない範囲の最後の段階の値と終わりの中間も、小さい方にする
         assert_eq!(scale_of(0.0, 1.0, 0.4).snap(0.9), 0.8);
+    }
+
+    #[test]
+    fn 範囲の終わりとのちょうど中間の位置は小さい方の段階にする() {
+        let scale = scale(0.0, 1.0, 0.25);
+        let bounds = Bounds::new(point(px(0.0), px(0.0)), size(px(100.0), px(10.0)));
+        // 寄せた範囲 (4..96) で、0.75 は 73、終わりは 96 に置く
+        let value = scale.value_at(bounds, px(0.0), px(4.0), px(84.5), 0.0..=1.0, &[]);
+        assert_eq!(value, 0.75);
     }
 
     #[test]

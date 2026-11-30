@@ -1198,16 +1198,16 @@ mod tests {
         cx.update(|_, cx| cx.md3_theme().color(role))
     }
 
-    /// 期待値は Compose の `SliderImpl` と `drawTrack`。トラックは高さ 16dp で、つまみの幅の半分 (2dp) 内側から始まる。
-    /// 値の位置の両側に、つまみの幅の半分と `ThumbTrackGapSize` (6dp) の和の 8dp を空け、
-    /// 有効な部分は左端を 8dp、つまみ側を `TrackInsideCornerSize` (2dp) の角丸にする。
-    /// 終わりの印は直径 4dp で、トラックの右端から角丸の半径 (8dp) 内側に描く。つまみは 4×44dp
     #[test]
     fn 段階のちょうど中間の値は小さい方の段階にする() {
         assert_eq!(snap(0.375, 0.0, 1.0, 3), (0.25, 0.25));
         assert_eq!(snap(0.376, 0.0, 1.0, 3), (0.5, 0.5));
     }
 
+    /// 期待値は Compose の `SliderImpl` と `drawTrack`。トラックは高さ 16dp で、つまみの幅の半分 (2dp) 内側から始まる。
+    /// 値の位置の両側に、つまみの幅の半分と `ThumbTrackGapSize` (6dp) の和の 8dp を空け、
+    /// 有効な部分は左端を 8dp、つまみ側を `TrackInsideCornerSize` (2dp) の角丸にする。
+    /// 終わりの印は直径 4dp で、トラックの右端から角丸の半径 (8dp) 内側に描く。つまみは 4×44dp
     #[gpui::test]
     fn 値の位置につまみを置きトラックを空けて描く(cx: &mut TestAppContext) {
         let (_, cx) = add_slider(cx, 0.5, 0, false);

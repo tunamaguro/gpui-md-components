@@ -206,7 +206,7 @@ impl RangeSlider {
     /// `start` を始まりのつまみの、`end` を終わりのつまみのフォーカスとして使う
     ///
     /// 呼び出し側からフォーカスの移動や判定ができる。どちらも Tab で到達できるように設定される。
-    /// 終わりのフォーカスは始まりのフォーカスの `tab_index` で登録し直し、始まり・終わりの順に Tab で到達させる。
+    /// 始まり・終わりの順に Tab で到達させるため、終わりのフォーカスの `tab_index` を始まりのフォーカスの `tab_index` に書き換える。
     /// 指定しない場合は部品が内部でフォーカスを持つ
     pub fn track_focus(mut self, start: &FocusHandle, end: &FocusHandle) -> Self {
         self.focus_handles = Some((start.clone(), end.clone()));
@@ -256,24 +256,25 @@ impl RenderOnce for RangeSlider {
                 // 段階の値は `start + step * 番号` で求め、今の値とそのまま比べる。
                 // 段階に乗る値は同じ式で求めた値と等しく、段階に乗らない値 (相手のつまみの値など) からは間にある段階の値へ動かす。
                 // 番号の見当は浮動小数点の誤差でずれ、大きな値では隣り合う段階の値が同じ f32 に丸まるため、
-                // 見当の 2 つ手前から、今の値と異なる値が見つかるまで番号を進める
-                let guess = ((value - scale.start) / step).floor();
+                // 見当の 2 つ手前から、今の値と異なる値が見つかるまで番号を進める。
+                // 番号は、細かい段階でもあふれないよう f64 で扱う
+                let guess = ((f64::from(value) - f64::from(scale.start)) / f64::from(step)).floor();
                 let direction = if up { 1.0 } else { -1.0 };
                 let mut index = guess - direction * 2.0;
                 let mut found = None;
                 for _ in 0..1024 {
-                    let candidate = scale.start + step * index;
+                    let candidate = (f64::from(scale.start) + f64::from(step) * index) as f32;
                     if (up && candidate > value) || (!up && candidate < value) {
                         found = Some(candidate);
                         break;
                     }
                     index += direction;
                 }
+                // 隣の段階の値が今の値と同じ f32 に丸まり続ける細かい段階では、値を変えない
                 match found {
                     Some(candidate) if up => candidate.min(scale.end),
                     Some(candidate) => candidate.max(scale.start),
-                    None if up => scale.end,
-                    None => scale.start,
+                    None => value,
                 }
             }
             None => {
@@ -830,6 +831,21 @@ mod tests {
         assert_eq!(focused(&view, cx), Some(RangeSliderThumb::End));
         cx.simulate_keystrokes("shift-tab");
         assert_eq!(focused(&view, cx), Some(RangeSliderThumb::Start));
+    }
+
+    #[gpui::test]
+    fn 隣の段階が今の値と同じ値に丸まる細かい段階では矢印キーで値を変えない(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = setup(cx, 0.25..=0.75, Some(1e-39));
+        cx.simulate_keystrokes("tab right left tab right left");
+        assert!(
+            changes(&view, cx)
+                .iter()
+                .all(|range| *range == (0.25..=0.75)),
+            "{:?}",
+            changes(&view, cx)
+        );
     }
 
     #[gpui::test]
