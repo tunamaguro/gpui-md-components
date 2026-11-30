@@ -4,7 +4,7 @@
     let
       rustToolchain = config.packages.release.passthru.rustToolchain;
       # どのフォーマッタも扱わない、約 2.5 万個のアイコンの SVG
-      icons = ../../crates/md3-icons/assets;
+      icons = lib.fileset.fileFilter (file: file.hasExt "svg") ../../crates/md3-icons/assets;
     in
     {
       # 書式のチェックはソースをコピーして git に入れ直すため、扱わないアイコンをコピーから外す
@@ -12,7 +12,7 @@
         root = ../..;
         fileset = lib.fileset.difference ../.. icons;
       };
-      treefmt.settings.excludes = [ "crates/md3-icons/assets/**" ];
+      treefmt.settings.excludes = [ "crates/md3-icons/assets/**/*.svg" ];
 
       treefmt.programs = {
         rustfmt = {
