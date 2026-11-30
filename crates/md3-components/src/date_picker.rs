@@ -239,6 +239,7 @@ pub(crate) struct DateInputField {
     pub trailing: Option<AnyElement>,
     /// 欄の下に余白を取るか
     pub bottom_padding: bool,
+    pub caret_blink: bool,
     pub theme: SharedTheme,
 }
 
@@ -255,6 +256,7 @@ pub(crate) fn date_input_field(field: DateInputField, window: &mut Window, cx: &
         autofocus,
         trailing,
         bottom_padding,
+        caret_blink,
         theme,
     } = field;
     // 誤りは欄の数字が変わったときだけ確かめる。誤りを示している欄は `None` を渡しているため、
@@ -325,6 +327,7 @@ pub(crate) fn date_input_field(field: DateInputField, window: &mut Window, cx: &
         .label(label)
         .placeholder("MM/DD/YYYY")
         .track_focus(&field_focus)
+        .caret_blink(caret_blink)
         .error(error.is_some())
         .when_some(error.clone(), |this, error| this.supporting_text(error))
         .on_edit(move |edit, window, cx| {
@@ -596,6 +599,7 @@ pub struct DatePicker {
     display_mode: DatePickerDisplayMode,
     on_display_mode_change: Option<ModeChangeHandler>,
     style: StyleRefinement,
+    caret_blink: bool,
     theme: Option<SharedTheme>,
 }
 
@@ -615,6 +619,7 @@ impl DatePicker {
             display_mode: DatePickerDisplayMode::default(),
             on_display_mode_change: None,
             style: StyleRefinement::default(),
+            caret_blink: true,
             theme: None,
         }
     }
@@ -637,6 +642,15 @@ impl DatePicker {
     /// `enabled` が `false` を返す日付を選べなくする。既定では [`DatePicker::year_range`] の中のすべての日付を選べる
     pub fn enabled(mut self, enabled: impl Fn(&Date) -> bool + 'static) -> Self {
         self.enabled = Some(Rc::new(enabled));
+        self
+    }
+
+    /// `blink` が true なら入力欄のカーソルを点滅させる。既定では true
+    ///
+    /// 点滅の仕方は [`gpui_headless::text_field::TextField::caret_blink`] と同じ。
+    /// OS のカーソルの点滅の設定を反映するには、その設定を `blink` に渡す
+    pub fn caret_blink(mut self, blink: bool) -> Self {
+        self.caret_blink = blink;
         self
     }
 
@@ -1127,6 +1141,7 @@ impl RenderOnce for DatePicker {
                         autofocus: true,
                         trailing: None,
                         bottom_padding: true,
+                        caret_blink: self.caret_blink,
                         theme: theme.clone(),
                     },
                     window,
