@@ -197,7 +197,8 @@ impl Slider {
     ///
     /// 縦向きではトラックを縦に描き、つまみは横に長くなる。押した位置は上下の位置で値に対応させる。
     /// キーの操作は向きによらず同じ。
-    /// 縦向きのスライダーは既定で親の高さいっぱいに広がるため、高さが決まった親に置くか、[`Styled`] で高さを指定すること
+    /// 縦向きのスライダーは既定で親の高さいっぱいに広がり、高さが決まっていない親では最小の 48dp (段階があり、
+    /// [`Slider::steps`] で決まる最小の長さの方が長ければその長さ) になる。高さが決まった親に置くか、[`Styled`] で高さを指定すること
     pub fn orientation(mut self, orientation: SliderOrientation) -> Self {
         self.orientation = orientation;
         self
@@ -363,8 +364,14 @@ impl RenderOnce for Slider {
                 // 段階の値の位置を寄せる範囲 (つまみの幅と両端の角丸の内側) に、両端の角丸の和と同じ長さを残す
                 let min_length = dp(tokens::HANDLE_WIDTH) + dp(dimensions.track_corner) * 4.0;
                 if orientation.is_vertical() {
+                    // 高さが中身で決まる親に置いても、操作できる長さを確保する
+                    let min_length = if steps > 0 {
+                        min_length.max(dp(supplement::slider::MINIMUM_INTERACTIVE_SIZE))
+                    } else {
+                        dp(supplement::slider::MINIMUM_INTERACTIVE_SIZE)
+                    };
                     this.h_full()
-                        .when(steps > 0, |this| this.min_h(min_length))
+                        .min_h(min_length)
                         .w(dp(dimensions.handle_height))
                 } else {
                     this.w_full()
@@ -1063,6 +1070,8 @@ mod tests {
         icon: Option<StyledIcon>,
         disabled: bool,
         orientation: SliderOrientation,
+        /// 縦向きのとき、高さを決めない親に置く
+        auto_height: bool,
         changes: Rc<RefCell<Vec<f32>>>,
     }
 
@@ -1070,11 +1079,11 @@ mod tests {
         fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
             let changes = self.changes.clone();
             let container = if self.orientation.is_vertical() {
-                div().h(px(WIDTH))
+                div().when(!self.auto_height, |this| this.h(px(WIDTH)))
             } else {
                 div().flex().flex_col().w(px(WIDTH))
             };
-            container.child(
+            let element = container.child(
                 Slider::new("slider", self.value)
                     .range(self.range.clone())
                     .steps(self.steps)
@@ -1085,7 +1094,13 @@ mod tests {
                     .disabled(self.disabled)
                     .aria_label("Volume")
                     .on_change(move |value, _, _| changes.borrow_mut().push(*value)),
-            )
+            );
+            // ウィンドウの根の要素はウィンドウの高さに広がるため、もう 1 段入れて高さを中身で決める
+            if self.auto_height {
+                div().child(element)
+            } else {
+                element
+            }
         }
     }
 
@@ -1107,6 +1122,7 @@ mod tests {
                 icon: None,
                 disabled,
                 orientation: SliderOrientation::Horizontal,
+                auto_height: false,
                 changes: Rc::default(),
             }
         });
@@ -1259,6 +1275,24 @@ mod tests {
         cx.simulate_click(point(px(22.), px(102.)), Modifiers::none());
         let changes = view.read_with(cx, |view, _| view.changes.clone());
         assert_eq!(*changes.borrow(), vec![0.75]);
+    }
+
+    /// 高さが決まっていない親でも、縦向きのスライダーは 48dp の長さを持ち、押した位置の値を求める
+    #[gpui::test]
+    fn 高さが決まっていない親でも縦向きのスライダーは操作できる長さを持つ(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = add_slider(cx, 0.0, 0, false);
+        view.update(cx, |view, cx| {
+            view.orientation = SliderOrientation::TopToBottom;
+            view.auto_height = true;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        // トラックの範囲は上下 2dp 内側の 44dp で、その中央
+        cx.simulate_click(point(px(22.), px(24.)), Modifiers::none());
+        let changes = view.read_with(cx, |view, _| view.changes.clone());
+        assert_eq!(*changes.borrow(), vec![0.5]);
     }
 
     /// 期待値は Material Web の `md.comp.slider.medium` と `md.comp.slider.large` のトークン。
