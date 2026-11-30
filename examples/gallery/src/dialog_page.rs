@@ -69,11 +69,7 @@ impl Render for DialogPage {
             None => "Last action: none".to_string(),
         };
 
-        let page = ScrollPage::new("dialog-page", window, cx);
-        page.wrap(page.area().aria_label("Dialog")
-            .bg(theme.color(ColorRole::Surface))
-            .text_color(theme.color(ColorRole::OnSurface))
-.child(div()
+        let content = div()
             .p_6()
             .flex()
             .flex_col()
@@ -126,7 +122,16 @@ impl Render for DialogPage {
                     .confirm_button(self.action("long-agree", "Agree", cx))
                     .dismiss_button(self.action("long-decline", "Decline", cx)),
             )
-            .child(self.full_screen_dialog(cx))))
+            .child(self.full_screen_dialog(cx));
+
+        let page = ScrollPage::new("dialog-page", window, cx);
+        page.wrap(
+            page.area()
+                .aria_label("Dialog")
+                .bg(theme.color(ColorRole::Surface))
+                .text_color(theme.color(ColorRole::OnSurface))
+                .child(content),
+        )
     }
 }
 
