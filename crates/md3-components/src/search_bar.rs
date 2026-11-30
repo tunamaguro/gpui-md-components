@@ -60,7 +60,8 @@ type EditHandler = Box<dyn Fn(&TextEdit, &mut Window, &mut App)>;
 /// 入力欄にキーボードでフォーカスを移した間は、容器の内側に Secondary のフォーカスリングを描く。
 ///
 /// [`SearchBar::placeholder`] のプレースホルダーは、文字列が空の間だけ入力欄に表示する。
-/// 検索の候補を表示する画面 (Compose の `ExpandedFullScreenSearchBar` や `ExpandedDockedSearchBar`) は持たない
+/// 検索の候補を表示する画面 (Compose の `ExpandedFullScreenSearchBar` や `ExpandedDockedSearchBar`) は持たない。
+/// 候補の画面が要るときは、検索バーと候補の画面を組にした `SearchView` を使う
 ///
 /// 支援技術には、入力欄が [`SearchBar::new`] の `label` を名前とする role `textbox` として、文字列と選択とともに公開される。
 /// プレースホルダーはプレースホルダーとして公開する

@@ -66,7 +66,8 @@ type ExpandedChangeHandler = Rc<dyn Fn(&bool, &mut Window, &mut App)>;
 /// 開いているかどうかと文字列は呼び出し側が持ち、[`SearchView::new`] に毎回渡す。
 /// 次の操作で、[`SearchView::on_expanded_change`] のハンドラに開閉を求める
 ///
-/// - 閉じている間に検索バーを左ボタンで押すか、検索バーで文字列を編集する操作をすると、開くよう求める。
+/// - 閉じている間に検索バーを左ボタンで押すか、検索バーの入力欄で修飾キーなしの下矢印を押すか、
+///   検索バーで文字列を編集する操作をすると、開くよう求める。
 ///   IME で変換中の編集と変換の取り消しでは開くよう求めず、変換を確定したときに求める
 /// - 開いている間に、戻るボタンを押すか、修飾キーなしの Escape を押すと、閉じるよう求める
 /// - [`SearchViewVariant::Docked`] で開いている間に、ダイアログの外を押すと、閉じるよう求める
@@ -264,6 +265,21 @@ impl RenderOnce for SearchView {
                     }
                 }
             })
+            .when(
+                !self.expanded && self.on_expanded_change.is_some(),
+                |this| {
+                    this.on_key_down({
+                        let request = request.clone();
+                        move |event, window, cx| {
+                            let keystroke = &event.keystroke;
+                            if keystroke.key == "down" && !keystroke.modifiers.modified() {
+                                cx.stop_propagation();
+                                request(true, window, cx);
+                            }
+                        }
+                    })
+                },
+            )
             .child(div().relative().w_full().child(bar).child(record));
         root.style().refine(&self.style);
 
@@ -635,6 +651,20 @@ mod tests {
         assert_eq!(state(&view, cx), (String::new(), false));
         cx.simulate_keystrokes("tab x");
         assert_eq!(state(&view, cx), (String::new(), false));
+    }
+
+    #[gpui::test]
+    fn 検索バーで下矢印を押すと文字列を変えずに開く(cx: &mut TestAppContext) {
+        let (view, cx) = setup(cx, |view| view.editable = false);
+        cx.simulate_keystrokes("tab shift-down");
+        assert_eq!(
+            state(&view, cx),
+            (String::new(), false),
+            "修飾キー付きでは開かないこと"
+        );
+        cx.simulate_keystrokes("down");
+        assert_eq!(state(&view, cx), (String::new(), true));
+        assert!(content(cx).is_some(), "開いて子を描くこと");
     }
 
     #[gpui::test]
