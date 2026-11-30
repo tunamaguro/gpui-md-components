@@ -1,6 +1,7 @@
 //! 年の範囲から 1 年を選ぶ、見た目を持たない格子
 
-use crate::scroll_area::scroll_into_view_on_focus;
+use crate::scroll_area::{RevealScopes, request_reveal, scroll_into_view_on_focus};
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::ops::RangeInclusive;
 use std::rc::Rc;
@@ -9,7 +10,7 @@ use crate::accessibility::A11yInfoExt;
 use gpui::{
     App, ClickEvent, Div, Element, ElementId, FocusHandle, InteractiveElement, Interactivity,
     IntoElement, MouseButton, ParentElement, Pixels, RenderOnce, ScrollHandle, Stateful,
-    StatefulInteractiveElement, StyleRefinement, Styled, Window, accesskit, div,
+    StatefulInteractiveElement, StyleRefinement, Styled, Window, accesskit, canvas, div,
     prelude::FluentBuilder,
 };
 
@@ -51,6 +52,9 @@ pub struct YearCell {
 ///   呼び出し側が格子自身に付けた左ボタンの `on_mouse_down` も呼ばない
 /// - [`YearGrid::scroll`] を渡した場合、フォーカスのある年・表示領域の高さ・表示領域の上端から測ったその年の行の上端と下端
 ///   (スクロールを適用する前の位置) のどれかが変わったときに、その年の行を表示範囲に入れる。
+///   このとき、フォーカスを受けた年を囲む [`crate::scroll_area::ScrollArea`] には表示を求めない。
+///   年の中から [`crate::scroll_area::request_reveal`] で求めた範囲は、格子のスクロールで動かした後の位置にし、
+///   格子の表示領域で切り取ってから、囲む [`crate::scroll_area::ScrollArea`] へ伝える。
 ///   渡さない場合は、フォーカスを受けた年を囲む [`crate::scroll_area::ScrollArea`] の表示範囲に収める
 ///
 /// 支援技術には role `grid` として公開され、行は role `row`、年は role `gridcell` で、
@@ -263,18 +267,49 @@ impl RenderOnce for YearGrid {
         // Tab で入った年、範囲が変わって行が移った年、格子が動いた場合も対象にする。
         // 行と表示領域の位置がどちらもこの描画で決まった後に求めるため、子を prepaint した後に行う
         let self_scrolls = self.scroll.is_some();
+        // 自身でスクロールする間は、内容の中から外側の ScrollArea への表示の求めを受け取り、
+        // 自身のスクロールで動かした後の位置に直して外側へ求める
+        let reveal_scope = Rc::new(Cell::new(None));
+        // 受け取り始めたか。行が無い描画では受け取り始めない
+        let entered = Rc::new(Cell::new(false));
+        let mut enter_reveal_scope = self_scrolls.then(|| {
+            let scope = reveal_scope.clone();
+            let entered = entered.clone();
+            canvas(
+                move |_, _, cx| {
+                    entered.set(true);
+                    cx.default_global::<RevealScopes>().0.push(scope.clone());
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+        });
         let scroll_into_view = self.scroll.clone().map(|scroll| {
             move |_: Vec<gpui::Bounds<Pixels>>, window: &mut Window, cx: &mut App| {
+                if entered.get() {
+                    cx.default_global::<RevealScopes>().0.pop();
+                }
+                let requested = reveal_scope.take();
+                let laid_out = scroll.offset().y;
                 let viewport = scroll.bounds();
+                let reveal_outside = |cx: &mut App| {
+                    // 内容の座標はこの描画で配置した位置のため、この描画で動かした量を足し、表示領域で切り取る
+                    if let Some(mut requested) = requested {
+                        requested.origin.y += scroll.offset().y - laid_out;
+                        request_reveal(requested.intersect(&viewport), cx);
+                    }
+                };
                 let item = focused_row.and_then(|row| scroll.bounds_for_item(row));
                 // 行の範囲はスクロールする前の位置なので、表示領域からの位置はスクロールで変わらず、配置が変わると変わる
                 let placement =
                     item.map(|item| (item.top() - viewport.top(), item.bottom() - viewport.top()));
                 let key = Some((focused_year, viewport.size.height, placement));
                 if placed.update(cx, |placed, _| std::mem::replace(placed, key)) == key {
+                    reveal_outside(cx);
                     return;
                 }
                 let Some(item) = item else {
+                    reveal_outside(cx);
                     return;
                 };
                 let mut offset = scroll.offset();
@@ -290,6 +325,7 @@ impl RenderOnce for YearGrid {
                     scroll.set_offset(offset);
                     window.request_animation_frame();
                 }
+                reveal_outside(cx);
             }
         });
 
@@ -386,6 +422,8 @@ impl RenderOnce for YearGrid {
                     .id(("row", row))
                     .role(accesskit::Role::Row)
                     .aria_row_index(row)
+                    // 格子の子の位置を行の番号と揃えるため、受け取り始める要素は最初の行の先頭に置く
+                    .when(row == 0, |this| this.children(enter_reveal_scope.take()))
                     .children(cells),
             );
         }
@@ -399,6 +437,7 @@ impl RenderOnce for YearGrid {
             // 常に付けると年の無い所を押したときに格子にフォーカスが移る
             .when(grid_focus.is_focused(window), |this| {
                 this.track_focus(&grid_focus)
+                    .child(scroll_into_view_on_focus(&grid_focus))
             })
             .role(accesskit::Role::Grid)
             .aria_row_count(rows)
@@ -567,6 +606,8 @@ mod tests {
         before: FocusHandle,
         after: FocusHandle,
         scroll: ScrollHandle,
+        /// 全体を高さ 150 の ScrollArea に入れ、フォーカスのある年がその範囲の表示を求めるときのスクロール
+        outer: Option<ScrollHandle>,
         changes: Rc<RefCell<Vec<i32>>>,
         focused: Rc<Cell<Option<i32>>>,
     }
@@ -575,6 +616,7 @@ mod tests {
         fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let focused = self.focused.clone();
             focused.set(None);
+            let reveal = self.outer.is_some();
             let grid = YearGrid::new("years", self.years.clone(), 3)
                 .selected(self.selected)
                 .current(self.current)
@@ -591,16 +633,35 @@ mod tests {
                     if year.focused {
                         focused.set(Some(year.year));
                     }
-                    cell.w(px(100.)).h(px(40.))
+                    cell.w(px(100.))
+                        .h(px(40.))
+                        .when(reveal && year.focused, |this| {
+                            // 外側に描くフォーカスリングと同じく、セルの範囲を外側の ScrollArea に求める
+                            this.child(
+                                canvas(|bounds, _, cx| request_reveal(bounds, cx), |_, _, _, _| {})
+                                    .absolute()
+                                    .size_full(),
+                            )
+                        })
                 })
                 .h(self.height)
                 .overflow_y_scroll();
-            div()
+            let content = div()
                 .size_full()
                 .child(div().id("before").track_focus(&self.before).h(px(10.)))
                 .child(div().h(self.top))
                 .when(self.visible, |this| this.child(grid))
-                .child(div().id("after").track_focus(&self.after).h(px(10.)))
+                .child(div().id("after").track_focus(&self.after).h(px(10.)));
+            match &self.outer {
+                Some(outer) => crate::scroll_area::ScrollArea::new("outer")
+                    .track_scroll(outer)
+                    .tab_stop(false)
+                    .h(px(150.))
+                    .child(content.flex_none().h_auto())
+                    .child(div().flex_none().h(px(500.)))
+                    .into_any_element(),
+                None => content.into_any_element(),
+            }
         }
     }
 
@@ -620,6 +681,7 @@ mod tests {
             before: cx.focus_handle().tab_stop(true),
             after: cx.focus_handle().tab_stop(true),
             scroll: ScrollHandle::new(),
+            outer: None,
             changes: Rc::default(),
             focused: Rc::default(),
         });
@@ -858,6 +920,35 @@ mod tests {
         // 描き直した位置で押せる。2022 年は 1 行目の 3 列目
         cx.simulate_click(gpui::point(px(250.), px(30.)), Modifiers::none());
         assert_eq!(changes(&view, cx), [2022]);
+    }
+
+    #[gpui::test]
+    fn 内容から外側への表示の求めは自身のスクロールで動かした後の位置で伝える(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = setup(cx, Some(2033), None);
+        let outer = ScrollHandle::new();
+        view.update(cx, |view, cx| {
+            view.outer = Some(outer.clone());
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("tab tab");
+        assert_eq!(focused(&view, cx), Some(2033));
+        view.update(cx, |view, cx| {
+            view.scroll.set_offset(gpui::point(px(0.), px(0.)));
+            cx.notify();
+        });
+        assert_eq!(focused(&view, cx), Some(2033));
+        // 5 行目の 2034 年は、格子を動かす前は外側の表示範囲 (高さ 150) の外 (y = 170..210) にあり、
+        // 格子が動いた後は y = 90..130 で、外側の表示範囲に収まっている
+        cx.simulate_keystrokes("right");
+        assert_eq!(focused(&view, cx), Some(2034));
+        assert_eq!(
+            view.read_with(cx, |view, _| view.scroll.offset().y),
+            px(-80.)
+        );
+        assert_eq!(outer.offset().y, px(0.), "外側は動かさないこと");
     }
 
     #[gpui::test]

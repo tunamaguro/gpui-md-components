@@ -683,7 +683,8 @@ impl MenuItem {
                 .absolute()
                 .inset_0()
                 .border(dp(focus_ring::WIDTH))
-                .border_color(theme.color(focus_ring::COLOR));
+                .border_color(theme.color(focus_ring::COLOR))
+                .child(crate::util::reveal_focus_ring());
             shaped(ring).outset(-dp(focus_ring::INWARD_OFFSET))
         });
 

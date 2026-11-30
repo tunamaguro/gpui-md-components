@@ -438,6 +438,7 @@ impl<T: PartialEq + 'static> RenderOnce for TabRow<T> {
                         .rounded(dp(supplement::tabs::FOCUS_RING_CORNER_RADIUS))
                         .border(dp(focus_ring::WIDTH))
                         .border_color(theme.color(focus_ring::COLOR))
+                        .child(crate::util::reveal_focus_ring())
                 });
                 // スクロールする並びでタブの位置をまだ知らない描画では、インジケーターを選ばれたタブの中に置く
                 let fallback = indicator

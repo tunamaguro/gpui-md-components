@@ -337,7 +337,8 @@ impl RenderOnce for SearchBar {
                         .right_0()
                         .bottom_0()
                         .border(dp(focus_ring::WIDTH))
-                        .border_color(theme.color(tokens::FOCUS_INDICATOR_COLOR)),
+                        .border_color(theme.color(tokens::FOCUS_INDICATOR_COLOR))
+                        .child(crate::util::reveal_focus_ring()),
                     theme.clone(),
                     tokens::CONTAINER_SHAPE,
                 ))

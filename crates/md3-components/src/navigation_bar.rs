@@ -283,7 +283,8 @@ impl<T: PartialEq + 'static> RenderOnce for NavigationBar<T> {
                             .right(-outset)
                             .bottom(-outset)
                             .border(dp(focus_ring::WIDTH))
-                            .border_color(theme.color(focus_ring::COLOR)),
+                            .border_color(theme.color(focus_ring::COLOR))
+                            .child(crate::util::reveal_focus_ring()),
                         theme.clone(),
                         shape,
                     )

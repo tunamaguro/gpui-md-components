@@ -404,7 +404,8 @@ impl Look {
                     .right(-outset)
                     .bottom(-outset)
                     .border(dp(focus_ring::WIDTH))
-                    .border_color(ring_color);
+                    .border_color(ring_color)
+                    .child(crate::util::reveal_focus_ring());
                 this.child(shaped(ring).outset(outset))
             })
     }
@@ -1106,6 +1107,46 @@ mod tests {
                 "{size:?} {width:?} の容器を {expected:?} で描くこと"
             );
         }
+    }
+
+    #[gpui::test]
+    fn フォーカスリングの外周まで囲む_scroll_area_の表示範囲に収める(
+        cx: &mut TestAppContext,
+    ) {
+        let cx = add_view(cx, || {
+            // 表示範囲 (y = 0..100) の下に置いたボタン。リングが内容の末尾からはみ出さないよう下に余白を置く
+            gpui_headless::scroll_area::ScrollArea::new("area")
+                .tab_stop(false)
+                .w(px(300.0))
+                .h(px(100.0))
+                .child(div().flex_none().h(px(200.0)))
+                .child(div().flex_none().child(IconButton::new(
+                    "icon-button",
+                    md3_icons::ADD,
+                    "Add",
+                )))
+                .child(div().flex_none().h(px(20.0)))
+                .into_any_element()
+        });
+        cx.update(|window, _| window.activate_window());
+        cx.simulate_keystrokes("tab");
+        cx.run_until_parked();
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+        let ring_bottom = cx.update(|window, cx| {
+            let ring = cx.md3_theme().color(focus_ring::COLOR);
+            let scale = window.scale_factor();
+            window
+                .painted_quads()
+                .iter()
+                .find(|quad| quad.border_color == ring && quad.border_widths.top.0 > 0.0)
+                .map(|quad| quad.bounds.bottom().0 / scale)
+        });
+        assert_eq!(
+            ring_bottom,
+            Some(100.0),
+            "リングの下端を表示範囲の下端に合わせること"
+        );
     }
 
     #[gpui::test]
