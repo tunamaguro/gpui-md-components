@@ -6,9 +6,10 @@ use std::rc::Rc;
 
 use crate::accessibility::A11yInfoExt;
 use gpui::{
-    AnyElement, App, ClickEvent, Div, ElementId, FocusHandle, InteractiveElement, Interactivity,
-    IntoElement, MouseButton, ParentElement, RenderOnce, Stateful, StatefulInteractiveElement,
-    StyleRefinement, Styled, Window, accesskit, div, prelude::FluentBuilder,
+    AnyElement, App, ClickEvent, Div, Element, ElementId, FocusHandle, InteractiveElement,
+    Interactivity, IntoElement, MouseButton, ParentElement, RenderOnce, Stateful,
+    StatefulInteractiveElement, StyleRefinement, Styled, Window, accesskit, div,
+    prelude::FluentBuilder,
 };
 
 /// グレゴリオ暦の日付
@@ -149,6 +150,8 @@ type EnabledFn = Rc<dyn Fn(&Date) -> bool>;
 type DayFn = Box<dyn Fn(&CalendarDay, Stateful<Div>, &mut Window, &mut App) -> Stateful<Div>>;
 type WeekdayFn = Box<dyn Fn(u8, Stateful<Div>, &mut Window, &mut App) -> Stateful<Div>>;
 type BlankFn = Box<dyn Fn(Div) -> Div>;
+/// 選べる日付を選ぶ処理
+type SelectDay = dyn Fn(Date, &mut Window, &mut App);
 
 /// 1 か月の日付から 1 つを選ぶ、見た目を持たないカレンダー
 ///
@@ -557,41 +560,12 @@ impl RenderOnce for Calendar {
                         Some(build) => build(&state, cell, window, cx),
                         None => cell,
                     };
-                    cell.role(accesskit::Role::GridCell)
-                        .aria_column_index(column)
-                        .aria_selected(state.selected)
-                        .when(in_range(date.day), |this| {
-                            this.child(scroll_into_view_on_focus(&handles[day - 1]))
-                                .track_focus(&handles[day - 1].clone().tab_stop(
-                                    tab_day.is_some_and(|tab_day| usize::from(tab_day) == day),
-                                ))
-                        })
-                        .when_some(select.clone().filter(|_| state.enabled), |this, select| {
-                            let on_click = select.clone();
-                            this.on_click(move |_: &ClickEvent, window, cx| {
-                                on_click(date, window, cx)
-                            })
-                            .on_a11y_action(accesskit::Action::Click, move |_, window, cx| {
-                                select(date, window, cx)
-                            })
-                        })
-                        .when(!state.enabled, |this| {
-                            let focus_handle = in_range(date.day).then(|| handles[day - 1].clone());
-                            // 押下を親に伝えず、親の on_click を呼ばせない。
-                            // 伝播を止めると track_focus によるクリック時のフォーカス移動も呼ばれないため、ここで移す
-                            this.on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                                if let Some(focus_handle) = &focus_handle {
-                                    window.focus(focus_handle, cx);
-                                }
-                                cx.stop_propagation();
-                            })
-                        })
-                        .a11y_info(move |node: &mut accesskit::Node| {
-                            if !state.enabled {
-                                node.set_disabled();
-                            }
-                        })
-                        .into_any_element()
+                    let focus = in_range(date.day).then(|| {
+                        let tab_stop = tab_day.is_some_and(|tab_day| usize::from(tab_day) == day);
+                        (&handles[day - 1], tab_stop)
+                    });
+                    let select = select.clone().map(|select| select as Rc<SelectDay>);
+                    day_cell(cell, column, state, focus, select).into_any_element()
                 })
                 .collect::<Vec<_>>();
             // 日付の無い週も高さをそろえるために置くが、セルの無い行は支援技術に公開しない
@@ -643,6 +617,51 @@ impl InteractiveElement for Calendar {
 
 impl StatefulInteractiveElement for Calendar {}
 
+/// 日付のセルに、格子のセルとしての役割・状態と、フォーカス・選択の操作を付ける
+///
+/// `column` は 0 始まりの列の位置。`focus` は範囲の中の日付のフォーカスと、Tab で到達させるかで、
+/// `None` ならフォーカスの設定を付けない。`select` は日付を選ぶ処理で、`None` か、選べない日付
+/// (`state.enabled` が false) ならクリックと支援技術からのクリック操作を付けない
+fn day_cell(
+    cell: Stateful<Div>,
+    column: usize,
+    state: CalendarDay,
+    focus: Option<(&FocusHandle, bool)>,
+    select: Option<Rc<SelectDay>>,
+) -> impl Element {
+    let date = state.date;
+    cell.role(accesskit::Role::GridCell)
+        .aria_column_index(column)
+        .aria_selected(state.selected)
+        .when_some(focus, |this, (focus, tab_stop)| {
+            this.child(scroll_into_view_on_focus(focus))
+                .track_focus(&focus.clone().tab_stop(tab_stop))
+        })
+        .when_some(select.filter(|_| state.enabled), |this, select| {
+            let on_click = select.clone();
+            this.on_click(move |_: &ClickEvent, window, cx| on_click(date, window, cx))
+                .on_a11y_action(accesskit::Action::Click, move |_, window, cx| {
+                    select(date, window, cx)
+                })
+        })
+        .when(!state.enabled, |this| {
+            let focus_handle = focus.map(|(focus, _)| focus.clone());
+            // 押下を親に伝えず、親の on_click を呼ばせない。
+            // 伝播を止めると track_focus によるクリック時のフォーカス移動も呼ばれないため、ここで移す
+            this.on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                if let Some(focus_handle) = &focus_handle {
+                    window.focus(focus_handle, cx);
+                }
+                cx.stop_propagation();
+            })
+        })
+        .a11y_info(move |node: &mut accesskit::Node| {
+            if !state.enabled {
+                node.set_disabled();
+            }
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use std::cell::{Cell, RefCell};
@@ -651,6 +670,88 @@ mod tests {
 
     use super::*;
     use crate::test_window::add_test_window;
+
+    /// 日付のセルの要素が支援技術に書き出すノード
+    fn day_node(
+        cx: &mut TestAppContext,
+        selected: bool,
+        enabled: bool,
+        in_range: bool,
+    ) -> accesskit::Node {
+        cx.update(|cx| {
+            let date = Date {
+                year: 2024,
+                month: 5,
+                day: 10,
+            };
+            let state = CalendarDay {
+                date,
+                selected,
+                enabled,
+                today: false,
+                focused: false,
+                focus_visible: false,
+            };
+            let focus_handle = cx.focus_handle();
+            let focus = in_range.then_some((&focus_handle, true));
+            let select: Rc<SelectDay> = Rc::new(|_, _, _| {});
+            let cell = day_cell(div().id("day"), 4, state, focus, Some(select));
+            let mut node = accesskit::Node::new(cell.a11y_role().expect("role を持つこと"));
+            cell.write_a11y_info(&mut node);
+            node
+        })
+    }
+
+    #[gpui::test]
+    fn 日付のセルは選択と選べるかを公開し_選べないセルにクリック操作を付けない(
+        cx: &mut TestAppContext,
+    ) {
+        let node = day_node(cx, true, true, true);
+        assert_eq!(node.role(), accesskit::Role::GridCell);
+        assert_eq!(node.column_index(), Some(4));
+        assert_eq!(node.is_selected(), Some(true));
+        assert!(!node.is_disabled());
+        assert!(node.supports_action(accesskit::Action::Click));
+        assert!(node.supports_action(accesskit::Action::Focus));
+
+        let node = day_node(cx, false, true, true);
+        assert_eq!(
+            node.is_selected(),
+            Some(false),
+            "選ばれていない日付を公開すること"
+        );
+        assert!(!node.is_disabled());
+        assert!(node.supports_action(accesskit::Action::Click));
+
+        let node = day_node(cx, true, false, true);
+        assert_eq!(
+            node.is_selected(),
+            Some(true),
+            "選べない日付でも選ばれていれば公開すること"
+        );
+        assert!(node.is_disabled(), "選べない日付は disabled にすること");
+        assert!(
+            !node.supports_action(accesskit::Action::Click),
+            "選べない日付にクリック操作を付けないこと"
+        );
+        assert!(
+            node.supports_action(accesskit::Action::Focus),
+            "範囲の中の選べない日付もフォーカスできること"
+        );
+
+        let node = day_node(cx, false, false, true);
+        assert_eq!(node.is_selected(), Some(false));
+        assert!(node.is_disabled());
+
+        let node = day_node(cx, false, false, false);
+        assert_eq!(node.is_selected(), Some(false));
+        assert!(node.is_disabled());
+        assert!(!node.supports_action(accesskit::Action::Click));
+        assert!(
+            !node.supports_action(accesskit::Action::Focus),
+            "範囲の外の日付はフォーカスを受けないこと"
+        );
+    }
 
     fn date(year: i32, month: u8, day: u8) -> Date {
         Date::new(year, month, day).expect("テストの日付が有効であること")
