@@ -1472,10 +1472,13 @@ mod tests {
 
     struct WavyView {
         progress: Progress,
+        /// 描画した回数
+        renders: usize,
     }
 
     impl Render for WavyView {
         fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            self.renders += 1;
             div().child(WavyProgressIndicator::new("wavy", self.progress))
         }
     }
@@ -1487,7 +1490,10 @@ mod tests {
         cx.update(crate::init);
         cx.add_window_view(|window, cx| {
             cx.init_md3_theme(window);
-            WavyView { progress }
+            WavyView {
+                progress,
+                renders: 0,
+            }
         })
     }
 
@@ -1577,6 +1583,97 @@ mod tests {
                 );
             }
         });
+    }
+
+    #[test]
+    fn 振れ幅は変える途中でイージングに沿った値になる() {
+        let t0 = web_time::Instant::now();
+        let mut state = WaveState::new(t0, 1.0, false);
+        state.advance(t0, Some(0.5), false, false);
+        state.advance(t0, Some(0.97), false, false);
+        let ease = easing(wavy::AMPLITUDE_DECREASE_EASING);
+        assert_close(
+            state.amplitude(t0 + Duration::from_millis(250)),
+            1.0 - ease(0.5),
+            "0.5 秒の半分",
+        );
+    }
+
+    /// 次のフレームを 2 回描いたときの、ビューを描き直した回数
+    fn renders_over_frames(view: &gpui::Entity<WavyView>, cx: &mut VisualTestContext) -> usize {
+        let before = view.read_with(cx, |view, _| view.renders);
+        for _ in 0..2 {
+            cx.update(|window, cx| window.simulate_next_frame(cx));
+            cx.run_until_parked();
+        }
+        view.read_with(cx, |view, _| view.renders) - before
+    }
+
+    #[gpui::test]
+    fn 平らで振れ幅を変えていない間とモーション低減では描き直しを求めない(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = open(cx, Progress::Determinate(0.5));
+        cx.run_until_parked();
+        assert!(renders_over_frames(&view, cx) > 0, "波打つ間は描き直すこと");
+        set_progress(&view, cx, Progress::Determinate(0.97));
+        cx.executor().advance_clock(Duration::from_millis(600));
+        // 平らになる前の描画で求めたフレームを済ませる
+        renders_over_frames(&view, cx);
+        assert_eq!(
+            renders_over_frames(&view, cx),
+            0,
+            "平らになったら止めること"
+        );
+
+        cx.update(|_, cx| cx.set_reduce_motion(true));
+        set_progress(&view, cx, Progress::Indeterminate);
+        renders_over_frames(&view, cx);
+        assert_eq!(
+            renders_over_frames(&view, cx),
+            0,
+            "モーション低減では止めること"
+        );
+    }
+
+    /// 動きを減らす設定では周期の中ほど (875 ms) で止め、1 本目の線と伸び始めた 2 本目の線を波打たせて描く
+    #[gpui::test]
+    fn 不確定の直線は_2_本の線を波長_20_で波打たせ終端の点を描かない(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (_, cx) = open(cx, Progress::Indeterminate);
+        assert_eq!(
+            indicator_widths(cx),
+            vec![4.0, 4.0, 4.0, 4.0],
+            "2 本の線の両端の丸い端だけを描くこと"
+        );
+        // 丸い端は線の端の波の位置に置く。高さ 10、太さ 4 の線を、流さずに波長 20 で波打たせる
+        let fractions = linear_indeterminate_lines(supplement::LINEAR_INDETERMINATE_DURATION / 2);
+        let layout = linear_layout(240.0, 10.0, 4.0, 4.0, 4.0, &fractions);
+        let mut expected: Vec<f32> = layout
+            .lines
+            .iter()
+            .flat_map(|&(tail, head)| [tail, head])
+            .map(|x| 5.0 + wave(x, 6.0, 20.0) - 2.0)
+            .collect();
+        let mut tops = cx.update(|window, cx| {
+            let scale = window.scale_factor();
+            let color: gpui::Background = cx.md3_theme().color(ColorRole::Primary).into();
+            window
+                .painted_quads()
+                .into_iter()
+                .filter(|quad| quad.background == color)
+                .map(|quad| quad.bounds.origin.y.0 / scale)
+                .collect::<Vec<_>>()
+        });
+        expected.sort_by(f32::total_cmp);
+        tops.sort_by(f32::total_cmp);
+        assert_eq!(tops.len(), expected.len());
+        for (top, expected) in tops.iter().zip(&expected) {
+            // 描画は画素に揃えるため半画素までずれる
+            assert!((top - expected).abs() <= 0.5, "{tops:?} {expected:?}");
+        }
     }
 
     #[gpui::test]
