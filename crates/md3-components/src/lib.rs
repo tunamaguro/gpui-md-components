@@ -88,6 +88,8 @@ mod side_sheet;
 #[cfg(feature = "progress-indicator")]
 mod wavy_progress_indicator;
 // 形状を使う部品の feature がすべて無効なときに未使用にならないよう、それらの feature で囲む
+#[cfg(feature = "icon-button")]
+mod rich_tooltip;
 #[cfg(any(
     feature = "badge",
     feature = "bottom-sheet",
@@ -132,10 +134,9 @@ mod time;
 mod time_input;
 #[cfg(feature = "time-picker")]
 mod time_picker;
-// ツールチップを付けられる部品の feature がすべて無効なときに未使用にならないよう、それらの feature で囲む
-#[cfg(feature = "icon-button")]
-mod rich_tooltip;
-#[cfg(feature = "icon-button")]
+// ツールチップを付けられる部品の feature がすべて無効なときに未使用にならないよう、それらの feature で囲む。
+// icon-button は button を有効にする
+#[cfg(feature = "button")]
 mod tooltip;
 // 使う部品の feature がすべて無効なときに未使用にならないよう、それらの feature で囲む
 #[cfg(any(
@@ -302,8 +303,8 @@ pub use time::{HourFormat, Time};
 pub use time_input::TimeInput;
 #[cfg(feature = "time-picker")]
 pub use time_picker::TimePicker;
-#[cfg(feature = "icon-button")]
-pub use tooltip::{Tooltip, TooltipVariant};
+#[cfg(feature = "button")]
+pub use tooltip::{Tooltip, TooltipTarget, TooltipVariant};
 #[cfg(feature = "progress-indicator")]
 pub use wavy_progress_indicator::WavyProgressIndicator;
 

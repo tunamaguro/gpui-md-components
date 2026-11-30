@@ -22,6 +22,7 @@ use gpui_headless::toggle::ToggleButton as HeadlessToggleButton;
 #[cfg(feature = "menu")]
 use crate::Menu;
 use crate::shape::Shaped;
+use crate::tooltip::TooltipTarget;
 use crate::util;
 use crate::{ButtonColors, ButtonShape, ButtonSize, Tooltip};
 use md3_icons::StyledIcon;
@@ -658,6 +659,12 @@ impl IconButton {
     }
 }
 
+impl TooltipTarget for IconButton {
+    fn tooltip(self, tooltip: Tooltip) -> Self {
+        IconButton::tooltip(self, tooltip)
+    }
+}
+
 impl RenderOnce for IconButton {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = self.theme.unwrap_or_else(|| cx.md3_theme().clone());
@@ -732,7 +739,7 @@ impl RenderOnce for IconButton {
         #[cfg(not(feature = "menu"))]
         let tooltip = self.tooltip;
         let button = button.when_some(tooltip, |this, tooltip| {
-            tooltip.attach(this, &focus_handle, &self.label, &theme, window)
+            tooltip.attach_to(this, &focus_handle, Some(&self.label), &theme, window)
         });
         let look = Look {
             ring_color: theme.color(self.focus_ring.unwrap_or(focus_ring::COLOR)),
@@ -919,6 +926,12 @@ impl IconToggleButton {
     }
 }
 
+impl TooltipTarget for IconToggleButton {
+    fn tooltip(self, tooltip: Tooltip) -> Self {
+        IconToggleButton::tooltip(self, tooltip)
+    }
+}
+
 impl RenderOnce for IconToggleButton {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = self.theme.unwrap_or_else(|| cx.md3_theme().clone());
@@ -984,7 +997,7 @@ impl RenderOnce for IconToggleButton {
             .aria_label(self.label.clone())
             .when_some(self.on_change, |this, on_change| this.on_change(on_change))
             .when_some(self.tooltip, |this, tooltip| {
-                tooltip.attach(this, &focus_handle, &self.label, &theme, window)
+                tooltip.attach_to(this, &focus_handle, Some(&self.label), &theme, window)
             });
         let look = Look {
             ring_color: theme.color(focus_ring::COLOR),

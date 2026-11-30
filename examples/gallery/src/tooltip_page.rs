@@ -6,7 +6,8 @@ use gpui::{
     Window, div,
 };
 use md3_components::{
-    IconButton, IconButtonVariant, IconToggleButton, RichTooltip, Tooltip, TooltipVariant,
+    Button, IconButton, IconButtonVariant, IconToggleButton, RichTooltip, ToggleButton,
+    ToggleButtonVariant, Tooltip, TooltipVariant,
 };
 use md3_theme::md3_color::ColorRole;
 use md3_theme::md3_tokens::typography::TypeScale;
@@ -16,6 +17,8 @@ use md3_theme::{Theme, ThemeExt as _};
 #[derive(Default)]
 pub struct TooltipPage {
     favorite: bool,
+    /// Other triggers のトグルボタンが選ばれているか
+    bold: bool,
     /// アクションを持つツールチップが開いているか
     backup_expanded: bool,
     /// アクションが押された回数
@@ -28,11 +31,7 @@ impl Render for TooltipPage {
         let favorite = self.favorite;
         let row = || div().flex().flex_wrap().items_center().gap_4();
 
-        let page = ScrollPage::new("tooltip-page", window, cx);
-        page.wrap(page.area().aria_label("Tooltip")
-            .bg(theme.color(ColorRole::Surface))
-            .text_color(theme.color(ColorRole::OnSurface))
-.child(div()
+        let content = div()
             .p_6()
             .pt_16()
             .flex()
@@ -78,6 +77,30 @@ impl Render for TooltipPage {
                             Tooltip::new(
                                 "Move the conversation out of the inbox without deleting it",
                             ),
+                        ),
+                    ),
+            )
+            .child(label(&theme, "other-triggers", "Other triggers"))
+            .child(
+                row()
+                    .child(
+                        Tooltip::new("Save the draft without sending it")
+                            .trigger(Button::new("save").child(gpui::text!("Save"))),
+                    )
+                    .child(
+                        Tooltip::new(if self.bold {
+                            "Turn off bold"
+                        } else {
+                            "Turn on bold"
+                        })
+                        .trigger(
+                            ToggleButton::new("bold", self.bold)
+                                .variant(ToggleButtonVariant::Outlined)
+                                .on_change(cx.listener(|this, value: &bool, _, cx| {
+                                    this.bold = *value;
+                                    cx.notify();
+                                }))
+                                .child(gpui::text!("Bold")),
                         ),
                     ),
             )
@@ -134,7 +157,16 @@ impl Render for TooltipPage {
                         "backups",
                         format!("Backed up {} times", self.backups),
                     )),
-            )))
+            );
+
+        let page = ScrollPage::new("tooltip-page", window, cx);
+        page.wrap(
+            page.area()
+                .aria_label("Tooltip")
+                .bg(theme.color(ColorRole::Surface))
+                .text_color(theme.color(ColorRole::OnSurface))
+                .child(content),
+        )
     }
 }
 

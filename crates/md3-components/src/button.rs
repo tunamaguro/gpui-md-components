@@ -28,6 +28,7 @@ use gpui_headless::toggle::ToggleButton as HeadlessToggleButton;
 #[cfg(feature = "menu")]
 use crate::Menu;
 use crate::shape::Shaped;
+use crate::tooltip::{Tooltip, TooltipTarget};
 use crate::util;
 use md3_icons::StyledIcon;
 use md3_theme::md3_color::ColorRole;
@@ -333,6 +334,7 @@ pub struct Button {
     #[cfg(feature = "menu")]
     menu: Option<Menu>,
     theme: Option<SharedTheme>,
+    tooltip: Option<Tooltip>,
 }
 
 impl Button {
@@ -361,6 +363,7 @@ impl Button {
             #[cfg(feature = "menu")]
             menu: None,
             theme: None,
+            tooltip: None,
         }
     }
 
@@ -463,6 +466,14 @@ impl Button {
         self.theme = Some(theme);
         self
     }
+
+    /// マウスが乗っている間と、キーボードでフォーカスを移した間に `tooltip` を表示する
+    ///
+    /// 無効なボタンでも、マウスが乗ると表示する。メニューが開いている間は表示しない
+    pub fn tooltip(mut self, tooltip: Tooltip) -> Self {
+        self.tooltip = Some(tooltip);
+        self
+    }
 }
 
 impl Button {
@@ -549,14 +560,31 @@ impl RenderOnce for Button {
         }
         button = look.apply(button);
         #[cfg(feature = "menu")]
-        if let Some(menu) = self.menu {
-            button = menu.attach(
+        let tooltip = match self.menu {
+            Some(menu) => {
+                // 開いている間のツールチップはメニューに重なり、Escape をメニューより先に受け取るため出さない
+                let tooltip = self.tooltip.filter(|_| !menu.expanded);
+                button = menu.attach(
+                    button,
+                    &self.id,
+                    self.aria_label.as_ref(),
+                    &theme,
+                    window,
+                    cx,
+                );
+                tooltip
+            }
+            None => self.tooltip,
+        };
+        #[cfg(not(feature = "menu"))]
+        let tooltip = self.tooltip;
+        if let Some(tooltip) = tooltip {
+            button = tooltip.attach_to(
                 button,
-                &self.id,
+                &focus_handle,
                 self.aria_label.as_ref(),
                 &theme,
                 window,
-                cx,
             );
         }
 
@@ -875,6 +903,12 @@ impl Look {
     }
 }
 
+impl TooltipTarget for Button {
+    fn tooltip(self, tooltip: Tooltip) -> Self {
+        Button::tooltip(self, tooltip)
+    }
+}
+
 impl Styled for Button {
     fn style(&mut self) -> &mut StyleRefinement {
         self.outer.style()
@@ -1046,6 +1080,7 @@ pub struct ToggleButton {
     disabled: bool,
     focus_handle: Option<FocusHandle>,
     theme: Option<SharedTheme>,
+    tooltip: Option<Tooltip>,
 }
 
 impl ToggleButton {
@@ -1070,6 +1105,7 @@ impl ToggleButton {
             disabled: false,
             focus_handle: None,
             theme: None,
+            tooltip: None,
         }
     }
 
@@ -1143,6 +1179,14 @@ impl ToggleButton {
     /// アプリ全体のテーマ ([`ThemeExt::md3_theme`]) の代わりに `theme` で描く
     pub fn theme(mut self, theme: SharedTheme) -> Self {
         self.theme = Some(theme);
+        self
+    }
+
+    /// マウスが乗っている間と、キーボードでフォーカスを移した間に `tooltip` を表示する
+    ///
+    /// 無効なトグルボタンでも、マウスが乗ると表示する。状態によって伝える内容が変わる場合は、`checked` に合わせて選ぶ
+    pub fn tooltip(mut self, tooltip: Tooltip) -> Self {
+        self.tooltip = Some(tooltip);
         self
     }
 }
@@ -1238,9 +1282,26 @@ impl RenderOnce for ToggleButton {
         let button = HeadlessToggleButton::new(self.id, self.checked)
             .track_focus(&focus_handle)
             .disabled(self.disabled)
-            .when_some(self.aria_label, |this, label| this.aria_label(label))
-            .when_some(self.on_change, |this, on_change| this.on_change(on_change));
+            .when_some(self.aria_label.clone(), |this, label| {
+                this.aria_label(label)
+            })
+            .when_some(self.on_change, |this, on_change| this.on_change(on_change))
+            .when_some(self.tooltip, |this, tooltip| {
+                tooltip.attach_to(
+                    this,
+                    &focus_handle,
+                    self.aria_label.as_ref(),
+                    &theme,
+                    window,
+                )
+            });
         self.outer.child(look.apply(button))
+    }
+}
+
+impl TooltipTarget for ToggleButton {
+    fn tooltip(self, tooltip: Tooltip) -> Self {
+        ToggleButton::tooltip(self, tooltip)
     }
 }
 

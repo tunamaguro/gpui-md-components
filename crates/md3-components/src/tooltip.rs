@@ -9,7 +9,7 @@
 //! MD3 のツールチップ
 
 use gpui::{
-    AnyElement, Div, FocusHandle, ParentElement, Pixels, Refineable, SharedString,
+    AnyElement, App, Div, FocusHandle, ParentElement, Pixels, Refineable, SharedString,
     StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
 };
 use gpui_headless::scroll_area::ScrollArea;
@@ -19,7 +19,7 @@ use crate::shape::Shaped;
 use md3_theme::md3_tokens::component::{plain_tooltip, rich_tooltip};
 use md3_theme::md3_tokens::typography::TypeScale;
 use md3_theme::md3_tokens::{focus_ring, supplement};
-use md3_theme::{SharedTheme, dp};
+use md3_theme::{SharedTheme, ThemeExt, dp};
 
 /// ツールチップの種類
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -36,18 +36,30 @@ pub enum TooltipVariant {
 
 /// MD3 のツールチップ
 ///
-/// [`IconButton::tooltip`](crate::IconButton::tooltip) などに渡し、トリガーにマウスが乗っている間と、
-/// キーボードでトリガーにフォーカスを移した間に、トリガーの上に表示する。
+/// トリガーにマウスが乗っている間と、キーボードでトリガーにフォーカスを移した間に、トリガーの上に表示する。
 /// 表示中のツールチップにマウスを動かしても表示を続け、Escape で閉じる。
-/// トリガーのテーマで描き、テーマの密度 ([`ThemeSettings::density`](md3_theme::ThemeSettings::density)) は反映しない
+/// テーマの密度 ([`ThemeSettings::density`](md3_theme::ThemeSettings::density)) は反映しない
+///
+/// [`TooltipTarget`] を実装した部品には [`Tooltip::trigger`] で付ける。この crate の `TooltipTarget` の部品に付けた場合は、部品のテーマで描く。
+/// それ以外の要素には [`Tooltip::attach`] で付ける。
 ///
 /// 支援技術には、文字列をトリガーの説明として公開する。見出しを持つ場合は、見出しと本文を改行でつないだ文字列にする。
-/// 文字列がトリガーのアクセシブルな名前と同じ場合は、重ねて読まれないよう説明にしない。
-/// ツールチップはフォーカスを受け取らないため、押せる要素は持てない。アクションを持つ Rich のツールチップには [`crate::RichTooltip`] を使う
+/// この crate の `TooltipTarget` の部品に `trigger` で付け、部品の名前を `aria_label` (IconButton と IconToggleButton は `label`) で与えた場合、文字列がその名前と同じなら、
+/// 重ねて読まれないよう説明にしない。子のテキストから決まる名前とは比べないため、子と同じ文字列を渡さないこと。
+/// ツールチップはフォーカスを受け取らないため、押せる要素は持てない。アクションを持つ Rich のツールチップには
+/// `RichTooltip` (feature `icon-button`) を使う
 #[derive(Clone, Debug, PartialEq)]
 pub struct Tooltip {
     text: SharedString,
     variant: TooltipVariant,
+    theme: Option<SharedTheme>,
+}
+
+/// [`Tooltip::trigger`] でツールチップを付けられる部品
+pub trait TooltipTarget {
+    /// マウスが乗っている間と、キーボードでフォーカスを移した間に `tooltip` を表示する。
+    /// 複数回呼んだ場合は最後に渡した `tooltip` だけを表示する
+    fn tooltip(self, tooltip: Tooltip) -> Self;
 }
 
 impl Tooltip {
@@ -56,6 +68,7 @@ impl Tooltip {
         Self {
             text: text.into(),
             variant: TooltipVariant::default(),
+            theme: None,
         }
     }
 
@@ -65,14 +78,46 @@ impl Tooltip {
         self
     }
 
+    /// [`Tooltip::attach`] で付けたときに、アプリ全体のテーマ ([`ThemeExt::md3_theme`]) の代わりに `theme` で描く。
+    /// この crate の `TooltipTarget` の部品に [`Tooltip::trigger`] で付けたときは部品のテーマで描くため、使われない
+    pub fn theme(mut self, theme: SharedTheme) -> Self {
+        self.theme = Some(theme);
+        self
+    }
+
+    /// 部品 `target` にこのツールチップを付けて返す
+    ///
+    /// `target` の [`TooltipTarget::tooltip`] にこのツールチップを渡すのと同じ。描き方は `target` の実装による
+    pub fn trigger<T: TooltipTarget>(self, target: T) -> T {
+        target.tooltip(self)
+    }
+
     /// `trigger` にこのツールチップを付けて返す
     ///
-    /// `focus_handle` は `trigger` のフォーカス、`label` は `trigger` のアクセシブルな名前にすること
-    pub(crate) fn attach<E: StatefulInteractiveElement + ParentElement>(
+    /// `focus_handle` は `trigger` が `track_focus` に渡したフォーカスにすること。
+    /// `trigger` の子の最後に、レイアウトに影響しない要素を加え、文字列を `trigger` の説明として支援技術に公開する。
+    /// `trigger` に付けた説明は置き換わる。名前と説明を支援技術に届けるには、`trigger` の側で role と名前を与えること。
+    /// `trigger` 1 つに付けるツールチップは 1 つまでにすること
+    pub fn attach<E: StatefulInteractiveElement + ParentElement>(
         self,
         trigger: E,
         focus_handle: &FocusHandle,
-        label: &SharedString,
+        window: &Window,
+        cx: &App,
+    ) -> E {
+        let theme = self.theme.clone().unwrap_or_else(|| cx.md3_theme().clone());
+        self.attach_to(trigger, focus_handle, None, &theme, window)
+    }
+
+    /// `trigger` にこのツールチップを付けて返す
+    ///
+    /// `focus_handle` は `trigger` のフォーカス、`label` は `trigger` のアクセシブルな名前にすること。
+    /// 名前が分からない場合は `None` を渡し、文字列を常に説明にする
+    pub(crate) fn attach_to<E: StatefulInteractiveElement + ParentElement>(
+        self,
+        trigger: E,
+        focus_handle: &FocusHandle,
+        label: Option<&SharedString>,
         theme: &SharedTheme,
         window: &Window,
     ) -> E {
@@ -102,7 +147,7 @@ impl Tooltip {
                 (description, container)
             }
         };
-        let relation = if description == *label {
+        let relation = if label == Some(&description) {
             TooltipRelation::Label
         } else {
             TooltipRelation::Description
@@ -159,7 +204,7 @@ pub(crate) struct ScrollableContent<'a> {
 }
 
 /// Rich のツールチップの容器 (`RichTooltip`)。見出し `title`、本文 `text`、アクションの行 `action` を縦に並べる。
-/// `action` と `scrollable` を渡すのは、容器をフォーカスを受け取れる場所 ([`crate::RichTooltip`]) に置く場合に限ること。
+/// `action` と `scrollable` を渡すのは、容器をフォーカスを受け取れる場所 (`RichTooltip`) に置く場合に限ること。
 /// `scrollable` を渡すと、容器の高さを最大の高さまでにし、見出しから アクションまでをまとめてスクロールする領域にする。
 /// 領域は内容が収まらない間だけ Tab で到達でき、キーでスクロールする。`action` の中で
 /// [`gpui_headless::scroll_area::scroll_into_view_on_focus`] を置いた要素にフォーカスが移ると、その要素を表示する
@@ -254,7 +299,8 @@ pub(crate) fn rich_container(
     Shaped::new(container, theme.clone(), rich_tooltip::CONTAINER_SHAPE)
 }
 
-#[cfg(test)]
+// 既存のテストは IconButton をトリガーにする
+#[cfg(all(test, feature = "icon-button"))]
 mod tests {
     use gpui::{
         Context, Element, Hsla, InteractiveElement, IntoElement, Modifiers, Render, TestAppContext,
@@ -464,12 +510,12 @@ mod tests {
                 let focus_handle = cx.focus_handle();
                 let theme = cx.md3_theme().clone();
                 // Element にも id があるため、InteractiveElement の id を指定して呼ぶ
-                let trigger = tooltip.clone().attach(
+                let trigger = tooltip.clone().attach_to(
                     InteractiveElement::id(div(), "trigger")
                         .role(accesskit::Role::Button)
                         .aria_label("Favorite"),
                     &focus_handle,
-                    &"Favorite".into(),
+                    Some(&"Favorite".into()),
                     &theme,
                     window,
                 );
@@ -480,5 +526,138 @@ mod tests {
             assert_eq!(node.label(), Some("Favorite"), "{tooltip:?}");
             assert_eq!(node.description(), description, "{tooltip:?}");
         }
+    }
+}
+
+// IconButton を使わない経路は button の feature だけでも確かめる
+#[cfg(test)]
+mod target_tests {
+    use gpui::{
+        Context, Element, InteractiveElement, IntoElement, Modifiers, Render, TestAppContext,
+        VisualTestContext, accesskit, point,
+    };
+    use md3_theme::ThemeExt;
+    use md3_theme::md3_color::ColorRole;
+
+    use super::*;
+    use crate::{Button, ToggleButton};
+
+    /// Plain のツールチップの容器を描いているか
+    fn shown(cx: &mut VisualTestContext) -> bool {
+        cx.update(|window, cx| {
+            let background = cx.md3_theme().color(ColorRole::InverseSurface).into();
+            window
+                .painted_quads()
+                .iter()
+                .any(|quad| quad.background == background)
+        })
+    }
+
+    /// [`Tooltip`] を付けるトリガーの種類
+    #[derive(Clone, Copy, Debug)]
+    enum Target {
+        Button,
+        ToggleButton,
+        /// [`Tooltip::attach`] で付けた、`TooltipTarget` を実装していない要素
+        Custom,
+    }
+
+    /// 左上を (100, 100) に置いた、`target` の種類のトリガー
+    struct TargetView {
+        target: Target,
+        focus_handle: FocusHandle,
+    }
+
+    impl Render for TargetView {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let tooltip = Tooltip::new("Save changes");
+            let trigger = match self.target {
+                Target::Button => tooltip
+                    .trigger(Button::new("trigger").child(gpui::text!("Save")))
+                    .into_any_element(),
+                Target::ToggleButton => tooltip
+                    .trigger(ToggleButton::new("trigger", false).child(gpui::text!("Save")))
+                    .into_any_element(),
+                Target::Custom => tooltip
+                    .attach(
+                        InteractiveElement::id(div(), "trigger")
+                            .track_focus(&self.focus_handle)
+                            .size(px(40.)),
+                        &self.focus_handle,
+                        window,
+                        cx,
+                    )
+                    .into_any_element(),
+            };
+            div()
+                .flex()
+                .items_start()
+                .pl(px(100.))
+                .pt(px(100.))
+                .child(trigger)
+        }
+    }
+
+    #[gpui::test]
+    fn trigger_と_attach_で付けたトリガーに乗ると表示する(
+        cx: &mut TestAppContext,
+    ) {
+        for target in [Target::Button, Target::ToggleButton, Target::Custom] {
+            cx.update(crate::init);
+            let (_, cx) = cx.add_window_view(|window, cx| {
+                cx.init_md3_theme(window);
+                TargetView {
+                    target,
+                    focus_handle: cx.focus_handle().tab_stop(true),
+                }
+            });
+            assert!(!shown(cx), "{target:?}");
+            cx.simulate_mouse_move(point(px(110.), px(110.)), None, Modifiers::none());
+            assert!(shown(cx), "{target:?} に乗るとツールチップを描くこと");
+        }
+    }
+
+    #[gpui::test]
+    fn attach_は文字列をトリガーの説明にする(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            cx.init_md3_theme(window);
+            gpui::Empty
+        });
+        let node = cx.update(|window, cx| {
+            let focus_handle = cx.focus_handle();
+            let trigger = Tooltip::new("Save changes").attach(
+                InteractiveElement::id(div(), "trigger")
+                    .role(accesskit::Role::Button)
+                    .aria_label("Save"),
+                &focus_handle,
+                window,
+                cx,
+            );
+            let mut node = accesskit::Node::new(trigger.a11y_role().expect("role を持つこと"));
+            trigger.write_a11y_info(&mut node);
+            node
+        });
+        assert_eq!(node.label(), Some("Save"));
+        assert_eq!(node.description(), Some("Save changes"));
+    }
+
+    #[gpui::test]
+    fn attach_で付けた要素に_tab_でフォーカスすると表示する(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(crate::init);
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            cx.init_md3_theme(window);
+            TargetView {
+                target: Target::Custom,
+                focus_handle: cx.focus_handle().tab_stop(true),
+            }
+        });
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        assert!(!shown(cx));
+        cx.simulate_keystrokes("tab");
+        assert!(shown(cx), "フォーカスを移すとツールチップを描くこと");
     }
 }
