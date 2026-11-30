@@ -1024,16 +1024,16 @@ impl RenderOnce for DatePicker {
         // gpui のホイールはカーソルの下のスクロール領域すべてに届くため、一覧を動かしたホイールは外側に渡さない。
         // 端に着いている向きと一覧が収まっている場合は一覧が動かず、外側をスクロールできるよう渡す。
         // 一覧自身のスクロールはこのリスナーより先に動くため、直前の位置と比べて動いたかで判断する。
-        // gpui はホイールの量をそのまま足し、動かせる範囲に収めるのは次の prepaint なので、収めた位置で比べる
+        // gpui はホイールの量をそのまま足し、動かせる範囲に収めるのは次の prepaint なので、収めた位置で比べる。
+        // 描画を挟まずに続くホイールが範囲の外の位置から足さないよう、収めた位置を書き戻す
         .on_scroll({
             let year_scroll = year_scroll.clone();
             let year_offset = year_offset.clone();
             move |_, _, cx| {
-                let offset = year_scroll
-                    .offset()
-                    .y
-                    .max(-year_scroll.max_offset().y)
-                    .min(gpui::px(0.));
+                let mut offset = year_scroll.offset();
+                offset.y = offset.y.max(-year_scroll.max_offset().y).min(gpui::px(0.));
+                year_scroll.set_offset(offset);
+                let offset = offset.y;
                 if year_offset.replace(offset) != offset {
                     cx.stop_propagation();
                 }
