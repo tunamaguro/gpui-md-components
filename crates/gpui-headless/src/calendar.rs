@@ -265,8 +265,8 @@ impl Calendar {
     /// キー操作で表示している月の外へフォーカスを移すときに、`handler` に移る先の日付を渡す。
     /// 複数回呼んだ場合は最後に渡した `handler` だけを呼ぶ
     ///
-    /// 次の描画でその日付の月を [`Calendar::new`] に渡すと、その日付にフォーカスが移る。
-    /// 渡さなかった場合と、それまでにフォーカスがカレンダーの日付の外へ移った場合は移さない
+    /// 次の描画でその日付の月を [`Calendar::new`] に渡し、その時点でフォーカスが移動元の日付にあれば、その日付にフォーカスが移る。
+    /// 次の描画で別の月を渡した場合と、それまでにフォーカスが移動元の日付から離れた場合は移さず、移る先は捨てる
     pub fn on_month_change(
         mut self,
         handler: impl Fn(&Date, &mut Window, &mut App) + 'static,
@@ -474,6 +474,10 @@ impl RenderOnce for Calendar {
                     _ => return,
                 };
                 cx.stop_propagation();
+                // 月か年の移動以外の操作では、フォーカスが同じ日付に留まる場合も基準日を捨てる
+                if months.is_none() {
+                    anchor.update(cx, |anchor, _| *anchor = None);
+                }
                 let Some(target) = target
                     .filter(|target| range.as_ref().is_none_or(|range| range.contains(target)))
                 else {
@@ -1012,6 +1016,22 @@ mod tests {
         // 月か年の移動以外の操作をすると、そのときの日を基準にする
         cx.simulate_keystrokes("pagedown left pagedown");
         assert_eq!(focused(&view, cx), Some(date(2026, 3, 27)));
+    }
+
+    #[gpui::test]
+    fn 月末に寄せた日付で同じ日に留まるキーを押しても基準日を捨てる(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = setup(cx, Some(date(2026, 1, 31)), true);
+        view.update(cx, |view, cx| {
+            view.month = 1;
+            cx.notify();
+        });
+        // 2026 年 2 月 28 日は土曜日で、End を押しても同じ日に留まる
+        cx.simulate_keystrokes("tab pagedown end");
+        assert_eq!(focused(&view, cx), Some(date(2026, 2, 28)));
+        cx.simulate_keystrokes("pagedown");
+        assert_eq!(focused(&view, cx), Some(date(2026, 3, 28)));
     }
 
     #[gpui::test]
