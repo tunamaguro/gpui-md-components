@@ -125,7 +125,8 @@ impl RenderOnce for Popover {
                     window.focus(&trigger_focus, cx);
                     if forward {
                         // ボタンがウィンドウの最後の要素なら、ボタンの次はまだダイアログの中になるため、外へ出るまで進める。
-                        // ほかに要素が無ければボタンへ戻って止まる
+                        // ほかに要素が無ければボタンへ戻って止まる。
+                        // ここへ来るのは最初の focus_next でダイアログの外の要素へ出たときだけなので、その要素で必ず止まる
                         loop {
                             window.focus_next(cx);
                             if !popup_focus.contains_focused(window, cx)
@@ -220,6 +221,11 @@ mod tests {
         after: FocusHandle,
         /// `false` ならアンカーの後のボタンを描かず、開閉するボタンをダイアログの外の最後の要素にする
         show_after: bool,
+        before: FocusHandle,
+        /// `true` ならアンカーの前にボタンを描く
+        show_before: bool,
+        /// 開閉するボタンが Tab で止まるか
+        trigger_tab_stop: bool,
         /// ダイアログの中の最初のボタンを最後に描いた範囲
         first_bounds: Rc<Cell<Bounds<Pixels>>>,
         trigger_node: Option<accesskit::Node>,
@@ -232,6 +238,7 @@ mod tests {
             let trigger = Button::new("trigger")
                 .track_focus(&self.trigger)
                 .dialog_trigger(self.expanded)
+                .tab_stop(self.trigger_tab_stop)
                 .on_click(move |_, _, cx| {
                     entity.update(cx, |view, cx| {
                         view.expanded = !view.expanded;
@@ -248,6 +255,9 @@ mod tests {
             let first_bounds = self.first_bounds.clone();
             div()
                 .size_full()
+                .when(self.show_before, |this| {
+                    this.child(Button::new("before").track_focus(&self.before).h(px(20.)))
+                })
                 .child(
                     // アンカー。左上 (0, 0) の 200×40px で、末尾に開閉するボタンを置く
                     div()
@@ -298,6 +308,9 @@ mod tests {
             second: cx.focus_handle(),
             after: cx.focus_handle(),
             show_after: true,
+            before: cx.focus_handle(),
+            show_before: false,
+            trigger_tab_stop: true,
             first_bounds: Rc::default(),
             trigger_node: None,
         })
@@ -311,6 +324,7 @@ mod tests {
                 ("first", view.first.clone()),
                 ("second", view.second.clone()),
                 ("after", view.after.clone()),
+                ("before", view.before.clone()),
             ]
         });
         cx.update(|window, _| {
@@ -417,6 +431,32 @@ mod tests {
         press_key(cx, "tab");
         assert!(!expanded(&view, cx));
         assert_eq!(focused(&view, cx), Some("trigger"));
+
+        // ボタンより前に要素があれば、ウィンドウの最初の要素へ巡る
+        view.update(cx, |view, cx| {
+            view.show_before = true;
+            cx.notify();
+        });
+        open(&view, cx);
+        press_key(cx, "tab");
+        assert!(!expanded(&view, cx));
+        assert_eq!(focused(&view, cx), Some("before"));
+    }
+
+    #[gpui::test]
+    fn ボタンが_tab_で止まらず外に要素が無ければ_tab_はダイアログの中を巡る(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = setup(cx);
+        view.update(cx, |view, cx| {
+            view.show_after = false;
+            view.trigger_tab_stop = false;
+            cx.notify();
+        });
+        open(&view, cx);
+        press_key(cx, "tab");
+        assert!(expanded(&view, cx));
+        assert_eq!(focused(&view, cx), Some("first"));
     }
 
     #[gpui::test]
