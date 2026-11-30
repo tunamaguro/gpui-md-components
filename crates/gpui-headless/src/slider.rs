@@ -46,6 +46,25 @@ impl Scale {
         }
     }
 
+    /// `value` から矢印キー 1 回分減らした値
+    ///
+    /// 段階があり、`value` が段階の値に乗っていない場合 (段階の途中にある範囲の終わりなど) は、
+    /// `value` より小さい段階の値のうち最も大きい値にする
+    pub(crate) fn key_decrement(self, value: f32) -> f32 {
+        let next = self.snap(value - self.key_delta());
+        let Some(step) = self.step else {
+            return next;
+        };
+        // 段階の値に乗っていない値から段階を引いた値は、手前の段階の値より下に丸められることがある。
+        // そこで value 以下の段階の値 below を求め、value より小さく next より大きければ代わりに選ぶ
+        let below = self.snap(self.start + ((value - self.start) / step).floor() * step);
+        if below > next && below < value {
+            below
+        } else {
+            next
+        }
+    }
+
     /// 矢印キーで増減する量。段階が無ければ範囲の 1%
     pub(crate) fn key_delta(self) -> f32 {
         self.step.unwrap_or((self.end - self.start) / 100.0)
@@ -449,16 +468,16 @@ impl RenderOnce for Slider {
                             return;
                         }
                         let next = match event.keystroke.key.as_str() {
-                            "right" | "up" => value + scale.key_delta(),
-                            "left" | "down" => value - scale.key_delta(),
-                            "pageup" => value + scale.page_delta(),
-                            "pagedown" => value - scale.page_delta(),
+                            "right" | "up" => scale.snap(value + scale.key_delta()),
+                            "left" | "down" => scale.key_decrement(value),
+                            "pageup" => scale.snap(value + scale.page_delta()),
+                            "pagedown" => scale.snap(value - scale.page_delta()),
                             "home" => scale.start,
                             "end" => scale.end,
                             _ => return,
                         };
                         cx.stop_propagation();
-                        request(scale.snap(next), window, cx);
+                        request(next, window, cx);
                     }
                 };
                 let increment = request.clone();
@@ -469,7 +488,7 @@ impl RenderOnce for Slider {
                         increment(scale.snap(value + scale.key_delta()), window, cx);
                     })
                     .on_a11y_action(accesskit::Action::Decrement, move |_, window, cx| {
-                        decrement(scale.snap(value - scale.key_delta()), window, cx);
+                        decrement(scale.key_decrement(value), window, cx);
                     })
                     .on_a11y_action(accesskit::Action::SetValue, move |data, window, cx| {
                         if let Some(accesskit::ActionData::NumericValue(next)) = data {
@@ -691,6 +710,16 @@ mod tests {
         focus(&view, cx);
         cx.simulate_keystrokes("right up left down down");
         assert_eq!(changes(&view, cx), vec![60.0, 70.0, 60.0, 50.0, 40.0]);
+    }
+
+    #[gpui::test]
+    fn 段階の途中にある終わりから左の矢印キーで手前の段階の値に減らす(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = setup(cx, 8.5, 0.0..=8.5, Some(2.0));
+        focus(&view, cx);
+        cx.simulate_keystrokes("left");
+        assert_eq!(changes(&view, cx), vec![8.0]);
     }
 
     #[gpui::test]
@@ -953,5 +982,39 @@ mod tests {
         assert!(!node.is_disabled());
         assert!(!node.supports_action(accesskit::Action::Increment));
         assert!(!node.supports_action(accesskit::Action::SetValue));
+    }
+
+    fn scale(start: f32, end: f32, step: f32) -> Scale {
+        Scale {
+            start,
+            end,
+            step: Some(step),
+        }
+    }
+
+    #[test]
+    fn 段階の途中にある終わりから減らすと手前の段階の値になる() {
+        let scale = scale(0.0, 8.5, 2.0);
+        assert_eq!(scale.key_decrement(8.5), 8.0);
+        assert_eq!(scale.key_decrement(8.0), 6.0, "段階の値からは 1 段階減らす");
+        assert_eq!(scale.key_decrement(0.0), 0.0, "始まりより下には減らさない");
+    }
+
+    #[test]
+    fn 段階に乗っていない値から減らすと下の段階の値になる() {
+        let scale = scale(0.0, 10.0, 2.0);
+        assert_eq!(scale.key_decrement(4.5), 4.0);
+    }
+
+    #[test]
+    fn 値に比べて小さな段階でも減らすと値が下がる() {
+        let scale = scale(10000.0, 10005.0, 0.001);
+        assert_eq!(scale.key_decrement(10005.0), 10005.0_f32.next_down());
+    }
+
+    #[test]
+    fn 隣の段階が丸めで近い大きな値でも終わりから減らすと値が下がる() {
+        let scale = scale(10_000_000.0, 10_000_100.0, 0.6);
+        assert_eq!(scale.key_decrement(10_000_100.0), 10_000_099.0);
     }
 }

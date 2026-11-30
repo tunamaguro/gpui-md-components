@@ -537,7 +537,7 @@ impl RenderOnce for DialSlider {
                         let value = last.get();
                         let next = match event.keystroke.key.as_str() {
                             "right" | "up" => scale.snap(value + scale.key_delta()),
-                            "left" | "down" => scale.snap(value - scale.key_delta()),
+                            "left" | "down" => scale.key_decrement(value),
                             "pageup" => scale.snap(value + scale.page_delta()),
                             "pagedown" => scale.snap(value - scale.page_delta()),
                             "home" => scale.start,
@@ -560,11 +560,7 @@ impl RenderOnce for DialSlider {
                         );
                     })
                     .on_a11y_action(accesskit::Action::Decrement, move |_, window, cx| {
-                        decrement(
-                            scale.snap(decrement_base.get() - scale.key_delta()),
-                            window,
-                            cx,
-                        );
+                        decrement(scale.key_decrement(decrement_base.get()), window, cx);
                     })
                     .on_a11y_action(accesskit::Action::SetValue, move |data, window, cx| {
                         if let Some(accesskit::ActionData::NumericValue(next)) = data {
