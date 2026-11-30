@@ -16,6 +16,7 @@
 //! MD3 のスライダー
 
 use std::ops::RangeInclusive;
+use std::rc::Rc;
 
 use std::hash::{DefaultHasher, Hash, Hasher};
 
@@ -137,6 +138,7 @@ pub struct Slider {
     disabled: bool,
     focus_handle: Option<FocusHandle>,
     style: StyleRefinement,
+    value_text: Option<Rc<dyn Fn(f32) -> SharedString>>,
     theme: Option<SharedTheme>,
 }
 
@@ -161,6 +163,7 @@ impl Slider {
             disabled: false,
             focus_handle: None,
             style: StyleRefinement::default(),
+            value_text: None,
             theme: None,
         }
     }
@@ -214,6 +217,15 @@ impl Slider {
     /// 装飾として描き、支援技術には公開しない
     pub fn icon(mut self, icon: impl Into<StyledIcon>) -> Self {
         self.icon = Some(icon.into());
+        self
+    }
+
+    /// 支援技術に、数値の代わりに読み上げる値のテキスト (曜日の名前など) を `text` で与える
+    ///
+    /// `text` には公開する値 (段階に合わせた値) を渡す。数値・最小・最大も公開し続ける。
+    /// 固定版の AccessKit は、このテキストを macOS と Windows には渡し、Linux (AT-SPI) には渡さない
+    pub fn aria_value_text(mut self, text: impl Fn(f32) -> SharedString + 'static) -> Self {
+        self.value_text = Some(Rc::new(text));
         self
     }
 
@@ -360,6 +372,9 @@ impl RenderOnce for Slider {
             .track_focus(&focus_handle)
             .when_some(self.aria_label, |this, label| this.aria_label(label))
             .when_some(self.on_change, |this, on_change| this.on_change(on_change))
+            .when_some(self.value_text, |this, text| {
+                this.aria_value_text(move |value| text(value))
+            })
             .group(GROUP)
             .relative()
             .map(|this| {
@@ -408,7 +423,8 @@ fn snap(value: f32, start: f32, end: f32, steps: usize) -> (f32, f32) {
         return (value, fraction);
     }
     let step = (end - start) / (steps + 1) as f32;
-    let index = (fraction * (steps + 1) as f32).round();
+    // headless の Slider と Compose の `snapValueToTick` と同じく、段階のちょうど中間は小さい方の段階にする
+    let index = (fraction * (steps + 1) as f32 - 0.5).ceil().max(0.0);
     // headless の Slider の段階で選べる値 (始まりから段階ごとの値と終わり) に合わせる。
     // 最後の段階は、浮動小数点の誤差で終わりに届かないことがあるため終わりにする
     let value = if index as usize > steps {
@@ -863,6 +879,7 @@ pub struct RangeSlider {
     disabled: bool,
     focus_handles: Option<(FocusHandle, FocusHandle)>,
     style: StyleRefinement,
+    value_text: Option<Rc<dyn Fn(f32) -> SharedString>>,
     theme: Option<SharedTheme>,
 }
 
@@ -884,6 +901,7 @@ impl RangeSlider {
             disabled: false,
             focus_handles: None,
             style: StyleRefinement::default(),
+            value_text: None,
             theme: None,
         }
     }
@@ -907,6 +925,15 @@ impl RangeSlider {
     /// 大きさを設定する。既定は [`SliderSize::XSmall`]
     pub fn size(mut self, size: SliderSize) -> Self {
         self.size = size;
+        self
+    }
+
+    /// 支援技術に、数値の代わりに読み上げる値のテキスト (曜日の名前など) を `text` で与える
+    ///
+    /// `text` にはつまみごとに、そのつまみの公開する値 (段階に合わせた値) を渡す。数値・最小・最大も公開し続ける。
+    /// 固定版の AccessKit は、このテキストを macOS と Windows には渡し、Linux (AT-SPI) には渡さない
+    pub fn aria_value_text(mut self, text: impl Fn(f32) -> SharedString + 'static) -> Self {
+        self.value_text = Some(Rc::new(text));
         self
     }
 
@@ -1000,6 +1027,9 @@ impl RenderOnce for RangeSlider {
                 this.aria_labels(start, end)
             })
             .when_some(self.on_change, |this, on_change| this.on_change(on_change))
+            .when_some(self.value_text, |this, text| {
+                this.aria_value_text(move |value| text(value))
+            })
             .thumb(move |which| {
                 let (fraction, focused, focus_visible) = match which {
                     RangeSliderThumb::Start => start_thumb,
@@ -1172,6 +1202,12 @@ mod tests {
     /// 値の位置の両側に、つまみの幅の半分と `ThumbTrackGapSize` (6dp) の和の 8dp を空け、
     /// 有効な部分は左端を 8dp、つまみ側を `TrackInsideCornerSize` (2dp) の角丸にする。
     /// 終わりの印は直径 4dp で、トラックの右端から角丸の半径 (8dp) 内側に描く。つまみは 4×44dp
+    #[test]
+    fn 段階のちょうど中間の値は小さい方の段階にする() {
+        assert_eq!(snap(0.375, 0.0, 1.0, 3), (0.25, 0.25));
+        assert_eq!(snap(0.376, 0.0, 1.0, 3), (0.5, 0.5));
+    }
+
     #[gpui::test]
     fn 値の位置につまみを置きトラックを空けて描く(cx: &mut TestAppContext) {
         let (_, cx) = add_slider(cx, 0.5, 0, false);

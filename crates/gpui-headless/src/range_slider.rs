@@ -14,7 +14,7 @@ use crate::{
     Availability,
     accessibility::A11yInfoExt,
     pointer::{DragHandler, PointerLayer, PointerState},
-    slider::Scale,
+    slider::{Scale, ValueTextFn},
 };
 
 type ChangeHandler = Rc<dyn Fn(&RangeInclusive<f32>, &mut Window, &mut App)>;
@@ -77,6 +77,7 @@ pub struct RangeSlider {
     track_inset: Pixels,
     step_inset: Pixels,
     on_change: Option<ChangeHandler>,
+    value_text: Option<ValueTextFn>,
     focus_handles: Option<(FocusHandle, FocusHandle)>,
     aria_labels: Option<(SharedString, SharedString)>,
     thumb: Option<ThumbBuilder>,
@@ -100,6 +101,7 @@ impl RangeSlider {
             track_inset: px(0.0),
             step_inset: px(0.0),
             on_change: None,
+            value_text: None,
             focus_handles: None,
             aria_labels: None,
             thumb: None,
@@ -136,6 +138,15 @@ impl RangeSlider {
     /// 相手のつまみの値はそのつまみの位置で比べる
     pub fn step_inset(mut self, inset: Pixels) -> Self {
         self.step_inset = inset;
+        self
+    }
+
+    /// 支援技術に、数値の代わりに読み上げる値のテキスト (曜日の名前など) を `text` で与える
+    ///
+    /// `text` にはつまみごとに、そのつまみの公開する値 (範囲に収めた値) を渡す。数値・最小・最大・段階も公開し続ける。
+    /// 固定版の AccessKit は、このテキストを macOS と Windows には渡し、Linux (AT-SPI) には渡さない
+    pub fn aria_value_text(mut self, text: impl Fn(f32) -> SharedString + 'static) -> Self {
+        self.value_text = Some(Rc::new(text));
         self
     }
 
@@ -195,7 +206,7 @@ impl RangeSlider {
     /// `start` を始まりのつまみの、`end` を終わりのつまみのフォーカスとして使う
     ///
     /// 呼び出し側からフォーカスの移動や判定ができる。どちらも Tab で到達できるように設定される。
-    /// 始まり・終わりの順に Tab で到達させるには、2 つに同じ `tab_index` を設定すること。
+    /// 終わりのフォーカスは始まりのフォーカスの `tab_index` で登録し直し、始まり・終わりの順に Tab で到達させる。
     /// 指定しない場合は部品が内部でフォーカスを持つ
     pub fn track_focus(mut self, start: &FocusHandle, end: &FocusHandle) -> Self {
         self.focus_handles = Some((start.clone(), end.clone()));
@@ -318,7 +329,8 @@ impl RenderOnce for RangeSlider {
                 high,
                 low,
                 scale.end,
-                end_focus.clone(),
+                // 同じ tab_index なら Tab の順は描いた順になるため、始まりと同じ tab_index で登録する
+                end_focus.clone().tab_index(start_focus.tab_index),
             ),
         ]
         .into_iter()
@@ -339,6 +351,9 @@ impl RenderOnce for RangeSlider {
                 })
                 .role(accesskit::Role::Slider)
                 .aria_numeric_value(f64::from(value))
+                .when_some(self.value_text.as_ref(), |this, text| {
+                    this.aria_value(text(value))
+                })
                 .aria_min_numeric_value(f64::from(min))
                 .aria_max_numeric_value(f64::from(max))
                 .when_some(scale.step, |this, step| {
@@ -815,6 +830,22 @@ mod tests {
         assert_eq!(focused(&view, cx), Some(RangeSliderThumb::End));
         cx.simulate_keystrokes("shift-tab");
         assert_eq!(focused(&view, cx), Some(RangeSliderThumb::Start));
+    }
+
+    #[gpui::test]
+    fn 終わりのフォーカスの_tab_index_が違っても始まり_終わりの順に到達する(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = setup(cx, 50.0..=50.0, None);
+        view.update(cx, |view, cx| {
+            view.end_focus = cx.focus_handle().tab_index(-1);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("tab");
+        assert_eq!(focused(&view, cx), Some(RangeSliderThumb::Start));
+        cx.simulate_keystrokes("tab");
+        assert_eq!(focused(&view, cx), Some(RangeSliderThumb::End));
     }
 
     #[gpui::test]
