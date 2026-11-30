@@ -20,7 +20,7 @@ use crate::Dp;
 /// トラックの、つまみに向いた側の角丸の半径。`TrackInsideCornerSize`
 pub const TRACK_INSIDE_CORNER_SIZE: Dp = Dp(2.0);
 
-/// スライダーが確保する、操作できる領域の最小の大きさ (`SliderImpl` の `minimumInteractiveComponentSize`)
+/// Compose の `SliderImpl` が `minimumInteractiveComponentSize` で確保する、操作できる領域の最小の大きさの既定値
 pub const MINIMUM_INTERACTIVE_SIZE: Dp = Dp(48.0);
 
 /// MD3 Expressive のスライダーの大きさごとの寸法
