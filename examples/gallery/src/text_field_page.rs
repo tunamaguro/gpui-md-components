@@ -81,7 +81,11 @@ impl Render for TextFieldPage {
                                 .variant(TextFieldVariant::Outlined)
                                 .label("Username")
                                 .error(self.values[3].is_empty())
-                                .supporting_text("Required"),
+                                .supporting_text(if self.values[3].is_empty() {
+                                    "Enter a username"
+                                } else {
+                                    "Required"
+                                }),
                         )
                         .child(self.text_field(4, cx).label("Note").read_only(true))
                         .child(
