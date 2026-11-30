@@ -265,17 +265,21 @@ impl RenderOnce for SearchView {
                     }
                 }
             })
-            .on_key_down({
-                let request = request.clone();
-                let expanded = self.expanded;
-                move |event, window, cx| {
-                    let keystroke = &event.keystroke;
-                    if !expanded && keystroke.key == "down" && !keystroke.modifiers.modified() {
-                        cx.stop_propagation();
-                        request(true, window, cx);
-                    }
-                }
-            })
+            .when(
+                !self.expanded && self.on_expanded_change.is_some(),
+                |this| {
+                    this.on_key_down({
+                        let request = request.clone();
+                        move |event, window, cx| {
+                            let keystroke = &event.keystroke;
+                            if keystroke.key == "down" && !keystroke.modifiers.modified() {
+                                cx.stop_propagation();
+                                request(true, window, cx);
+                            }
+                        }
+                    })
+                },
+            )
             .child(div().relative().w_full().child(bar).child(record));
         root.style().refine(&self.style);
 
