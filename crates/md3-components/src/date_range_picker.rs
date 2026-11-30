@@ -21,9 +21,9 @@ use std::ops::RangeInclusive;
 use std::rc::Rc;
 
 use gpui::{
-    App, ElementId, InteractiveElement, IntoElement, ParentElement, Refineable, RenderOnce,
+    App, ElementId, InteractiveElement, IntoElement, ParentElement, Pixels, Refineable, RenderOnce,
     StatefulInteractiveElement, StyleRefinement, Styled, Window, accesskit, div,
-    prelude::FluentBuilder,
+    prelude::FluentBuilder, px, relative,
 };
 use gpui_headless::calendar::Date;
 use gpui_headless::range_calendar::{DateRange, RangeCalendar};
@@ -68,7 +68,8 @@ type EnabledFn = Rc<dyn Fn(&Date) -> bool>;
 /// [`DateRangePicker::year_range`] のすべての月を縦に並べてスクロールする一覧を置く。
 /// 月ごとに November 2026 のような見出しと、日曜日から始まる 6 週の日付を並べる。
 /// 範囲の始まりと終わりの日付を円で示し、始まりと終わりがそろうと、その間を帯で塗る。
-/// 一覧は残りの高さに広がるため、[`Styled`] で高さを指定すること。幅は 360dp
+/// 一覧は残りの高さに広がるため、[`Styled`] で高さを指定すること。幅は既定で 360dp で、[`Styled`] で広げると、
+/// 余った幅を曜日と日付の前後と間に等しく配る
 ///
 /// [`DatePickerDisplayMode::Input`] では、タイトルを Enter dates にし、区切り線の下に始まりと終わりの日付を
 /// MM/DD/YYYY の形で入れる 2 つの欄を並べる。8 桁そろった日付が選べない日付か年の範囲の外であるか、
@@ -341,9 +342,11 @@ impl RenderOnce for DateRangePicker {
         // 曜日の見出し
         let mut weekday_font = theme.text_style(tokens::WEEKDAYS_LABEL_TEXT_FONT);
         weekday_font.color = Some(theme.color(tokens::WEEKDAYS_LABEL_TEXT_COLOR));
+        // 幅を広げたときは、余った幅を曜日と日付の前後と間に等しく配る (Compose の `Arrangement.SpaceEvenly`)
         let mut weekdays = div()
             .flex()
             .flex_none()
+            .justify_evenly()
             .px(dp(HORIZONTAL_PADDING))
             .children(WEEKDAY_NAMES.iter().enumerate().map(|(index, name)| {
                 div()
@@ -398,25 +401,39 @@ impl RenderOnce for DateRangePicker {
         })
         .grid(move |date, grid| grid.aria_label(month_name(date)))
         .week(move |week, row| {
-            // 範囲の帯は、日付の容器と同じ高さで、範囲の両端では日付の中央まで塗る (Compose の `drawRangeBackground`)
+            // 範囲の帯は、日付の容器と同じ高さで、範囲の両端では日付の中央まで塗り、次の週へ続く側は行の端まで塗る
+            // (Compose の `drawRangeBackground`)。行の幅を W、日付の幅を c とすると、日付を等しい間隔で並べたときの
+            // i 列目の左端は W (i + 1) / 8 + c (i - 7) / 8 になるため、行の幅に対する割合と固定の長さを分けて置く
             let band = week.band.map(|band| {
                 let cell = dp(CELL_SIZE);
-                let left = cell * band.first as f32
-                    + if band.from_start {
-                        cell / 2.
-                    } else {
-                        gpui::px(0.)
-                    };
-                let right = cell * band.last as f32 + if band.to_end { cell / 2. } else { cell };
+                // 列 `column` の左端から `offset` だけ右の位置を、行の幅に対する割合と固定の長さで表す
+                let at = |column: usize, offset: Pixels| {
+                    (
+                        (column + 1) as f32 / 8.,
+                        cell * ((column as f32 - 7.) / 8.) + offset,
+                    )
+                };
+                let (left, left_offset) = match (band.from_start, band.first) {
+                    (true, first) => at(first, cell / 2.),
+                    (false, 0) => (0., px(0.)),
+                    (false, first) => at(first, px(0.)),
+                };
+                let (right, right_offset) = match (band.to_end, band.last) {
+                    (true, last) => at(last, cell / 2.),
+                    (false, 6) => (1., px(0.)),
+                    (false, last) => at(last, cell),
+                };
                 div()
                     .absolute()
                     .top((cell - dp(tokens::DATE_STATE_LAYER_HEIGHT)) / 2.)
-                    .left(left)
-                    .w(right - left)
+                    .left(relative(left))
+                    .ml(left_offset)
+                    .right(relative(1. - right))
+                    .mr(-right_offset)
                     .h(dp(tokens::DATE_STATE_LAYER_HEIGHT))
                     .bg(band_color)
             });
-            row.relative().children(band)
+            row.relative().justify_evenly().children(band)
         })
         .blank(|blank| blank.flex_none().size(dp(CELL_SIZE)))
         .day({
@@ -599,6 +616,8 @@ mod tests {
         selection: DateRange,
         mode: DatePickerDisplayMode,
         changes: Rc<RefCell<Vec<DateRange>>>,
+        /// ピッカーの幅。`None` なら既定の幅
+        width: Option<f32>,
     }
 
     impl Render for RangeView {
@@ -619,7 +638,8 @@ mod tests {
                             cx.notify();
                         },
                     ))
-                    .h(px(520.)),
+                    .h(px(520.))
+                    .when_some(self.width, |this, width| this.w(px(width))),
             )
         }
     }
@@ -635,6 +655,7 @@ mod tests {
                 selection,
                 mode: DatePickerDisplayMode::Picker,
                 changes: Rc::default(),
+                width: None,
             }
         });
         cx.update(|window, _| window.activate_window());
@@ -691,6 +712,45 @@ mod tests {
                 .map(|circle| (circle.0, circle.2))
                 .collect::<Vec<_>>(),
             [(12. + 48. * 2. + 4., 40.), (12. + 48. * 5. + 4., 40.)]
+        );
+    }
+
+    #[gpui::test]
+    fn 幅を広げると余った幅を日付の前後と間に配り_帯も日付に合わせる(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = setup(
+            cx,
+            DateRange {
+                start: Some(date(2026, 11, 10)),
+                end: Some(date(2026, 11, 20)),
+            },
+        );
+        view.update(cx, |view, cx| {
+            view.width = Some(500.);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        // 行の幅は 500 - 12 * 2 = 476 で、7 つの日付の間と前後の 8 か所に (476 - 48 * 7) / 8 = 17.5 ずつ配る
+        let column = |i: f32| 12. + 17.5 * (i + 1.) + 48. * i;
+        let circles = quads(cx, tokens::DATE_SELECTED_CONTAINER_COLOR);
+        assert_eq!(
+            circles
+                .iter()
+                .map(|circle| (circle.0, circle.2))
+                .collect::<Vec<_>>(),
+            [(column(2.) + 4., 40.), (column(5.) + 4., 40.)]
+        );
+        let bands = quads(cx, tokens::RANGE_SELECTION_ACTIVE_INDICATOR_CONTAINER_COLOR);
+        assert_eq!(bands.len(), 2, "週ごとに帯を塗ること: {bands:?}");
+        // 1 週目は 10 日の中央から行の右端まで、2 週目は行の左端から 20 日の中央まで
+        assert_eq!(
+            (bands[0].0, bands[0].0 + bands[0].2),
+            (column(2.) + 24., 12. + 476.)
+        );
+        assert_eq!(
+            (bands[1].0, bands[1].0 + bands[1].2),
+            (12., column(5.) + 24.)
         );
     }
 
