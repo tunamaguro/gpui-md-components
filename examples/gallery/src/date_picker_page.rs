@@ -6,7 +6,7 @@ use gpui::{
 };
 use md3_components::{
     Button, ButtonVariant, Date, DatePicker, DatePickerDialog, DatePickerDisplayMode, DateRange,
-    DateRangePicker,
+    DateRangePicker, DockedDatePicker,
 };
 use md3_theme::md3_tokens::typography::TypeScale;
 use md3_theme::{Theme, ThemeExt as _};
@@ -30,6 +30,10 @@ pub struct DatePickerPage {
     range: DateRange,
     /// 範囲のピッカーの表示
     range_mode: DatePickerDisplayMode,
+    /// 欄の下に開くピッカーで選ばれている日付
+    docked: Option<Date>,
+    /// 欄の下に開くピッカーのカレンダーを開いているか
+    docked_expanded: bool,
 }
 
 impl DatePickerPage {
@@ -43,6 +47,8 @@ impl DatePickerPage {
             dialog_mode: DatePickerDisplayMode::Picker,
             range: DateRange::default(),
             range_mode: DatePickerDisplayMode::Picker,
+            docked: None,
+            docked_expanded: false,
         }
     }
 }
@@ -70,6 +76,24 @@ impl Render for DatePickerPage {
             .items_start()
             .gap(px(32.))
             .p_6()
+            .child(
+                column()
+                    .child(label(&theme, "docked-label", "Docked date picker"))
+                    .child(
+                        DockedDatePicker::new("docked", self.docked, self.docked_expanded)
+                            .today(today)
+                            .on_change(cx.listener(|this, date: &Option<Date>, _, cx| {
+                                this.docked = *date;
+                                cx.notify();
+                            }))
+                            .on_expanded_change(cx.listener(|this, expanded: &bool, _, cx| {
+                                this.docked_expanded = *expanded;
+                                cx.notify();
+                            }))
+                            .w(px(280.)),
+                    )
+                    .child(label(&theme, "docked-value", format(self.docked))),
+            )
             .child(
                 column()
                     .child(label(&theme, "picker-label", "Date picker"))

@@ -312,7 +312,7 @@ impl RenderOnce for DateRangePicker {
                     DateInputField {
                         id: (self.id.clone(), if end { "end-input" } else { "start-input" })
                             .into(),
-                        label,
+                        label: label.into(),
                         selected,
                         years: years.clone(),
                         validate: Rc::new(move |digits| {
@@ -342,6 +342,8 @@ impl RenderOnce for DateRangePicker {
                                 as crate::date_picker::ChangeHandler
                         }),
                         autofocus: !end,
+                        trailing: None,
+                        bottom_padding: true,
                         theme: theme.clone(),
                     },
                     window,

@@ -34,6 +34,8 @@ mod date_range_picker;
 mod dialog;
 #[cfg(feature = "divider")]
 mod divider;
+#[cfg(feature = "date-picker")]
+mod docked_date_picker;
 #[cfg(feature = "docked-toolbar")]
 mod docked_toolbar;
 #[cfg(feature = "fab")]
@@ -204,6 +206,8 @@ pub use date_range_picker::DateRangePicker;
 pub use dialog::{Dialog, DialogKind, DismissReason};
 #[cfg(feature = "divider")]
 pub use divider::{Divider, DividerOrientation};
+#[cfg(feature = "date-picker")]
+pub use docked_date_picker::DockedDatePicker;
 #[cfg(feature = "docked-toolbar")]
 pub use docked_toolbar::{DockedToolbar, DockedToolbarArrangement};
 #[cfg(feature = "fab")]

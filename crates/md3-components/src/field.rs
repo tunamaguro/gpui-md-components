@@ -17,9 +17,9 @@
 //! テキストフィールドとセレクトが共有する、MD3 の入力欄の見た目
 
 use gpui::{
-    AnyElement, Div, Hsla, InteractiveElement, IntoElement, ParentElement, Radians, Refineable,
-    SharedString, Styled, TextStyleRefinement, Transformation, Window, div, prelude::FluentBuilder,
-    px, size, svg,
+    AnyElement, Div, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement, Radians,
+    Refineable, SharedString, Styled, TextStyleRefinement, Transformation, Window, div,
+    prelude::FluentBuilder, px, size, svg,
 };
 use md3_icons::StyledIcon;
 
@@ -209,6 +209,9 @@ pub(crate) struct Field {
     pub trailing_icon: Option<StyledIcon>,
     /// 末尾のアイコンを上下に反転して描くか
     pub flip_trailing_icon: bool,
+    /// 末尾のアイコンの代わりに、アイコンの箱の位置に置く要素 (操作できるアイコンボタンなど)。
+    /// 要素の上でのマウスの押下は、入力欄へフォーカスを移さない
+    pub trailing_element: Option<AnyElement>,
     pub prefix: Option<SharedString>,
     pub suffix: Option<SharedString>,
     pub supporting_text: Option<SharedString>,
@@ -306,7 +309,7 @@ impl Field {
         } else {
             horizontal_padding
         };
-        let end_padding = if self.trailing_icon.is_some() {
+        let end_padding = if self.trailing_icon.is_some() || self.trailing_element.is_some() {
             (horizontal_padding - icon_padding).max(px(0.))
         } else {
             horizontal_padding
@@ -434,6 +437,17 @@ impl Field {
                 (color(rest.leading), hover.map(|hover| color(hover.leading))),
                 false,
             )
+        });
+        let trailing_element = self.trailing_element.map(|element| {
+            // 入力欄の容器が押下で入力欄へフォーカスを移すため、要素の上の押下はそこへ伝えない
+            div()
+                .flex_none()
+                .size(icon_box)
+                .flex()
+                .items_center()
+                .justify_center()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(element)
         });
         let trailing = self.trailing_icon.map(|trailing| {
             icon(
@@ -617,7 +631,8 @@ impl Field {
             .children(decoration)
             .children(leading)
             .child(middle)
-            .children(trailing);
+            .children(trailing)
+            .children(trailing_element);
         container.text_style().refine(&input_style);
 
         let supporting = self.supporting_text.map(|text| {

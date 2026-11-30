@@ -188,6 +188,7 @@ pub struct Calendar {
     day: Option<DayFn>,
     weekday: Option<WeekdayFn>,
     blank: Option<BlankFn>,
+    focus_handle: Option<FocusHandle>,
 }
 
 impl Calendar {
@@ -211,7 +212,17 @@ impl Calendar {
             day: None,
             weekday: None,
             blank: None,
+            focus_handle: None,
         }
+    }
+
+    /// `focus_handle` をカレンダーの格子のフォーカスとして使う
+    ///
+    /// `focus_handle` にフォーカスを移すと、次の描画で Tab で到達できる日付へフォーカスを移す。
+    /// ダイアログを開いたときの最初のフォーカスとして渡すのに使う。`focus_handle` 自体は Tab で到達できない
+    pub fn track_focus(mut self, focus_handle: &FocusHandle) -> Self {
+        self.focus_handle = Some(focus_handle.clone());
+        self
     }
 
     /// `date` を選ばれた日付として表示する
@@ -353,10 +364,12 @@ impl RenderOnce for Calendar {
             .map(|(_, target, base_day)| (target, base_day));
         let pending_target = pending_move.map(|(target, _)| target);
         // 日付にフォーカスできなくなったときに、フォーカスを置く格子のフォーカス。Tab では到達しない
-        let grid_focus = window
-            .use_keyed_state((self.id.clone(), "grid"), cx, |_, cx| cx.focus_handle())
-            .read(cx)
-            .clone();
+        let grid_focus = self.focus_handle.clone().unwrap_or_else(|| {
+            window
+                .use_keyed_state((self.id.clone(), "grid"), cx, |_, cx| cx.focus_handle())
+                .read(cx)
+                .clone()
+        });
         // Page Up・Page Down で最後に移った先の日付と、月末に寄せる前の日
         let anchor =
             window.use_keyed_state((self.id.clone(), "anchor"), cx, |_, _| None::<(Date, u8)>);
@@ -683,6 +696,8 @@ mod tests {
         next_range: Option<RangeInclusive<Date>>,
         changes: Rc<RefCell<Vec<Date>>>,
         focused: Rc<Cell<Option<Date>>>,
+        /// 格子のフォーカスとして渡すフォーカス
+        grid: Option<FocusHandle>,
     }
 
     impl Render for CalendarView {
@@ -711,6 +726,10 @@ mod tests {
                 .aria_label("Calendar");
             let calendar = match self.range.clone() {
                 Some(range) => calendar.range(range),
+                None => calendar,
+            };
+            let calendar = match &self.grid {
+                Some(grid) => calendar.track_focus(grid),
                 None => calendar,
             };
             let calendar = if self.month_change {
@@ -765,9 +784,30 @@ mod tests {
             next_range: None,
             changes: Rc::default(),
             focused: Rc::default(),
+            grid: None,
         });
         cx.run_until_parked();
         (view, cx)
+    }
+
+    #[gpui::test]
+    fn 渡した格子のフォーカスに移すと_tab_で到達できる日付へ移す(
+        cx: &mut TestAppContext,
+    ) {
+        for (selected, expected) in [
+            (Some(date(2026, 11, 10)), date(2026, 11, 10)),
+            (None, date(2026, 11, 24)),
+        ] {
+            let (view, cx) = setup(cx, selected, false);
+            let grid = cx.update(|_, cx| cx.focus_handle());
+            view.update(cx, |view, cx| {
+                view.grid = Some(grid.clone());
+                cx.notify();
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| window.focus(&grid, cx));
+            assert_eq!(focused(&view, cx), Some(expected));
+        }
     }
 
     /// フォーカスのある日付。最後の描画の時点の値

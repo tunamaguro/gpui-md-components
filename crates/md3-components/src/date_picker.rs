@@ -22,9 +22,9 @@ use std::ops::RangeInclusive;
 use std::rc::Rc;
 
 use gpui::{
-    App, Div, ElementId, InteractiveElement, IntoElement, ParentElement, Refineable, RenderOnce,
-    ScrollHandle, StatefulInteractiveElement, StyleRefinement, Styled, Transformation, Window, div,
-    prelude::FluentBuilder, radians, svg,
+    AnyElement, App, Div, ElementId, InteractiveElement, IntoElement, ParentElement, Refineable,
+    RenderOnce, ScrollHandle, SharedString, StatefulInteractiveElement, StyleRefinement, Styled,
+    Transformation, Window, div, prelude::FluentBuilder, radians, svg,
 };
 use gpui_headless::calendar::{Calendar, Date};
 use gpui_headless::text::StaticText;
@@ -190,7 +190,7 @@ struct InputState {
 pub(crate) struct DateInputField {
     /// 欄と、欄の数字などの状態の id
     pub id: ElementId,
-    pub label: &'static str,
+    pub label: SharedString,
     /// 選ばれている日付。変わると、欄の数字がこの日付を表していなければ書き換える
     pub selected: Option<Date>,
     pub years: RangeInclusive<i32>,
@@ -200,6 +200,10 @@ pub(crate) struct DateInputField {
     pub on_change: Option<ChangeHandler>,
     /// 表示し始めたときに欄にフォーカスを移すか
     pub autofocus: bool,
+    /// 欄の末尾に置く要素 (操作できるアイコンボタンなど)
+    pub trailing: Option<AnyElement>,
+    /// 欄の下に余白を取るか
+    pub bottom_padding: bool,
     pub theme: SharedTheme,
 }
 
@@ -214,6 +218,8 @@ pub(crate) fn date_input_field(field: DateInputField, window: &mut Window, cx: &
         validate,
         on_change,
         autofocus,
+        trailing,
+        bottom_padding,
         theme,
     } = field;
     // 誤りは欄の数字が変わったときだけ確かめる。誤りを示している欄は `None` を渡しているため、
@@ -301,15 +307,18 @@ pub(crate) fn date_input_field(field: DateInputField, window: &mut Window, cx: &
                 on_change(&result.ok(), window, cx);
             }
         })
+        .when_some(trailing, |this, trailing| this.trailing_element(trailing))
         .theme(theme)
         .w_full()
         // Compose の欄の最小の幅は、幅を割り当てた欄 (範囲のピッカーで 2 つ並べた欄など) では効かないため、ここでも外す
         .min_w_0();
     div()
-        .pb(if error.is_some() {
-            dp(INPUT_BOTTOM_PADDING) - dp(supplement::text_field::SUPPORTING_TOP_PADDING)
-        } else {
-            dp(INPUT_BOTTOM_PADDING)
+        .when(bottom_padding, |this| {
+            this.pb(if error.is_some() {
+                dp(INPUT_BOTTOM_PADDING) - dp(supplement::text_field::SUPPORTING_TOP_PADDING)
+            } else {
+                dp(INPUT_BOTTOM_PADDING)
+            })
         })
         .child(field)
 }
@@ -323,6 +332,149 @@ pub(crate) fn long_date(date: Date) -> String {
         date.day(),
         date.year()
     )
+}
+
+/// MD3 の日付の格子 (Compose の `WeekDays`、`Month`、`Day`)。曜日の見出しと、日付のセルの見た目を付けた [`Calendar`] を返す
+///
+/// 日付の名前は Today, Tuesday, November 24, 2026 のように、今日であることと曜日・月・日・年を書く
+pub(crate) fn styled_calendar(
+    id: impl Into<ElementId>,
+    month: Date,
+    theme: &SharedTheme,
+) -> Calendar {
+    let theme = theme.clone();
+    let mut weekday_font = theme.text_style(tokens::WEEKDAYS_LABEL_TEXT_FONT);
+    weekday_font.color = Some(theme.color(tokens::WEEKDAYS_LABEL_TEXT_COLOR));
+    let mut day_font = theme.text_style(tokens::DATE_LABEL_TEXT_FONT);
+    day_font.color = None;
+    Calendar::new(id, month)
+        .weekday(move |weekday, cell, _, _| {
+            let mut cell = cell
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .size(dp(CELL_SIZE))
+                .aria_label(WEEKDAY_NAMES[usize::from(weekday)])
+                .child(&WEEKDAY_NAMES[usize::from(weekday)][..1]);
+            cell.text_style().refine(&weekday_font);
+            cell
+        })
+        .blank(|blank| blank.flex_none().size(dp(CELL_SIZE)))
+        .day({
+            move |day, cell, _, _| {
+                let disabled_alpha = supplement::color_scheme::DISABLED_ALPHA;
+                let (container, content) = match (day.selected, day.enabled, day.today) {
+                    (true, true, _) => (
+                        Some(theme.color(tokens::DATE_SELECTED_CONTAINER_COLOR)),
+                        theme.color(tokens::DATE_SELECTED_LABEL_TEXT_COLOR),
+                    ),
+                    (true, false, _) => (
+                        Some(
+                            theme
+                                .color(tokens::DATE_SELECTED_CONTAINER_COLOR)
+                                .opacity(disabled_alpha),
+                        ),
+                        theme
+                            .color(tokens::DATE_SELECTED_LABEL_TEXT_COLOR)
+                            .opacity(disabled_alpha),
+                    ),
+                    (false, true, true) => (None, theme.color(tokens::DATE_TODAY_LABEL_TEXT_COLOR)),
+                    (false, true, false) => {
+                        (None, theme.color(tokens::DATE_UNSELECTED_LABEL_TEXT_COLOR))
+                    }
+                    (false, false, _) => (
+                        None,
+                        theme
+                            .color(tokens::DATE_UNSELECTED_LABEL_TEXT_COLOR)
+                            .opacity(disabled_alpha),
+                    ),
+                };
+                let group = format!("date-picker-day-{}", day.date.day());
+                let circle = div()
+                    .absolute()
+                    .inset_0()
+                    .when_some(container, |this, container| this.bg(container))
+                    .when(day.today && !day.selected, |this| {
+                        this.border(dp(tokens::DATE_TODAY_CONTAINER_OUTLINE_WIDTH))
+                            .border_color(theme.color(tokens::DATE_TODAY_CONTAINER_OUTLINE_COLOR))
+                    });
+                let outset = dp(focus_ring::OUTWARD_OFFSET) + dp(focus_ring::WIDTH);
+                let label = if day.today {
+                    format!("Today, {}", long_date(day.date))
+                } else {
+                    long_date(day.date)
+                };
+                let mut cell =
+                    cell.group(group.clone())
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .justify_center()
+                        .size(dp(CELL_SIZE))
+                        .aria_label(label)
+                        .child(
+                            div()
+                                .relative()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .w(dp(tokens::DATE_CONTAINER_WIDTH))
+                                .h(dp(tokens::DATE_CONTAINER_HEIGHT))
+                                .text_color(content)
+                                .child(Shaped::new(
+                                    circle,
+                                    theme.clone(),
+                                    tokens::DATE_CONTAINER_SHAPE,
+                                ))
+                                // 状態レイヤーは容器の上に文字の色を重ねる (Compose の Surface の ripple は内容の色を使う)。
+                                // group_active は id を持つ要素にしか付けられないため、容器とは別の層にする。
+                                // gpui は group_active を group_hover の後に当てるので、押している間は押下の色だけになる。
+                                // 日付の容器の形 (CornerFull) は円なので rounded_full で同じ形になる
+                                .when(day.enabled, |this| {
+                                    this.child(
+                                        div()
+                                            .id("state-layer")
+                                            .absolute()
+                                            .inset_0()
+                                            .rounded_full()
+                                            .when(day.focus_visible, |this| {
+                                                this.bg(content
+                                                    .opacity(state::FOCUS_STATE_LAYER_OPACITY))
+                                            })
+                                            .group_hover(group.clone(), |style| {
+                                                style.bg(content
+                                                    .opacity(state::HOVER_STATE_LAYER_OPACITY))
+                                            })
+                                            .group_active(group.clone(), |style| {
+                                                style.bg(content
+                                                    .opacity(state::PRESSED_STATE_LAYER_OPACITY))
+                                            }),
+                                    )
+                                })
+                                .child(div().relative().child(day.date.day().to_string()))
+                                .when(day.focus_visible, |this| {
+                                    this.child(
+                                        Shaped::new(
+                                            div()
+                                                .absolute()
+                                                .top(-outset)
+                                                .left(-outset)
+                                                .right(-outset)
+                                                .bottom(-outset)
+                                                .border(dp(focus_ring::WIDTH))
+                                                .border_color(theme.color(focus_ring::COLOR)),
+                                            theme.clone(),
+                                            ShapeKey::CornerFull,
+                                        )
+                                        .outset(outset),
+                                    )
+                                }),
+                        );
+                cell.text_style().refine(&day_font);
+                cell
+            }
+        })
 }
 
 /// MD3 のデイトピッカー (Compose の `DatePicker`)
@@ -862,149 +1014,13 @@ impl RenderOnce for DatePicker {
         .overflow_y_scroll();
 
         // 曜日と日付
-        let mut weekday_font = theme.text_style(tokens::WEEKDAYS_LABEL_TEXT_FONT);
-        weekday_font.color = Some(theme.color(tokens::WEEKDAYS_LABEL_TEXT_COLOR));
-        let mut day_font = theme.text_style(tokens::DATE_LABEL_TEXT_FONT);
-        day_font.color = None;
         let enabled = self.enabled.clone();
-        let mut calendar = Calendar::new((self.id.clone(), "calendar"), displayed_month)
+        let mut calendar = styled_calendar((self.id.clone(), "calendar"), displayed_month, &theme)
             .selected(selected)
             .today(today)
             .range(first..=last)
             .enabled(move |date| enabled.as_ref().is_none_or(|enabled| enabled(date)))
             .on_month_change(move |date: &Date, _, cx| set_month(*date, cx))
-            .weekday(move |weekday, cell, _, _| {
-                let mut cell = cell
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .justify_center()
-                    .size(dp(CELL_SIZE))
-                    .aria_label(WEEKDAY_NAMES[usize::from(weekday)])
-                    .child(&WEEKDAY_NAMES[usize::from(weekday)][..1]);
-                cell.text_style().refine(&weekday_font);
-                cell
-            })
-            .blank(|blank| blank.flex_none().size(dp(CELL_SIZE)))
-            .day({
-                let theme = theme.clone();
-                move |day, cell, _, _| {
-                    let disabled_alpha = supplement::color_scheme::DISABLED_ALPHA;
-                    let (container, content) = match (day.selected, day.enabled, day.today) {
-                        (true, true, _) => (
-                            Some(theme.color(tokens::DATE_SELECTED_CONTAINER_COLOR)),
-                            theme.color(tokens::DATE_SELECTED_LABEL_TEXT_COLOR),
-                        ),
-                        (true, false, _) => (
-                            Some(
-                                theme
-                                    .color(tokens::DATE_SELECTED_CONTAINER_COLOR)
-                                    .opacity(disabled_alpha),
-                            ),
-                            theme
-                                .color(tokens::DATE_SELECTED_LABEL_TEXT_COLOR)
-                                .opacity(disabled_alpha),
-                        ),
-                        (false, true, true) => {
-                            (None, theme.color(tokens::DATE_TODAY_LABEL_TEXT_COLOR))
-                        }
-                        (false, true, false) => {
-                            (None, theme.color(tokens::DATE_UNSELECTED_LABEL_TEXT_COLOR))
-                        }
-                        (false, false, _) => (
-                            None,
-                            theme
-                                .color(tokens::DATE_UNSELECTED_LABEL_TEXT_COLOR)
-                                .opacity(disabled_alpha),
-                        ),
-                    };
-                    let group = format!("date-picker-day-{}", day.date.day());
-                    let circle = div()
-                        .absolute()
-                        .inset_0()
-                        .when_some(container, |this, container| this.bg(container))
-                        .when(day.today && !day.selected, |this| {
-                            this.border(dp(tokens::DATE_TODAY_CONTAINER_OUTLINE_WIDTH))
-                                .border_color(
-                                    theme.color(tokens::DATE_TODAY_CONTAINER_OUTLINE_COLOR),
-                                )
-                        });
-                    let outset = dp(focus_ring::OUTWARD_OFFSET) + dp(focus_ring::WIDTH);
-                    let label = if day.today {
-                        format!("Today, {}", long_date(day.date))
-                    } else {
-                        long_date(day.date)
-                    };
-                    let mut cell = cell
-                        .group(group.clone())
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .justify_center()
-                        .size(dp(CELL_SIZE))
-                        .aria_label(label)
-                        .child(
-                            div()
-                                .relative()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .w(dp(tokens::DATE_CONTAINER_WIDTH))
-                                .h(dp(tokens::DATE_CONTAINER_HEIGHT))
-                                .text_color(content)
-                                .child(Shaped::new(
-                                    circle,
-                                    theme.clone(),
-                                    tokens::DATE_CONTAINER_SHAPE,
-                                ))
-                                // 状態レイヤーは容器の上に文字の色を重ねる (Compose の Surface の ripple は内容の色を使う)。
-                                // group_active は id を持つ要素にしか付けられないため、容器とは別の層にする。
-                                // gpui は group_active を group_hover の後に当てるので、押している間は押下の色だけになる。
-                                // 日付の容器の形 (CornerFull) は円なので rounded_full で同じ形になる
-                                .when(day.enabled, |this| {
-                                    this.child(
-                                        div()
-                                            .id("state-layer")
-                                            .absolute()
-                                            .inset_0()
-                                            .rounded_full()
-                                            .when(day.focus_visible, |this| {
-                                                this.bg(content
-                                                    .opacity(state::FOCUS_STATE_LAYER_OPACITY))
-                                            })
-                                            .group_hover(group.clone(), |style| {
-                                                style.bg(content
-                                                    .opacity(state::HOVER_STATE_LAYER_OPACITY))
-                                            })
-                                            .group_active(group.clone(), |style| {
-                                                style.bg(content
-                                                    .opacity(state::PRESSED_STATE_LAYER_OPACITY))
-                                            }),
-                                    )
-                                })
-                                .child(div().relative().child(day.date.day().to_string()))
-                                .when(day.focus_visible, |this| {
-                                    this.child(
-                                        Shaped::new(
-                                            div()
-                                                .absolute()
-                                                .top(-outset)
-                                                .left(-outset)
-                                                .right(-outset)
-                                                .bottom(-outset)
-                                                .border(dp(focus_ring::WIDTH))
-                                                .border_color(theme.color(focus_ring::COLOR)),
-                                            theme.clone(),
-                                            ShapeKey::CornerFull,
-                                        )
-                                        .outset(outset),
-                                    )
-                                }),
-                        );
-                    cell.text_style().refine(&day_font);
-                    cell
-                }
-            })
             .aria_label(month_text);
         if let Some(on_change) = self.on_change.clone() {
             calendar =
@@ -1022,7 +1038,7 @@ impl RenderOnce for DatePicker {
                 .child(date_input_field(
                     DateInputField {
                         id: (self.id.clone(), "input").into(),
-                        label: "Date",
+                        label: "Date".into(),
                         selected,
                         years: years.clone(),
                         validate: Rc::new(move |digits| {
@@ -1030,6 +1046,8 @@ impl RenderOnce for DatePicker {
                         }),
                         on_change,
                         autofocus: true,
+                        trailing: None,
+                        bottom_padding: true,
                         theme: theme.clone(),
                     },
                     window,
