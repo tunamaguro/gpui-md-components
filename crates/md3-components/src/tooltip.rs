@@ -40,11 +40,11 @@ pub enum TooltipVariant {
 /// 表示中のツールチップにマウスを動かしても表示を続け、Escape で閉じる。
 /// テーマの密度 ([`ThemeSettings::density`](md3_theme::ThemeSettings::density)) は反映しない
 ///
-/// この crate の部品には [`Tooltip::trigger`] で付け、部品のテーマで描く。
+/// [`TooltipTarget`] を実装した部品には [`Tooltip::trigger`] で付ける。この crate の部品は、部品のテーマで描く。
 /// それ以外の要素には [`Tooltip::attach`] で付ける。
 ///
 /// 支援技術には、文字列をトリガーの説明として公開する。見出しを持つ場合は、見出しと本文を改行でつないだ文字列にする。
-/// 部品の名前を `aria_label` (IconButton と IconToggleButton は `label`) で与えた場合、文字列がその名前と同じなら、
+/// この crate の部品に付け、部品の名前を `aria_label` (IconButton と IconToggleButton は `label`) で与えた場合、文字列がその名前と同じなら、
 /// 重ねて読まれないよう説明にしない。子のテキストから決まる名前とは比べないため、子と同じ文字列を渡さないこと。
 /// ツールチップはフォーカスを受け取らないため、押せる要素は持てない。アクションを持つ Rich のツールチップには
 /// `RichTooltip` (feature `icon-button`) を使う
@@ -96,7 +96,7 @@ impl Tooltip {
     ///
     /// `focus_handle` は `trigger` が `track_focus` に渡したフォーカスにすること。
     /// `trigger` の子の最後に、レイアウトに影響しない要素を加え、文字列を `trigger` の説明として支援技術に公開する。
-    /// `trigger` に付けた説明は置き換わる。名前は `trigger` の側で与えること。
+    /// `trigger` に付けた説明は置き換わる。名前と説明を支援技術に届けるには、`trigger` の側で role と名前を与えること。
     /// `trigger` 1 つに付けるツールチップは 1 つまでにすること
     pub fn attach<E: StatefulInteractiveElement + ParentElement>(
         self,
