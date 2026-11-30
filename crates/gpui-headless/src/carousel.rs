@@ -187,7 +187,6 @@ fn settle_index(
 /// 支援技術からの項目の Click で、項目の番号を伝える。
 ///
 /// 支援技術には、カルーセルが role `group` として、項目が role `group` と項目の位置・数として公開される。
-/// 公開する項目は、[`Carousel::item`] で作る項目 (カルーセルの範囲に見える項目と操作する対象の項目) に限る。
 /// カルーセルと項目のアクセシブルな名前は `aria_label` で与えること
 #[derive(IntoElement)]
 pub struct Carousel {
@@ -239,8 +238,7 @@ impl Carousel {
 
     /// 項目の要素を作る
     ///
-    /// `build` は項目の状態と、大きさ・位置・操作を設定済みの要素を受け取り、内容と見た目を付けて返す。
-    /// 描画のたびに、カルーセルの範囲に一部でも見える項目と、操作する対象の項目についてだけ呼ぶ
+    /// `build` は項目の状態と、大きさ・位置・操作を設定済みの要素を受け取り、内容と見た目を付けて返す
     pub fn item(
         mut self,
         build: impl Fn(CarouselItem, Stateful<Div>, &mut Window, &mut App) -> Stateful<Div> + 'static,
@@ -385,6 +383,7 @@ impl RenderOnce for Carousel {
             }
         };
 
+        let count = self.item_count;
         let track = Track {
             state: state.clone(),
             offset: target,
@@ -416,6 +415,7 @@ impl RenderOnce for Carousel {
             .on_scroll(on_scroll)
             .overflow_hidden()
             .child(track)
+            .a11y_info(move |node: &mut accesskit::Node| node.set_size_of_set(count))
     }
 }
 
@@ -542,13 +542,6 @@ impl Element for Track {
                         before.offset + (after.offset - before.offset) * progress,
                     )
                 };
-                let origin = bounds.origin + point(px(center - item_width / 2.0), px(0.0));
-                let mask = Bounds::new(origin, size(px(item_width), bounds.size.height));
-                // カルーセルの範囲に見えない項目は作らない。キーで操作する対象の項目は、フォーカスの表示と
-                // 支援技術の active descendant のために作る
-                if mask.intersect(&bounds).is_empty() && index != active {
-                    continue;
-                }
                 let info = CarouselItem {
                     index,
                     size: size(px(item_width), bounds.size.height),
@@ -563,7 +556,9 @@ impl Element for Track {
                     AvailableSpace::Definite(bounds.size.height),
                 );
                 element.layout_as_root(available, window, cx);
+                let origin = bounds.origin + point(px(center - item_width / 2.0), px(0.0));
                 // 内容が大きさより広がっても、ほかの項目に重ならないよう項目の大きさで切り抜く
+                let mask = Bounds::new(origin, info.size);
                 window.with_content_mask(Some(ContentMask { bounds: mask }), |window| {
                     element.prepaint_at(origin, window, cx)
                 });
@@ -596,7 +591,6 @@ impl Element for Track {
 impl Track {
     fn render_item(&self, info: CarouselItem, window: &mut Window, cx: &mut App) -> impl Element {
         let index = info.index;
-        let count = self.item_count;
         let state = self.state.clone();
         let focus = self.focus.clone();
         let element = div()
@@ -634,10 +628,9 @@ impl Track {
             Some(build) => build(info, element, window, cx),
             None => element,
         };
-        element.a11y_info(move |node: &mut accesskit::Node| {
-            node.set_position_in_set(index + 1);
-            node.set_size_of_set(count);
-        })
+        element
+            // AccessKit は位置を 0 始まりで受け取り、総数は祖先 (カルーセル) のノードから探す
+            .a11y_info(move |node: &mut accesskit::Node| node.set_position_in_set(index))
     }
 }
 
@@ -737,21 +730,13 @@ mod tests {
         (view, cx)
     }
 
-    /// 直前の描画で作った項目 `index` の状態と位置。作らなかった項目は `None`
-    fn drawn(
-        view: &Entity<CarouselView>,
-        cx: &mut VisualTestContext,
-        index: usize,
-    ) -> Option<(CarouselItem, Bounds<Pixels>)> {
-        view.read_with(cx, |view, _| view.items.borrow().get(&index).copied())
-    }
-
     fn item(
         view: &Entity<CarouselView>,
         cx: &mut VisualTestContext,
         index: usize,
     ) -> (CarouselItem, Bounds<Pixels>) {
-        drawn(view, cx, index).expect("項目が描かれていること")
+        view.read_with(cx, |view, _| view.items.borrow().get(&index).copied())
+            .expect("項目が描かれていること")
     }
 
     fn left(view: &Entity<CarouselView>, cx: &mut VisualTestContext, index: usize) -> f32 {
@@ -785,66 +770,6 @@ mod tests {
         cx.run_until_parked();
     }
 
-    /// 項目 `index` (10 個のうち) の要素が支援技術に書き出すノード
-    fn item_node(cx: &mut TestAppContext, index: usize, on_click: bool) -> accesskit::Node {
-        let window = cx.add_empty_window();
-        window.update(|window, cx| {
-            let focus = cx.focus_handle();
-            let state = cx.new(|_| State {
-                focus: focus.clone(),
-                target: 0.0,
-                animate: false,
-                presented: 0.0,
-                snapped: Some(0),
-                active: 0,
-                layout: None,
-                gesture_start: None,
-                settle: None,
-            });
-            let track = Track {
-                state,
-                offset: 0.0,
-                item_count: 10,
-                item_spacing: px(8.),
-                keylines: Rc::new(|_, _| KeylineList::default()),
-                item: None,
-                on_click: on_click
-                    .then(|| Rc::new(|_: &usize, _: &mut Window, _: &mut App| {}) as Rc<ClickFn>),
-                focus,
-                focus_visible: false,
-            };
-            let info = CarouselItem {
-                index,
-                size: size(px(100.), px(200.)),
-                min_size: px(40.),
-                max_size: px(186.),
-                active: false,
-                focus_visible: false,
-            };
-            let element = track.render_item(info, window, cx);
-            let mut node = accesskit::Node::new(element.a11y_role().expect("role を持つこと"));
-            element.write_a11y_info(&mut node);
-            node
-        })
-    }
-
-    #[gpui::test]
-    fn 項目は位置と数と支援技術からの操作を公開する(cx: &mut TestAppContext) {
-        let node = item_node(cx, 2, true);
-        assert_eq!(node.role(), accesskit::Role::Group);
-        assert_eq!(node.position_in_set(), Some(3));
-        assert_eq!(node.size_of_set(), Some(10));
-        assert!(node.supports_action(accesskit::Action::Focus));
-        assert!(node.supports_action(accesskit::Action::Click));
-        let node = item_node(cx, 0, false);
-        assert_eq!(node.position_in_set(), Some(1));
-        assert!(node.supports_action(accesskit::Action::Focus));
-        assert!(
-            !node.supports_action(accesskit::Action::Click),
-            "押したときのハンドラが無ければクリック操作を公開しないこと"
-        );
-    }
-
     #[gpui::test]
     fn 最初の項目を大きく描き後ろを小さくする(cx: &mut TestAppContext) {
         let (view, cx) = setup(cx, |_| {});
@@ -855,8 +780,8 @@ mod tests {
         let right = left(&view, cx, 2) + sizes[2];
         assert!((right - 360.).abs() < 0.01, "{right}");
         assert!(
-            drawn(&view, cx, 3).is_none(),
-            "カルーセルの外に置く 4 つ目より後は作らないこと"
+            left(&view, cx, 3) >= 360.,
+            "4 つ目より後はカルーセルの外に置くこと"
         );
         let (info, _) = item(&view, cx, 0);
         assert_eq!(info.size, size(px(sizes[0]), px(200.)));
@@ -872,11 +797,7 @@ mod tests {
         assert!(item(&view, cx, 0).0.focus_visible);
         cx.simulate_keystrokes("right");
         assert_eq!(active(&view, cx), Some(1));
-        assert!(item(&view, cx, 1).0.focus_visible);
-        assert!(
-            drawn(&view, cx, 0).is_none_or(|(info, _)| !info.focus_visible),
-            "前の項目のフォーカスの表示を消すこと"
-        );
+        assert!(item(&view, cx, 1).0.focus_visible && !item(&view, cx, 0).0.focus_visible);
         assert_eq!(left(&view, cx, 1), 0.);
         assert_eq!(width(&view, cx, 1), large);
         cx.simulate_keystrokes("end");
@@ -1063,13 +984,7 @@ mod tests {
         });
         cx.run_until_parked();
         assert_eq!(left(&view, cx, 2), 0.);
-        let widest = view.read_with(cx, |view, _| {
-            view.items
-                .borrow()
-                .values()
-                .map(|(_, bounds)| f32::from(bounds.size.width))
-                .fold(0., f32::max)
-        });
+        let widest = (0..10).map(|i| width(&view, cx, i)).fold(0., f32::max);
         assert_eq!(width(&view, cx, 2), widest, "止めた項目を大きく描くこと");
     }
 
@@ -1114,5 +1029,73 @@ mod tests {
             .read_with(cx, |view, _| view.node.borrow().clone())
             .expect("描画済みであること");
         assert_eq!(node.role(), accesskit::Role::Group);
+        assert_eq!(
+            node.size_of_set(),
+            Some(10),
+            "項目の総数はカルーセルのノードに書くこと"
+        );
+    }
+
+    /// 項目 `index` (10 個のうち) の要素が支援技術に書き出すノード
+    fn item_node(cx: &mut TestAppContext, index: usize, on_click: bool) -> accesskit::Node {
+        let window = cx.add_empty_window();
+        window.update(|window, cx| {
+            let focus = cx.focus_handle();
+            let state = cx.new(|_| State {
+                focus: focus.clone(),
+                target: 0.0,
+                animate: false,
+                presented: 0.0,
+                snapped: Some(0),
+                active: 0,
+                layout: None,
+                gesture_start: None,
+                settle: None,
+            });
+            let on_click: Option<Rc<ClickFn>> = on_click.then(|| {
+                let handler: Rc<ClickFn> = Rc::new(|_, _, _| {});
+                handler
+            });
+            let track = Track {
+                state,
+                offset: 0.0,
+                item_count: 10,
+                item_spacing: px(8.),
+                keylines: Rc::new(|_, _| KeylineList::default()),
+                item: None,
+                on_click,
+                focus,
+                focus_visible: false,
+            };
+            let info = CarouselItem {
+                index,
+                size: size(px(100.), px(200.)),
+                min_size: px(40.),
+                max_size: px(186.),
+                active: false,
+                focus_visible: false,
+            };
+            let element = track.render_item(info, window, cx);
+            let mut node = accesskit::Node::new(element.a11y_role().expect("role を持つこと"));
+            element.write_a11y_info(&mut node);
+            node
+        })
+    }
+
+    #[gpui::test]
+    fn 項目は位置と支援技術からの操作を公開する(cx: &mut TestAppContext) {
+        let node = item_node(cx, 2, true);
+        assert_eq!(node.role(), accesskit::Role::Group);
+        // AccessKit は 0 始まりの位置を受け取り、プラットフォームへ渡すときに 1 を足す
+        assert_eq!(node.position_in_set(), Some(2));
+        assert!(node.supports_action(accesskit::Action::Focus));
+        assert!(node.supports_action(accesskit::Action::Click));
+        let node = item_node(cx, 0, false);
+        assert_eq!(node.position_in_set(), Some(0));
+        assert!(node.supports_action(accesskit::Action::Focus));
+        assert!(
+            !node.supports_action(accesskit::Action::Click),
+            "押したときのハンドラが無ければクリック操作を公開しないこと"
+        );
     }
 }
