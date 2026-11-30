@@ -255,6 +255,8 @@ pub use navigation_drawer::{ModalNavigationDrawer, NavigationDrawer, NavigationD
     not(feature = "dialog")
 ))]
 pub use gpui_headless::dialog::DismissReason;
+#[cfg(feature = "slider")]
+pub use gpui_headless::slider::SliderOrientation;
 #[cfg(feature = "navigation-rail")]
 pub use navigation_rail::{NavigationRail, NavigationRailArrangement, NavigationRailItem};
 #[cfg(any(feature = "loading-indicator", feature = "progress-indicator"))]

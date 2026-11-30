@@ -26,7 +26,7 @@ use gpui::{
     prelude::FluentBuilder, relative, size,
 };
 use gpui_headless::range_slider::{RangeSlider as HeadlessRangeSlider, RangeSliderThumb};
-use gpui_headless::slider::Slider as HeadlessSlider;
+use gpui_headless::slider::{Slider as HeadlessSlider, SliderOrientation};
 
 use crate::shape::Shaped;
 use crate::util;
@@ -94,12 +94,14 @@ impl SliderSize {
 /// - Home で最小の値、End で最大の値にする
 /// - 支援技術からの増減と値の設定
 ///
-/// 支援技術には role `slider` と、値・最小・最大・段階・横向きとして公開され、
+/// 支援技術には role `slider` と、値・最小・最大・段階・向きとして公開され、
 /// [`Slider::aria_label`] がアクセシブルな名前になる。ラベルは表示しないため、名前は必ず [`Slider::aria_label`] で与えること
 ///
-/// トラックの左端が最小の値、右端が最大の値を表し、つまみの位置で値を示す。
-/// 有効な部分として色を付ける範囲は [`Slider::variant`] で、トラックとつまみの大きさは [`Slider::size`] で選ぶ。
-/// [`Styled`] で指定したスタイルはスライダーの箱に付く。既定では親の幅いっぱいに広がり、高さはつまみと同じ。
+/// トラックの一方の端が最小の値、もう一方の端が最大の値を表し、つまみの位置で値を示す。
+/// 向きと最小の値を置く端は [`Slider::orientation`] で、有効な部分として色を付ける範囲は [`Slider::variant`] で、
+/// トラックとつまみの大きさは [`Slider::size`] で選ぶ。
+/// [`Styled`] で指定したスタイルはスライダーの箱に付く。既定では、横向きなら親の幅いっぱいに広がり高さはつまみと同じ、
+/// 縦向きなら親の高さいっぱいに広がり幅はつまみの長さと同じ。
 /// フォーカスリングはつまみの外側に、箱からはみ出して描く
 #[derive(IntoElement)]
 pub struct Slider {
@@ -109,6 +111,7 @@ pub struct Slider {
     steps: usize,
     variant: SliderVariant,
     size: SliderSize,
+    orientation: SliderOrientation,
     icon: Option<StyledIcon>,
     on_change: Option<ChangeHandler>,
     aria_label: Option<SharedString>,
@@ -132,6 +135,7 @@ impl Slider {
             steps: 0,
             variant: SliderVariant::default(),
             size: SliderSize::default(),
+            orientation: SliderOrientation::Horizontal,
             icon: None,
             on_change: None,
             aria_label: None,
@@ -151,7 +155,7 @@ impl Slider {
     /// 範囲の両端の間に、等間隔に `steps` 個の選べる値を置く。既定の 0 では範囲のどの値も選べる
     ///
     /// 選べる値は両端と合わせて `steps + 2` 個になり、トラックの上に目盛りを描く。
-    /// 段階がある間、スライダーの幅は少なくとも、つまみの幅 (4dp) とトラックの角丸の半径の 4 倍の和
+    /// 段階がある間、スライダーの長さ (横向きでは幅、縦向きでは高さ) は少なくとも、つまみの幅 (4dp) とトラックの角丸の半径の 4 倍の和
     /// ([`SliderSize::XSmall`] で 36dp、[`SliderSize::XLarge`] で 116dp) になる
     pub fn steps(mut self, steps: usize) -> Self {
         self.steps = steps;
@@ -170,10 +174,20 @@ impl Slider {
         self
     }
 
-    /// トラックの左端寄りに `icon` を描く。値を示すアイコン (音量など) に使う
+    /// 向きと最小の値を置く端を設定する。既定は [`SliderOrientation::Horizontal`]
+    ///
+    /// 縦向きではトラックを縦に描き、つまみは横に長くなる。押した位置は上下の位置で値に対応させる。
+    /// キーの操作は向きによらず同じ
+    pub fn orientation(mut self, orientation: SliderOrientation) -> Self {
+        self.orientation = orientation;
+        self
+    }
+
+    /// トラックの最小の値の端寄りに `icon` を描く。値を示すアイコン (音量など) に使う
     ///
     /// 大きさが [`SliderSize::Medium`] 以上で、種類が [`SliderVariant::Standard`] のときだけ描く。
-    /// 有効な部分に収まる間はその左端に、収まらなければ無効な部分の左端に描き、どちらにも収まらなければ描かない。
+    /// 有効な部分に収まる間はその最小の値の側の端に、収まらなければ無効な部分の最小の値の側の端に描き、
+    /// どちらにも収まらなければ描かない。アイコンは向きによらず正立で描く。
     /// 装飾として描き、支援技術には公開しない
     pub fn icon(mut self, icon: impl Into<StyledIcon>) -> Self {
         self.icon = Some(icon.into());
@@ -287,10 +301,12 @@ impl RenderOnce for Slider {
             SliderVariant::Centered => TrackKind::Centered,
         };
         let thumb_width = dp(tokens::HANDLE_WIDTH);
+        let orientation = self.orientation;
         let thumb = thumb(
             &theme,
             &colors,
             dimensions,
+            orientation,
             fraction,
             steps,
             focus_visible,
@@ -311,20 +327,36 @@ impl RenderOnce for Slider {
             // 段階の値の位置は、つまみと目盛りと同じく角丸の内側の範囲に置く (`value_inset`)
             .step_inset(dp(dimensions.track_corner))
             .disabled(self.disabled)
+            .orientation(orientation)
             .track_focus(&focus_handle)
             .when_some(self.aria_label, |this, label| this.aria_label(label))
             .when_some(self.on_change, |this, on_change| this.on_change(on_change))
             .group(GROUP)
             .relative()
-            .w_full()
-            // 段階の値の位置を寄せる範囲 (つまみの幅と両端の角丸の内側) に、両端の角丸の和と同じ幅を残す
-            .when(steps > 0, |this| {
-                this.min_w(dp(tokens::HANDLE_WIDTH) + dp(dimensions.track_corner) * 4.0)
-            })
-            .h(dp(dimensions.handle_height));
+            .map(|this| {
+                // 段階の値の位置を寄せる範囲 (つまみの幅と両端の角丸の内側) に、両端の角丸の和と同じ長さを残す
+                let min_length = dp(tokens::HANDLE_WIDTH) + dp(dimensions.track_corner) * 4.0;
+                if orientation.is_vertical() {
+                    this.h_full()
+                        .when(steps > 0, |this| this.min_h(min_length))
+                        .w(dp(dimensions.handle_height))
+                } else {
+                    this.w_full()
+                        .when(steps > 0, |this| this.min_w(min_length))
+                        .h(dp(dimensions.handle_height))
+                }
+            });
         slider.style().refine(&self.style);
         slider
-            .child(track(kind, dimensions, icon, fraction, steps, colors))
+            .child(track(
+                kind,
+                dimensions,
+                orientation,
+                icon,
+                fraction,
+                steps,
+                colors,
+            ))
             .child(thumb)
     }
 }
@@ -371,15 +403,21 @@ fn narrow_inset() -> Pixels {
 
 /// 割合 `fraction` の位置に置いたつまみ。`focus_visible` ならフォーカスリングを描いて細くする。
 /// `narrow_on_press` なら、スライダー (group [`GROUP`]) が押されている間も細くする
+#[expect(
+    clippy::too_many_arguments,
+    reason = "つまみの描き方を決める値をそれぞれ渡す。Slider と RangeSlider からだけ呼ぶ"
+)]
 fn thumb(
     theme: &SharedTheme,
     colors: &Colors,
     dimensions: SliderSizeTokens,
+    orientation: SliderOrientation,
     fraction: f32,
     steps: usize,
     focus_visible: bool,
     narrow_on_press: bool,
 ) -> Div {
+    let vertical = orientation.is_vertical();
     let thumb_width = dp(tokens::HANDLE_WIDTH);
     let handle_height = dp(dimensions.handle_height);
     let inset = value_inset(dimensions, fraction, steps);
@@ -390,9 +428,21 @@ fn thumb(
         .id("handle")
         .size_full()
         .cursor_pointer()
-        .when(focus_visible, |this| this.px(narrow_inset()))
+        .when(focus_visible, |this| {
+            if vertical {
+                this.py(narrow_inset())
+            } else {
+                this.px(narrow_inset())
+            }
+        })
         .when(narrow_on_press, |this| {
-            this.group_active(GROUP, |style| style.px(narrow_inset()))
+            this.group_active(GROUP, move |style| {
+                if vertical {
+                    style.py(narrow_inset())
+                } else {
+                    style.px(narrow_inset())
+                }
+            })
         })
         .child(Shaped::new(
             div().size_full().bg(colors.thumb),
@@ -416,15 +466,32 @@ fn thumb(
                 .outset(outset),
             )
         });
-    div()
-        .absolute()
-        .top(relative(0.5))
-        .mt(-handle_height / 2.0)
-        .left(relative(fraction))
-        .ml(inset * (1.0 - 2.0 * fraction) - thumb_width / 2.0)
-        .w(thumb_width)
-        .h(handle_height)
-        .child(handle)
+    // 最小の値の端からの割合
+    let along = if orientation == SliderOrientation::BottomToTop {
+        1.0 - fraction
+    } else {
+        fraction
+    };
+    let offset = inset * (1.0 - 2.0 * along) - thumb_width / 2.0;
+    let thumb = div().absolute();
+    if vertical {
+        thumb
+            .left(relative(0.5))
+            .ml(-handle_height / 2.0)
+            .top(relative(along))
+            .mt(offset)
+            .w(handle_height)
+            .h(thumb_width)
+    } else {
+        thumb
+            .top(relative(0.5))
+            .mt(-handle_height / 2.0)
+            .left(relative(along))
+            .ml(offset)
+            .w(thumb_width)
+            .h(handle_height)
+    }
+    .child(handle)
 }
 
 /// トラックの、有効な部分の範囲の決め方
@@ -445,6 +512,7 @@ enum TrackKind {
 fn track(
     kind: TrackKind,
     dimensions: SliderSizeTokens,
+    orientation: SliderOrientation,
     icon: Option<StyledIcon>,
     fraction: f32,
     steps: usize,
@@ -468,7 +536,35 @@ fn track(
     };
     canvas(
         |_, _, _| {},
-        move |bounds, _, window, cx| {
+        move |actual, _, window, cx| {
+            // 縦向きでも、最小の値の端を左に置いた横向きの座標で求め、描く直前に縦向きの位置に置き換える。
+            // 上から下へ伸びる向きでは縦と横を入れ替え、下から上へ伸びる向きではさらに上下を反転する
+            // (`drawTrack` の isVertical と、`SliderDefaults.Track` の reverseVerticalDirection での scale(1f, -1f))
+            let swap = |b: Bounds<Pixels>| {
+                Bounds::new(
+                    point(b.origin.y, b.origin.x),
+                    size(b.size.height, b.size.width),
+                )
+            };
+            let bounds = if orientation.is_vertical() {
+                swap(actual)
+            } else {
+                actual
+            };
+            let place = move |b: Bounds<Pixels>| match orientation {
+                SliderOrientation::Horizontal => b,
+                SliderOrientation::TopToBottom => swap(b),
+                SliderOrientation::BottomToTop => {
+                    let b = swap(b);
+                    Bounds::new(
+                        point(
+                            b.origin.x,
+                            actual.top() + actual.bottom() - b.origin.y - b.size.height,
+                        ),
+                        b.size,
+                    )
+                }
+            };
             // トラックはつまみの幅の半分だけ内側から始まる (`SliderImpl` の trackOffsetX)
             let left = bounds.left() + thumb_width / 2.0;
             let width = bounds.size.width - thumb_width;
@@ -484,7 +580,10 @@ fn track(
                 let diameter = dp(tokens::STOP_INDICATOR_SIZE);
                 window.paint_quad(
                     fill(
-                        Bounds::centered_at(point(left + x, center_y), size(diameter, diameter)),
+                        place(Bounds::centered_at(
+                            point(left + x, center_y),
+                            size(diameter, diameter),
+                        )),
                         color,
                     )
                     .corner_radii(diameter / 2.0),
@@ -533,12 +632,27 @@ fn track(
                          window: &mut Window| {
                 let scale = ((to - from) / (start + end)).min(1.0);
                 let (start, end) = (start * scale, end * scale);
-                window.paint_quad(fill(rect(from, to), color).corner_radii(Corners {
-                    top_left: start,
-                    top_right: end,
-                    bottom_right: end,
-                    bottom_left: start,
-                }));
+                let corners = match orientation {
+                    SliderOrientation::Horizontal => Corners {
+                        top_left: start,
+                        top_right: end,
+                        bottom_right: end,
+                        bottom_left: start,
+                    },
+                    SliderOrientation::TopToBottom => Corners {
+                        top_left: start,
+                        top_right: start,
+                        bottom_right: end,
+                        bottom_left: end,
+                    },
+                    SliderOrientation::BottomToTop => Corners {
+                        top_left: end,
+                        top_right: end,
+                        bottom_right: start,
+                        bottom_left: start,
+                    },
+                };
+                window.paint_quad(fill(place(rect(from, to)), color).corner_radii(corners));
             };
 
             // 中央から伸びるトラックと範囲のトラックの、左にある無効な部分
@@ -632,10 +746,10 @@ fn track(
                 let mut hasher = DefaultHasher::new();
                 data.hash(&mut hasher);
                 let path = SharedString::from(format!("__binary_svg__{}", hasher.finish()));
-                let bounds = Bounds::new(
+                let bounds = place(Bounds::new(
                     point(left + x, center_y - icon_size / 2.0),
                     size(icon_size, icon_size),
-                );
+                ));
                 // 同梱のアイコンの SVG は読めるため、描けなかった場合はアイコンを省くだけにする
                 window
                     .paint_svg(
@@ -861,6 +975,7 @@ impl RenderOnce for RangeSlider {
                     &thumb_theme,
                     &thumb_colors,
                     dimensions,
+                    SliderOrientation::Horizontal,
                     fraction,
                     steps,
                     focus_visible,
@@ -881,6 +996,7 @@ impl RenderOnce for RangeSlider {
                 start: low_fraction,
             },
             dimensions,
+            SliderOrientation::Horizontal,
             None,
             high_fraction,
             steps,
@@ -920,18 +1036,25 @@ mod tests {
         size: SliderSize,
         icon: Option<StyledIcon>,
         disabled: bool,
+        orientation: SliderOrientation,
         changes: Rc<RefCell<Vec<f32>>>,
     }
 
     impl Render for SliderView {
         fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
             let changes = self.changes.clone();
-            div().flex().flex_col().w(px(WIDTH)).child(
+            let container = if self.orientation.is_vertical() {
+                div().h(px(WIDTH))
+            } else {
+                div().flex().flex_col().w(px(WIDTH))
+            };
+            container.child(
                 Slider::new("slider", self.value)
                     .range(self.range.clone())
                     .steps(self.steps)
                     .variant(self.variant)
                     .size(self.size)
+                    .orientation(self.orientation)
                     .when_some(self.icon, |this, icon| this.icon(icon))
                     .disabled(self.disabled)
                     .aria_label("Volume")
@@ -957,6 +1080,7 @@ mod tests {
                 size: SliderSize::XSmall,
                 icon: None,
                 disabled,
+                orientation: SliderOrientation::Horizontal,
                 changes: Rc::default(),
             }
         });
@@ -1018,6 +1142,55 @@ mod tests {
                 ((392.0, 20.0, 4.0, 4.0), (2.0, 2.0), primary),
             ]
         );
+    }
+
+    /// 縦向きのスライダーは、横向きのトラックとつまみの縦と横を入れ替えて描く。
+    /// 下から上へ伸びる向きでは、さらに上下を反転し、最小の値の側の角丸を下に付ける
+    #[gpui::test]
+    fn 縦向きではトラックとつまみを縦に描き向きに応じて上下を反転する(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = add_slider(cx, 0.5, 0, false);
+        let primary: gpui::Background = color(cx, ColorRole::Primary).into();
+        let container: gpui::Background = color(cx, ColorRole::SecondaryContainer).into();
+        let by_y = |cx: &mut VisualTestContext| {
+            let mut fills = fills(cx);
+            fills.sort_by(|a, b| a.0.1.total_cmp(&b.0.1));
+            fills
+        };
+        view.update(cx, |view, cx| {
+            view.orientation = SliderOrientation::TopToBottom;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            by_y(cx),
+            vec![
+                ((14.0, 2.0, 16.0, 192.0), (8.0, 8.0), primary),
+                ((0.0, 200.0, 44.0, 4.0), (2.0, 2.0), primary),
+                ((14.0, 210.0, 16.0, 192.0), (2.0, 2.0), container),
+                ((20.0, 392.0, 4.0, 4.0), (2.0, 2.0), primary),
+            ]
+        );
+        view.update(cx, |view, cx| {
+            view.value = 0.25;
+            view.orientation = SliderOrientation::BottomToTop;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            by_y(cx),
+            vec![
+                ((14.0, 2.0, 16.0, 292.0), (8.0, 8.0), container),
+                ((20.0, 8.0, 4.0, 4.0), (2.0, 2.0), primary),
+                ((0.0, 300.0, 44.0, 4.0), (2.0, 2.0), primary),
+                ((14.0, 310.0, 16.0, 92.0), (2.0, 2.0), primary),
+            ]
+        );
+        // トラックの下端から 75% の位置
+        cx.simulate_click(point(px(22.), px(102.)), Modifiers::none());
+        let changes = view.read_with(cx, |view, _| view.changes.clone());
+        assert_eq!(*changes.borrow(), vec![0.75]);
     }
 
     /// 期待値は Material Web の `md.comp.slider.medium` と `md.comp.slider.large` のトークン。

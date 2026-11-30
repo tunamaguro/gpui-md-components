@@ -6,8 +6,8 @@ use std::{cell::Cell, ops::RangeInclusive, rc::Rc};
 use gpui::{
     AnyElement, App, Bounds, Div, ElementId, FocusHandle, InteractiveElement, Interactivity,
     IntoElement, MouseButton, ParentElement, Pixels, Point, RenderOnce, SharedString, Stateful,
-    StatefulInteractiveElement, StyleRefinement, Styled, Window, accesskit, div,
-    prelude::FluentBuilder, px,
+    StatefulInteractiveElement, StyleRefinement, Styled, Window, accesskit, div, point,
+    prelude::FluentBuilder, px, size,
 };
 
 use crate::{
@@ -162,7 +162,8 @@ impl Scale {
 /// 値は呼び出し側が持ち、[`Slider::new`] に毎回渡す。部品自身は値を変えない。
 /// 次の操作で、[`Slider::on_change`] のハンドラに新しい値を求める
 ///
-/// - マウスの左ボタンを押した位置の値。押したまま動かすと、ボタンを離すまで部品の外でも位置を追う。
+/// - マウスの左ボタンを押した位置の値 (縦向きでは [`Slider::orientation`] に従い上下の位置で決める)。
+///   押したまま動かすと、ボタンを離すまで部品の外でも位置を追う。
 ///   値を変えられる部品は、左ボタンの押下を親に伝えない
 /// - フォーカス中の右と上の矢印キーで 1 段階増やし、左と下の矢印キーで 1 段階減らす。
 ///   段階が無ければ範囲の 1% だけ増減する
@@ -174,7 +175,7 @@ impl Scale {
 /// 求める値は範囲に収め、段階があれば、範囲の始まりから段階ごとの値と範囲の終わりのうち最も近い値にする。
 /// 今の値と同じになる場合は求めない
 ///
-/// 支援技術には role `slider` と、値・最小・最大・段階・横向きとして公開される。
+/// 支援技術には role `slider` と、値・最小・最大・段階・向きとして公開される。
 /// アクセシブルな名前は `aria_label` で与えること。子の内容は名前にならない。
 /// 見た目は [`Styled`] と [`InteractiveElement`] で呼び出し側が付ける
 #[derive(IntoElement)]
@@ -190,6 +191,45 @@ pub struct Slider {
     provided_focus_handle: Option<FocusHandle>,
     availability: Availability,
     group: Option<SharedString>,
+    orientation: SliderOrientation,
+}
+
+/// スライダーの向きと、最小の値を置く端
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SliderOrientation {
+    /// 横向きで、左端が最小の値
+    #[default]
+    Horizontal,
+    /// 縦向きで、上端が最小の値
+    TopToBottom,
+    /// 縦向きで、下端が最小の値
+    BottomToTop,
+}
+
+impl SliderOrientation {
+    /// 縦向きか
+    pub fn is_vertical(self) -> bool {
+        self != SliderOrientation::Horizontal
+    }
+
+    /// `bounds` の中の位置 `position` を、最小の値の端を左に置いた横向きの範囲と位置に置き換える
+    pub(crate) fn to_horizontal(
+        self,
+        bounds: Bounds<Pixels>,
+        position: Point<Pixels>,
+    ) -> (Bounds<Pixels>, Pixels) {
+        let swapped = Bounds::new(
+            point(bounds.top(), bounds.left()),
+            size(bounds.size.height, bounds.size.width),
+        );
+        match self {
+            SliderOrientation::Horizontal => (bounds, position.x),
+            SliderOrientation::TopToBottom => (swapped, position.y),
+            SliderOrientation::BottomToTop => {
+                (swapped, bounds.top() + bounds.bottom() - position.y)
+            }
+        }
+    }
 }
 
 impl Slider {
@@ -212,6 +252,7 @@ impl Slider {
             provided_focus_handle: None,
             availability: Availability::Enabled,
             group: None,
+            orientation: SliderOrientation::Horizontal,
         }
     }
 
@@ -301,6 +342,15 @@ impl Slider {
         self
     }
 
+    /// スライダーの向きと、最小の値を置く端を `orientation` にする。既定は [`SliderOrientation::Horizontal`]
+    ///
+    /// [`Slider::track_inset`] と [`Slider::step_inset`] は、縦向きでは上下の端からの距離になる。
+    /// キーの操作は向きによらない
+    pub fn orientation(mut self, orientation: SliderOrientation) -> Self {
+        self.orientation = orientation;
+        self
+    }
+
     fn focus_handle(&self, window: &mut Window, cx: &mut App) -> FocusHandle {
         self.provided_focus_handle.clone().unwrap_or_else(|| {
             window
@@ -338,7 +388,9 @@ impl RenderOnce for Slider {
         let bounds = Rc::new(Cell::new(None));
         let inset = self.track_inset;
         let step_inset = self.step_inset;
-        let value_at = move |bounds: Bounds<Pixels>, x: Pixels| {
+        let orientation = self.orientation;
+        let value_at = move |bounds: Bounds<Pixels>, position: Point<Pixels>| {
+            let (bounds, x) = orientation.to_horizontal(bounds, position);
             scale.snap(scale.value_at(bounds, inset, step_inset, x, scale.start..=scale.end, &[]))
         };
 
@@ -351,7 +403,11 @@ impl RenderOnce for Slider {
             .when_some(scale.step, |this, step| {
                 this.aria_numeric_value_step(f64::from(step))
             })
-            .aria_orientation(accesskit::Orientation::Horizontal)
+            .aria_orientation(if orientation.is_vertical() {
+                accesskit::Orientation::Vertical
+            } else {
+                accesskit::Orientation::Horizontal
+            })
             .when_some(self.group, |this, group| this.group(group))
             .when(disabled, |this| {
                 let focus_handle = focus_handle.clone();
@@ -383,7 +439,7 @@ impl RenderOnce for Slider {
                             return;
                         };
                         pointer.update(cx, |pointer, _| pointer.dragging = true);
-                        request(value_at(bounds, event.position.x), window, cx);
+                        request(value_at(bounds, event.position), window, cx);
                     }
                 };
                 let on_key_down = {
@@ -436,7 +492,7 @@ impl RenderOnce for Slider {
                           bounds: Bounds<Pixels>,
                           window: &mut Window,
                           cx: &mut App| {
-                        request(value_at(bounds, position.x), window, cx);
+                        request(value_at(bounds, position), window, cx);
                     },
                 ) as DragHandler
             }),
@@ -492,6 +548,7 @@ mod tests {
         parent_mouse_downs: Rc<Cell<usize>>,
         focus_handle: FocusHandle,
         node: Option<accesskit::Node>,
+        orientation: SliderOrientation,
     }
 
     impl Render for SliderView {
@@ -503,6 +560,7 @@ mod tests {
                 .availability(self.availability)
                 .track_focus(&self.focus_handle)
                 .aria_label("Volume")
+                .orientation(self.orientation)
                 .when(self.has_handler, |this| {
                     this.on_change(cx.listener(|view, value: &f32, _, cx| {
                         view.changes.borrow_mut().push(*value);
@@ -510,8 +568,13 @@ mod tests {
                         cx.notify();
                     }))
                 })
-                .w(px(WIDTH))
-                .h(px(20.))
+                .map(|this| {
+                    if self.orientation.is_vertical() {
+                        this.w(px(20.)).h(px(WIDTH))
+                    } else {
+                        this.w(px(WIDTH)).h(px(20.))
+                    }
+                })
                 .render(window, cx)
                 .into_element();
             // テスト用ウィンドウは支援技術を有効にできず a11y ツリーを組み立てないため、
@@ -545,6 +608,7 @@ mod tests {
             parent_mouse_downs: Rc::default(),
             focus_handle: cx.focus_handle(),
             node: None,
+            orientation: SliderOrientation::Horizontal,
         })
     }
 
@@ -577,6 +641,46 @@ mod tests {
     /// 部品の左端からの位置 `x` (縦は中央)
     fn at(x: f32) -> gpui::Point<Pixels> {
         point(px(x), px(10.))
+    }
+
+    #[gpui::test]
+    fn 縦向きでは上下の位置で値を求め最小の値の端は向きで決まる(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = setup(cx, 0.0, 0.0..=100.0, None);
+        update(&view, cx, |view| {
+            view.orientation = SliderOrientation::TopToBottom
+        });
+        assert_eq!(
+            node(&view, cx).orientation(),
+            Some(accesskit::Orientation::Vertical)
+        );
+        cx.simulate_click(point(px(10.), px(INSET + 50.0)), Modifiers::none());
+        update(&view, cx, |view| {
+            view.orientation = SliderOrientation::BottomToTop
+        });
+        cx.simulate_click(point(px(10.), px(INSET + 50.0)), Modifiers::none());
+        // 押したまま横に外れても、上下の位置だけで値を決める
+        cx.simulate_mouse_down(
+            point(px(10.), px(INSET)),
+            MouseButton::Left,
+            Modifiers::none(),
+        );
+        cx.simulate_mouse_move(
+            point(px(300.), px(WIDTH - INSET - 20.0)),
+            MouseButton::Left,
+            Modifiers::none(),
+        );
+        cx.simulate_mouse_up(
+            point(px(300.), px(WIDTH - INSET - 20.0)),
+            MouseButton::Left,
+            Modifiers::none(),
+        );
+        assert_eq!(changes(&view, cx), [25.0, 75.0, 100.0, 10.0]);
+        assert_eq!(
+            node(&view, cx).orientation(),
+            Some(accesskit::Orientation::Vertical)
+        );
     }
 
     #[gpui::test]
