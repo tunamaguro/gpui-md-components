@@ -297,11 +297,11 @@ impl RenderOnce for RangeSlider {
         // 段階の値とそのつまみの最小・最大の値のうち、位置が最も近い値にする。
         // 寄せないときの段階と上下限には、要求するときに合わせる (`nearest`)
         let value_at = move |bounds: Bounds<Pixels>, x: Pixels, thumb: RangeSliderThumb| {
-            let limits = match thumb {
-                RangeSliderThumb::Start => scale.start..=high,
-                RangeSliderThumb::End => low..=scale.end,
+            let (limits, fixed) = match thumb {
+                RangeSliderThumb::Start => (scale.start..=high, high),
+                RangeSliderThumb::End => (low..=scale.end, low),
             };
-            scale.value_at(bounds, inset, step_inset, x, limits, &[low, high])
+            scale.value_at(bounds, inset, step_inset, x, limits, &[fixed])
         };
 
         let thumbs = [

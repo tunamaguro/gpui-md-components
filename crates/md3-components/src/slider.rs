@@ -150,7 +150,9 @@ impl Slider {
 
     /// 範囲の両端の間に、等間隔に `steps` 個の選べる値を置く。既定の 0 では範囲のどの値も選べる
     ///
-    /// 選べる値は両端と合わせて `steps + 2` 個になり、トラックの上に目盛りを描く
+    /// 選べる値は両端と合わせて `steps + 2` 個になり、トラックの上に目盛りを描く。
+    /// 段階がある間、スライダーの幅は少なくとも、つまみの幅 (4dp) とトラックの角丸の半径の 4 倍の和
+    /// ([`SliderSize::XSmall`] で 36dp、[`SliderSize::XLarge`] で 116dp) になる
     pub fn steps(mut self, steps: usize) -> Self {
         self.steps = steps;
         self
@@ -748,7 +750,9 @@ impl RangeSlider {
 
     /// 範囲の両端の間に、等間隔に `steps` 個の選べる値を置く。既定の 0 では範囲のどの値も選べる
     ///
-    /// 選べる値は両端と合わせて `steps + 2` 個になり、トラックの上に目盛りを描く
+    /// 選べる値は両端と合わせて `steps + 2` 個になり、トラックの上に目盛りを描く。
+    /// 段階がある間、スライダーの幅は少なくとも、つまみの幅 (4dp) とトラックの角丸の半径の 4 倍の和
+    /// ([`SliderSize::XSmall`] で 36dp、[`SliderSize::XLarge`] で 116dp) になる
     pub fn steps(mut self, steps: usize) -> Self {
         self.steps = steps;
         self

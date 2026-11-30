@@ -95,7 +95,7 @@ impl Scale {
 
     /// 位置 `x` に対応する値 ([`Scale::position_of`] の逆)。
     /// 段階の値の位置を寄せるときは、`limits` の中の段階の値と `limits` の両端のうち、位置が最も近い値にする。
-    /// このとき範囲の両端の値は、`thumbs` (つまみの値) にあればつまみの位置 ([`Scale::position_of`]) で、
+    /// このとき範囲の両端の値は、`fixed_thumbs` (動かさないつまみの値) にあればそのつまみの位置 ([`Scale::position_of`]) で、
     /// 無ければほかの段階の値と同じく `step_inset` だけ内側の範囲の端 (目盛りの位置) で比べる。
     /// 寄せないときは、段階と `limits` に合わせていない値を返す
     pub(crate) fn value_at(
@@ -105,7 +105,7 @@ impl Scale {
         step_inset: Pixels,
         x: Pixels,
         limits: RangeInclusive<f32>,
-        thumbs: &[f32],
+        fixed_thumbs: &[f32],
     ) -> f32 {
         let (left, width) = (bounds.left() + inset, bounds.size.width - inset * 2.0);
         let Some((count, step)) = self.step_count(step_inset).zip(self.step) else {
@@ -141,13 +141,14 @@ impl Scale {
         .filter(|value| limits.contains(value))
         .min_by(|a, b| {
             let distance = |value: f32| {
-                let position =
-                    if (value == self.start || value == self.end) && thumbs.contains(&value) {
-                        self.position_of(bounds, inset, step_inset, value)
-                    } else {
-                        let fraction = (value - self.start) / (self.end - self.start);
-                        left + step_inset + inner * fraction
-                    };
+                let position = if (value == self.start || value == self.end)
+                    && fixed_thumbs.contains(&value)
+                {
+                    self.position_of(bounds, inset, step_inset, value)
+                } else {
+                    let fraction = (value - self.start) / (self.end - self.start);
+                    left + step_inset + inner * fraction
+                };
                 f32::from((position - x).abs())
             };
             distance(*a).total_cmp(&distance(*b))
@@ -337,14 +338,7 @@ impl RenderOnce for Slider {
         let inset = self.track_inset;
         let step_inset = self.step_inset;
         let value_at = move |bounds: Bounds<Pixels>, x: Pixels| {
-            scale.snap(scale.value_at(
-                bounds,
-                inset,
-                step_inset,
-                x,
-                scale.start..=scale.end,
-                &[value],
-            ))
+            scale.snap(scale.value_at(bounds, inset, step_inset, x, scale.start..=scale.end, &[]))
         };
 
         let inner = self
