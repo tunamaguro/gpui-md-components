@@ -18,9 +18,9 @@
 use std::time::Duration;
 
 use gpui::{
-    App, Bounds, Corners, ElementId, Entity, Hsla, IntoElement, ParentElement, PathBuilder, Pixels,
-    Refineable, RenderOnce, SharedString, StatefulInteractiveElement, StyleRefinement, Styled,
-    Window, canvas, fill, point, prelude::FluentBuilder, px,
+    App, Bounds, ContentMask, Corners, ElementId, Entity, Hsla, IntoElement, ParentElement,
+    PathBuilder, Pixels, Refineable, RenderOnce, SharedString, StatefulInteractiveElement,
+    StyleRefinement, Styled, Window, canvas, fill, point, prelude::FluentBuilder, px,
 };
 use gpui_headless::progress::{Progress as HeadlessProgress, ProgressBar};
 
@@ -40,7 +40,8 @@ use md3_theme::{SharedTheme, ThemeExt, dp, easing};
 /// 支援技術には role `progressbar` として公開され、進み具合が分かるときは割合を 0〜100 の値として公開する。
 /// フォーカスも操作も持たない。アクセシブルな名前は [`WavyProgressIndicator::aria_label`] で与えること
 ///
-/// 線の太さは大きさによらず 4dp。[`Styled`] で指定したスタイルはインジケーターの箱に付き、既定の大きさより優先する
+/// 線の太さは大きさによらず 4dp。[`Styled`] で指定したスタイルはインジケーターの箱に付き、既定の大きさより優先する。
+/// 箱の外は描かない
 ///
 /// - 直線 ([`ProgressIndicatorVariant::Linear`]) の既定の大きさは 240×10dp で、高さは波の振れ幅を含む。
 ///   波の中心は高さの中央で、波は中心から上下に (高さ - 線の太さ) / 2 ずつ振れる
@@ -49,7 +50,10 @@ use md3_theme::{SharedTheme, ThemeExt, dp, easing};
 ///
 /// - 進み具合が分かるときは、進んだ割合が 0.1 を超えて 0.95 未満の間だけ波打ち、それ以外は平らな線になる。
 ///   平らな線と波の間は 0.5 秒かけて振れ幅を変える。最初に描いたときは変えずにその形で描く
-/// - 進み具合が分からないときは、常に波打つ。直線は 2 本の線が左から右へ流れ、円は弧が伸び縮みしながら回る
+/// - 進み具合が分からないときは、常に波打つ。直線は 2 本の線が左から右へ流れ、円は弧が伸び縮みしながら回る。
+///   動きは分からなくなった時点から始める
+/// - 分からない状態から分かる状態に変わると、直線は流れている線を速めて流し終え、すぐに振れ幅を変えてから、
+///   進んだ部分と終端の点を 0.5 秒かけて伸ばす。円は回る弧を 0.3〜0.6 秒かけて進んだ割合の弧へつなぐ
 /// - 波打つ間は、波が 1 秒に 1 波長の速さで流れる。直線は右から左へ、円は反時計回りに流れる
 ///
 /// モーション低減の設定 ([`App::reduce_motion`]) では、波は流れず、振れ幅もすぐに変わる。
@@ -118,7 +122,7 @@ impl Styled for WavyProgressIndicator {
 
 /// 描画をまたいで保つ、波の動きの状態
 struct WaveState {
-    /// 波の流れと不確定の動きの周期の起点
+    /// 波の流れの起点
     epoch: web_time::Instant,
     /// 振れ幅を変え始めたときの振れ幅
     from: f32,
@@ -126,9 +130,104 @@ struct WaveState {
     to: f32,
     /// 振れ幅を変え始めた時刻
     changed_at: web_time::Instant,
+    /// 不確定の動きの周期の起点。不確定の間だけ持つ
+    cycle_start: Option<web_time::Instant>,
+    /// 直線が決定的へ切り替わるときに、残りの周期を速めて流し終える動き
+    exit: Option<Exit>,
+    /// 決定的へ切り替わった後に、不確定の形から決定的な形へつなぐ動き
+    handoff: Option<Handoff>,
+}
+
+/// 直線が決定的へ切り替わるときに、残りの周期を速めて流し終える動き
+/// (`LinearWavyProgressNode.startIndeterminateAnimation` の `handoffExitAnimationSpec`)
+#[derive(Clone, Copy)]
+struct Exit {
+    start: web_time::Instant,
+    /// 流し始めたときの、周期の始まりからの時刻
+    from: Duration,
+    /// 流す長さ
+    distance: Duration,
+    /// 2 本目の線を描くか
+    second_line: bool,
+}
+
+impl Exit {
+    /// `now` の周期の始まりからの時刻。流し終えていれば `None`
+    ///
+    /// 速さを 150 ms かけて 1 倍から 2.5 倍まで一定の割合で上げ、その後は 2.5 倍で流す
+    fn time(&self, now: web_time::Instant) -> Option<Duration> {
+        let elapsed = now.saturating_duration_since(self.start).as_secs_f32() * 1000.0;
+        let max = wavy::LINEAR_HANDOFF_MAX_PLAYBACK_SPEED;
+        let ramp = wavy::LINEAR_HANDOFF_PLAYBACK_RAMP.as_secs_f32() * 1000.0;
+        let acceleration = (max - 1.0) / ramp;
+        let covered = if elapsed <= ramp {
+            elapsed + acceleration / 2.0 * elapsed * elapsed
+        } else {
+            (1.0 + max) / 2.0 * ramp + max * (elapsed - ramp)
+        };
+        let distance = self.distance.as_secs_f32() * 1000.0;
+        (covered < distance).then(|| self.from + Duration::from_secs_f32(covered / 1000.0))
+    }
+
+    /// 流し終える時刻
+    fn end(&self) -> web_time::Instant {
+        let max = wavy::LINEAR_HANDOFF_MAX_PLAYBACK_SPEED;
+        let ramp = wavy::LINEAR_HANDOFF_PLAYBACK_RAMP.as_secs_f32() * 1000.0;
+        let acceleration = (max - 1.0) / ramp;
+        let ramp_distance = (1.0 + max) / 2.0 * ramp;
+        let distance = self.distance.as_secs_f32() * 1000.0;
+        let millis = if distance <= ramp_distance {
+            ((1.0 + 2.0 * acceleration * distance).sqrt() - 1.0) / acceleration
+        } else {
+            ramp + (distance - ramp_distance) / max
+        };
+        self.start + Duration::from_secs_f32(millis / 1000.0)
+    }
+}
+
+/// 決定的へ切り替わった後に、不確定の形から決定的な形へつなぐ動き
+#[derive(Clone, Copy)]
+struct Handoff {
+    start: web_time::Instant,
+    duration: Duration,
+    easing: md3_theme::md3_tokens::motion::CubicBezier,
+    /// 円の、つなぎ始めの弧の長さ (一周に対する割合) と回転 (度)
+    from: (f32, f32),
+}
+
+impl Handoff {
+    /// `now` のつなぐ動きの進み (0.0〜1.0)
+    fn fraction(&self, now: web_time::Instant) -> f32 {
+        let elapsed = now.saturating_duration_since(self.start);
+        if elapsed >= self.duration {
+            return 1.0;
+        }
+        easing(self.easing)(elapsed.as_secs_f32() / self.duration.as_secs_f32())
+    }
+}
+
+/// 描画する時刻の、進んだ部分の線の動き
+#[derive(Debug, PartialEq)]
+enum Motion {
+    /// 不確定の動きの周期の始まりからの時刻 `time` の形で描く。`second_line` が偽なら直線の 2 本目の線を描かない
+    Indeterminate { time: Duration, second_line: bool },
+    /// 決定的な形で描く。`handoff` は不確定の形からつなぐ動きの進み (0.0〜1.0) で、`from` はつなぎ始めの円の弧の長さと回転
+    Determinate { handoff: f32, from: (f32, f32) },
 }
 
 impl WaveState {
+    fn new(now: web_time::Instant, target: f32) -> Self {
+        Self {
+            epoch: now,
+            from: target,
+            to: target,
+            changed_at: now,
+            cycle_start: None,
+            exit: None,
+            handoff: None,
+        }
+    }
+
     /// `now` の振れ幅 (0.0〜1.0)
     fn amplitude(&self, now: web_time::Instant) -> f32 {
         let elapsed = now.saturating_duration_since(self.changed_at);
@@ -143,6 +242,132 @@ impl WaveState {
         });
         self.from + (self.to - self.from) * ease(fraction)
     }
+
+    /// 進んだ割合 `fraction` (不確定なら `None`) を `now` に描くときの線の動きを求め、振れ幅と切り替えの状態を進める
+    ///
+    /// 不確定になった時刻を周期の始まりにする。決定的へ切り替わると、円はすぐに、直線は残りの周期を流し終えてから、
+    /// 不確定の形から決定的な形へつなぐ。直線は流し終えたときに振れ幅をすぐに決定的な振れ幅にする
+    fn advance(
+        &mut self,
+        now: web_time::Instant,
+        fraction: Option<f32>,
+        circular: bool,
+        reduce_motion: bool,
+    ) -> Motion {
+        if reduce_motion {
+            self.cycle_start = fraction.is_none().then_some(now);
+            self.exit = None;
+            self.handoff = None;
+            let target = fraction.map_or(1.0, determinate_amplitude);
+            self.from = target;
+            self.to = target;
+        } else if fraction.is_none() {
+            self.handoff = None;
+            // 流し終える途中で不確定に戻ると、その時刻から周期を続ける
+            if let Some(exit) = self.exit.take() {
+                let time = exit.time(now).unwrap_or(exit.from + exit.distance);
+                self.cycle_start = Some(now.checked_sub(time).unwrap_or(now));
+            }
+            self.cycle_start.get_or_insert(now);
+        } else if let Some(start) = self.cycle_start.take() {
+            let time = cycle_time(now.saturating_duration_since(start), circular);
+            if circular {
+                let (rotation, sweep) = circular_indeterminate(time);
+                let rotation =
+                    (rotation + wavy::CIRCULAR_INDETERMINATE_BASE_ROTATION_DEGREES) % 360.0;
+                let rotation = if rotation == 0.0 { 360.0 } else { rotation };
+                let (min, max) = wavy::CIRCULAR_HANDOFF_DURATION;
+                let remaining = (360.0 - rotation) / 360.0;
+                self.handoff = Some(Handoff {
+                    start: now,
+                    duration: min + (max - min).mul_f32(remaining),
+                    easing: wavy::CIRCULAR_HANDOFF_EASING,
+                    from: (sweep, rotation),
+                });
+            } else {
+                // 2 本目の線が現れる前なら 1 本目の線が抜けるまで、現れた後なら周期の終わりまで流す
+                let second_line = time > supplement::LINEAR_SECOND_LINE_HEAD_DELAY;
+                let end = if second_line {
+                    supplement::LINEAR_INDETERMINATE_DURATION
+                } else {
+                    supplement::LINEAR_FIRST_LINE_TAIL_DELAY
+                        + supplement::LINEAR_FIRST_LINE_TAIL_DURATION
+                };
+                self.exit = Some(Exit {
+                    start: now,
+                    from: time,
+                    distance: end.saturating_sub(time),
+                    second_line,
+                });
+            }
+        }
+
+        if let Some(exit) = self.exit {
+            if let Some(time) = exit.time(now) {
+                self.advance_amplitude(now, 1.0);
+                return Motion::Indeterminate {
+                    time,
+                    second_line: exit.second_line,
+                };
+            }
+            self.exit = None;
+            let end = exit.end().min(now);
+            let target = fraction.map_or(1.0, determinate_amplitude);
+            self.from = target;
+            self.to = target;
+            self.changed_at = end;
+            self.handoff = Some(Handoff {
+                start: end,
+                duration: wavy::LINEAR_HANDOFF_DURATION,
+                easing: wavy::LINEAR_HANDOFF_EASING,
+                from: (0.0, 0.0),
+            });
+        }
+        if !reduce_motion {
+            self.advance_amplitude(now, fraction.map_or(1.0, determinate_amplitude));
+        }
+        match (self.cycle_start, fraction) {
+            (Some(start), None) => Motion::Indeterminate {
+                time: cycle_time(now.saturating_duration_since(start), circular),
+                second_line: true,
+            },
+            _ => {
+                let handoff = self.handoff.map_or(1.0, |handoff| handoff.fraction(now));
+                let from = self.handoff.map_or((0.0, 0.0), |handoff| handoff.from);
+                if handoff >= 1.0 {
+                    self.handoff = None;
+                }
+                Motion::Determinate { handoff, from }
+            }
+        }
+    }
+
+    /// 目標の振れ幅が `target` に変わったら、今の振れ幅から変え始める
+    fn advance_amplitude(&mut self, now: web_time::Instant, target: f32) {
+        if self.to != target {
+            self.from = self.amplitude(now);
+            self.to = target;
+            self.changed_at = now;
+        }
+    }
+
+    /// 振れ幅か形を変える途中か
+    fn changing(&self, now: web_time::Instant) -> bool {
+        self.exit.is_some()
+            || self.handoff.is_some()
+            || (now.saturating_duration_since(self.changed_at) < wavy::AMPLITUDE_DURATION
+                && self.from != self.to)
+    }
+}
+
+/// 不確定の動きの周期の始まりから `elapsed` たった時刻の、周期の中の時刻
+fn cycle_time(elapsed: Duration, circular: bool) -> Duration {
+    let cycle = if circular {
+        supplement::CIRCULAR_INDETERMINATE_DURATION
+    } else {
+        supplement::LINEAR_INDETERMINATE_DURATION
+    };
+    Duration::from_nanos((elapsed.as_nanos() % cycle.as_nanos()) as u64)
 }
 
 /// 決定的なインジケーターの目標の振れ幅 (`WavyProgressIndicatorDefaults.indicatorAmplitude`)
@@ -167,30 +392,21 @@ impl RenderOnce for WavyProgressIndicator {
         let reduce_motion = cx.reduce_motion();
 
         let now = cx.background_executor().now();
-        let target = fraction.map_or(1.0, determinate_amplitude);
-        let state = window.use_keyed_state((self.id.clone(), "wave"), cx, |_, _| WaveState {
-            epoch: now,
-            from: target,
-            to: target,
-            changed_at: now,
+        let circular = self.variant == ProgressIndicatorVariant::Circular;
+        let state = window.use_keyed_state((self.id.clone(), "wave"), cx, |_, _| {
+            WaveState::new(now, fraction.map_or(1.0, determinate_amplitude))
         });
-        let (amplitude, elapsed, animating) = state.update(cx, |state, _| {
-            if reduce_motion {
-                state.from = target;
-                state.to = target;
-            } else if state.to != target {
-                state.from = state.amplitude(now);
-                state.to = target;
-                state.changed_at = now;
-            }
+        let (motion, amplitude, elapsed, animating) = state.update(cx, |state, _| {
+            let motion = state.advance(now, fraction, circular, reduce_motion);
             let amplitude = state.amplitude(now);
-            let changing = now.saturating_duration_since(state.changed_at)
-                < wavy::AMPLITUDE_DURATION
-                && state.from != state.to;
+            let indeterminate = matches!(motion, Motion::Indeterminate { .. });
+            let animating =
+                !reduce_motion && (indeterminate || amplitude > 0.0 || state.changing(now));
             (
+                motion,
                 amplitude,
                 now.saturating_duration_since(state.epoch),
-                !reduce_motion && (fraction.is_none() || amplitude > 0.0 || changing),
+                animating,
             )
         });
         if animating {
@@ -202,20 +418,34 @@ impl RenderOnce for WavyProgressIndicator {
             .relative()
             .flex_none()
             .when_some(self.aria_label, |this, label| this.aria_label(label));
-        if self.variant == ProgressIndicatorVariant::Circular {
+        if circular {
             bar = bar.size(dp(circular_progress_indicator::WAVE_SIZE));
             bar.style().refine(&self.style);
-            let frame = CircularFrame {
-                fraction,
-                time: if reduce_motion {
-                    Duration::ZERO
-                } else {
-                    Duration::from_nanos(
-                        (elapsed.as_nanos()
-                            % supplement::CIRCULAR_INDETERMINATE_DURATION.as_nanos())
-                            as u64,
+            let (end, rotation) = match motion {
+                Motion::Indeterminate { time, .. } => {
+                    let (rotation, progress) =
+                        circular_indeterminate(if reduce_motion { Duration::ZERO } else { time });
+                    // 回転は 3 時の位置を 0 とする角度で、円の波の形は 12 時の位置から始まるため基準の角度を足す
+                    (
+                        progress,
+                        rotation + wavy::CIRCULAR_INDETERMINATE_BASE_ROTATION_DEGREES,
                     )
-                },
+                }
+                Motion::Determinate { handoff, from } => {
+                    let fraction = fraction.unwrap_or(0.0);
+                    if handoff < 1.0 {
+                        (
+                            from.0 + (fraction - from.0) * handoff,
+                            (from.1 + (360.0 - from.1) * handoff) % 360.0,
+                        )
+                    } else {
+                        (fraction, 0.0)
+                    }
+                }
+            };
+            let frame = CircularFrame {
+                end,
+                rotation,
                 amplitude,
                 // 波が流れる速さは頂点の数で決まるため、大きさが分かる描画のときに求める
                 elapsed: (!reduce_motion && amplitude > 0.0).then_some(elapsed),
@@ -227,7 +457,12 @@ impl RenderOnce for WavyProgressIndicator {
             return bar.child(
                 canvas(
                     |_, _, _| {},
-                    move |bounds, (), window, cx| frame.paint(bounds, window, cx),
+                    move |bounds, (), window, cx| {
+                        // 円の大きさが箱より大きいときに、Compose と同じく箱の外を描かない
+                        window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                            frame.paint(bounds, window, cx)
+                        })
+                    },
                 )
                 .absolute()
                 .top_0()
@@ -236,22 +471,28 @@ impl RenderOnce for WavyProgressIndicator {
             );
         }
 
-        let (fractions, wavelength) = match fraction {
-            Some(fraction) => (
-                vec![0.0, fraction],
+        let (fractions, wavelength, stop) = match motion {
+            Motion::Determinate { handoff, .. } => (
+                vec![0.0, fraction.unwrap_or(0.0) * handoff],
                 dp_value(linear_progress_indicator::ACTIVE_WAVE_WAVELENGTH),
+                Some(handoff),
             ),
-            None => {
-                let cycle = supplement::LINEAR_INDETERMINATE_DURATION;
+            Motion::Indeterminate { time, second_line } => {
                 let time = if reduce_motion {
                     // 周期の始まりは線を描かないため、1 本目の線が中ほどにある時刻にする
-                    cycle / 2
+                    supplement::LINEAR_INDETERMINATE_DURATION / 2
                 } else {
-                    Duration::from_nanos((elapsed.as_nanos() % cycle.as_nanos()) as u64)
+                    time
                 };
+                let mut lines = linear_indeterminate_lines(time);
+                if !second_line {
+                    lines[2] = 0.0;
+                    lines[3] = 0.0;
+                }
                 (
-                    linear_indeterminate_lines(time).to_vec(),
+                    lines.to_vec(),
                     dp_value(linear_progress_indicator::INDETERMINATE_ACTIVE_WAVE_WAVELENGTH),
+                    None,
                 )
             }
         };
@@ -264,7 +505,7 @@ impl RenderOnce for WavyProgressIndicator {
         };
         let frame = WaveFrame {
             fractions,
-            determinate: fraction.is_some(),
+            stop,
             amplitude,
             wavelength,
             offset,
@@ -279,7 +520,12 @@ impl RenderOnce for WavyProgressIndicator {
         bar.child(
             canvas(
                 |_, _, _| {},
-                move |bounds, (), window, _| frame.paint(bounds, window),
+                move |bounds, (), window, _| {
+                    // 高さが幅を超えて丸い端がはみ出すときに、Compose と同じく箱の外を描かない
+                    window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                        frame.paint(bounds, window)
+                    })
+                },
             )
             .absolute()
             .top_0()
@@ -297,7 +543,8 @@ fn dp_value(value: md3_theme::md3_tokens::Dp) -> f32 {
 struct WaveFrame {
     /// 線の後端と先端の組を並べた、長さに対する割合
     fractions: Vec<f32>,
-    determinate: bool,
+    /// 終端の点の大きさに掛ける割合。不確定なら点を描かない
+    stop: Option<f32>,
     amplitude: f32,
     wavelength: f32,
     /// 波を流した量。波長に対する割合 (0.0〜1.0)
@@ -374,11 +621,11 @@ impl WaveFrame {
             }
         }
 
-        if self.determinate
+        if let Some(scale) = self.stop
             && let Some((x, size)) = stop_indicator(
                 width,
                 track_stroke,
-                dp_value(linear_progress_indicator::STOP_SIZE),
+                dp_value(linear_progress_indicator::STOP_SIZE) * scale,
                 self.fractions[1],
                 layout.cap,
             )
@@ -515,10 +762,10 @@ fn stop_indicator(
 
 /// 円の 1 回の描画で描く状態
 struct CircularFrame {
-    /// 進み具合が分かるときの、0.0〜1.0 に収めた進んだ割合
-    fraction: Option<f32>,
-    /// 不確定の動きの周期の始まりからの経過時間
-    time: Duration,
+    /// 12 時の位置から測った、進んだ部分の弧の長さ (一周に対する割合)
+    end: f32,
+    /// 形を時計回りに回す角度 (度)
+    rotation: f32,
     amplitude: f32,
     /// 波を流すときの、流し始めからの経過時間
     elapsed: Option<Duration>,
@@ -549,17 +796,6 @@ impl CircularFrame {
         let Some(shapes) = self.shapes.read(cx) else {
             return;
         };
-        let (end, rotation) = match self.fraction {
-            Some(fraction) => (fraction, 0.0),
-            None => {
-                let (rotation, progress) = circular_indeterminate(self.time);
-                // 回転は 3 時の位置を 0 とする角度で、円の波の形は 12 時の位置から始まるため基準の角度を足す
-                (
-                    progress,
-                    rotation + wavy::CIRCULAR_INDETERMINATE_BASE_ROTATION_DEGREES,
-                )
-            }
-        };
         // 頂点ごとに 1 波長あるため、1 周流れるのに頂点の数だけ周期がかかる
         let offset = self.elapsed.map_or(0.0, |elapsed| {
             let period = wavy::WAVE_PERIOD.as_nanos() * shapes.vertices as u128;
@@ -573,12 +809,12 @@ impl CircularFrame {
             track_stroke,
             dp_value(circular_progress_indicator::TRACK_ACTIVE_SPACE),
             self.amplitude,
-            end,
+            self.end,
             offset,
             self.elapsed.is_some(),
         );
         let center = (width / 2.0, height / 2.0);
-        let (sin, cos) = rotation.to_radians().sin_cos();
+        let (sin, cos) = self.rotation.to_radians().sin_cos();
         let place = |(x, y): (f32, f32)| {
             let (dx, dy) = (x - center.0, y - center.1);
             bounds.origin
@@ -932,6 +1168,177 @@ mod tests {
         assert_eq!(determinate_amplitude(0.95), 0.0);
     }
 
+    fn ms(millis: u64) -> Duration {
+        Duration::from_millis(millis)
+    }
+
+    fn indeterminate(time: Duration, second_line: bool) -> Motion {
+        Motion::Indeterminate { time, second_line }
+    }
+
+    #[test]
+    fn 不確定になった時刻を周期の始まりにする() {
+        let t0 = web_time::Instant::now();
+        let mut state = WaveState::new(t0, 1.0);
+        state.advance(t0, Some(0.5), false, false);
+        assert_eq!(
+            state.advance(t0 + ms(1000), None, false, false),
+            indeterminate(ms(0), true)
+        );
+        assert_eq!(
+            state.advance(t0 + ms(1100), None, false, false),
+            indeterminate(ms(100), true)
+        );
+        // 直線の周期は 1750 ms
+        assert_eq!(
+            state.advance(t0 + ms(1000 + 1800), None, false, false),
+            indeterminate(ms(50), true)
+        );
+    }
+
+    /// 期待値は Compose の `handoffExitAnimationSpec`。速さは 150 ms で 1 倍から 2.5 倍へ上がり、
+    /// t ms までに流す長さは 150 ms までは t + 0.005t²、その後は 262.5 + 2.5(t - 150)
+    #[test]
+    fn 直線は決定的へ切り替わると残りの周期を速めて流し終えてから進んだ部分を伸ばす() {
+        let t0 = web_time::Instant::now();
+        let mut state = WaveState::new(t0, 1.0);
+        state.advance(t0, None, false, false);
+        // 2 本目の線が現れた後 (650 ms より後) なので、周期の終わり (1750 ms) まで 750 ms を流す
+        assert_eq!(
+            state.advance(t0 + ms(1000), Some(0.05), false, false),
+            indeterminate(ms(1000), true)
+        );
+        let Motion::Indeterminate { time, .. } =
+            state.advance(t0 + ms(1100), Some(0.05), false, false)
+        else {
+            panic!("流している間は不確定の形で描くこと");
+        };
+        assert_close(time.as_secs_f32(), 1.150, "100 ms で 150 ms 流すこと");
+        assert_eq!(
+            state.amplitude(t0 + ms(1100)),
+            1.0,
+            "流している間は波打つこと"
+        );
+        // 流し終えるのは 150 + (750 - 262.5) / 2.5 = 345 ms 後
+        let end = t0 + ms(1000 + 345);
+        let Motion::Determinate { handoff, .. } = state.advance(end, Some(0.05), false, false)
+        else {
+            panic!("流し終えたら決定的な形で描くこと");
+        };
+        assert_close(
+            handoff,
+            0.0,
+            "流し終えた時刻から進んだ部分を伸ばし始めること",
+        );
+        assert_eq!(
+            state.amplitude(end),
+            0.0,
+            "流し終えたら振れ幅をすぐに変えること"
+        );
+        let Motion::Determinate { handoff, .. } =
+            state.advance(end + ms(250), Some(0.05), false, false)
+        else {
+            panic!("決定的な形で描くこと");
+        };
+        assert_close(
+            handoff,
+            0.5,
+            "進んだ部分は 500 ms かけて一定の速さで伸ばすこと",
+        );
+        assert_eq!(
+            state.advance(end + ms(500), Some(0.05), false, false),
+            Motion::Determinate {
+                handoff: 1.0,
+                from: (0.0, 0.0)
+            }
+        );
+        assert!(
+            !state.changing(end + ms(500)),
+            "伸ばし終えたら動きを止めること"
+        );
+    }
+
+    #[test]
+    fn 直線は_2_本目の線が現れる前に切り替わると_2_本目を描かず_1_本目が抜けるまで流す() {
+        let t0 = web_time::Instant::now();
+        let mut state = WaveState::new(t0, 1.0);
+        state.advance(t0, None, false, false);
+        assert_eq!(
+            state.advance(t0 + ms(300), Some(0.5), false, false),
+            indeterminate(ms(300), false)
+        );
+        // 1 本目の線が抜ける 1250 ms まで 950 ms を、150 + (950 - 262.5) / 2.5 = 425 ms で流す
+        assert!(matches!(
+            state.advance(t0 + ms(300 + 424), Some(0.5), false, false),
+            Motion::Indeterminate {
+                second_line: false,
+                ..
+            }
+        ));
+        assert!(matches!(
+            state.advance(t0 + ms(300 + 425), Some(0.5), false, false),
+            Motion::Determinate { .. }
+        ));
+    }
+
+    #[test]
+    fn 流し終える途中で不確定に戻ると_その時刻から周期を続ける() {
+        let t0 = web_time::Instant::now();
+        let mut state = WaveState::new(t0, 1.0);
+        state.advance(t0, None, false, false);
+        state.advance(t0 + ms(1000), Some(0.5), false, false);
+        // 100 ms で 1150 ms まで流した
+        let Motion::Indeterminate { time, .. } = state.advance(t0 + ms(1100), None, false, false)
+        else {
+            panic!("不確定の形で描くこと");
+        };
+        assert_close(time.as_secs_f32(), 1.150, "流した時刻から続けること");
+        let Motion::Indeterminate { time, .. } = state.advance(t0 + ms(1200), None, false, false)
+        else {
+            panic!("不確定の形で描くこと");
+        };
+        assert_close(time.as_secs_f32(), 1.250, "通常の速さで続けること");
+    }
+
+    /// 期待値は Compose の `CircularWavyProgressNode.startIndeterminateAnimation`
+    #[test]
+    fn 円は決定的へ切り替わると弧の長さと回転を決定的な形へつなぐ() {
+        let t0 = web_time::Instant::now();
+        let mut state = WaveState::new(t0, 1.0);
+        state.advance(t0, None, true, false);
+        // 周期の始まりは、回転が基準の 90 度で弧の長さが最小の 0.1。残りの回転 270 度の割合 0.75 で、
+        // つなぐ時間は 300 ms と 600 ms の間の 525 ms
+        assert_eq!(
+            state.advance(t0 + ms(6000), Some(0.5), true, false),
+            Motion::Determinate {
+                handoff: 0.0,
+                from: (0.1, 90.0)
+            }
+        );
+        let Motion::Determinate { handoff, .. } =
+            state.advance(t0 + ms(6000 + 524), Some(0.5), true, false)
+        else {
+            panic!("決定的な形で描くこと");
+        };
+        assert!(handoff > 0.99 && handoff < 1.0, "{handoff}");
+        assert!(matches!(
+            state.advance(t0 + ms(6000 + 525), Some(0.5), true, false),
+            Motion::Determinate { handoff: 1.0, .. }
+        ));
+    }
+
+    #[test]
+    fn 決定的へつなぐ途中で不確定に戻ると周期を始めからやり直す() {
+        let t0 = web_time::Instant::now();
+        let mut state = WaveState::new(t0, 1.0);
+        state.advance(t0, None, true, false);
+        state.advance(t0 + ms(1000), Some(0.5), true, false);
+        assert_eq!(
+            state.advance(t0 + ms(1100), None, true, false),
+            indeterminate(ms(0), true)
+        );
+    }
+
     struct WavyView {
         progress: Progress,
     }
@@ -1004,6 +1411,41 @@ mod tests {
             (widths[0] - (240.0 * 0.97 - 2.0 + 4.0)).abs() <= 0.5,
             "平らな線は左の丸い端から先端の丸い端までの幅で描くこと: {widths:?}"
         );
+    }
+
+    struct NarrowView;
+
+    impl Render for NarrowView {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            div().child(
+                WavyProgressIndicator::new("wavy", Progress::Determinate(0.5))
+                    .w(px(2.))
+                    .h(px(20.)),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn 箱の外は描かない(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            cx.init_md3_theme(window);
+            NarrowView
+        });
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+            let scale = window.scale_factor();
+            let quads = window.painted_quads();
+            assert!(!quads.is_empty());
+            for quad in quads {
+                let mask = quad.content_mask.bounds;
+                assert!(
+                    mask.size.width.0 / scale <= 2.0 && mask.size.height.0 / scale <= 20.0,
+                    "{mask:?}"
+                );
+            }
+        });
     }
 
     #[gpui::test]
