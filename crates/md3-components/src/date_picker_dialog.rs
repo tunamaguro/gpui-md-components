@@ -522,5 +522,25 @@ mod tests {
             Some(divider - 30.),
             "一覧の端からは内容を動かすこと"
         );
+        // 描画を挟まずに向きを変えたホイールは、端から一覧を戻し、内容を戻さない
+        let divider = positions(cx).1;
+        cx.update(|window, cx| {
+            for y in [-30., 10.] {
+                window.dispatch_event(
+                    gpui::PlatformInput::Scroll(ScrollEvent {
+                        position: point(px(400.), px(300.)),
+                        delta: ScrollDelta::Pixels(point(px(0.), px(y))),
+                        ..ScrollEvent::default()
+                    }),
+                    cx,
+                );
+            }
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            positions(cx).1,
+            divider.map(|divider| divider - 30.),
+            "下向きは内容を、上向きは一覧を動かすこと"
+        );
     }
 }
