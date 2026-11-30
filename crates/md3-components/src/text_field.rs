@@ -238,7 +238,7 @@ impl TextField {
     }
 
     /// [`TextField::on_change`] と同じ操作で、編集した後の文字列の代わりに、IME で変換中かを含む編集を渡す。
-    /// 編集の内容は [`HeadlessTextField::on_edit`] と同じ
+    /// 編集の内容は [`HeadlessTextField::on_edit`] と同じ。[`TextField::on_change`] と両方を呼んだ場合は、後に呼んだ方のハンドラだけを呼ぶ
     #[cfg(feature = "date-picker")]
     pub(crate) fn on_edit(
         mut self,

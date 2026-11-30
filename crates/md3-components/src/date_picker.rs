@@ -290,6 +290,14 @@ pub(crate) fn date_input_field(field: DateInputField, window: &mut Window, cx: &
             }
         });
     }
+    let field_focus = window
+        .use_keyed_state((id.clone(), "focus"), cx, |_, cx| cx.focus_handle())
+        .read(cx)
+        .clone();
+    // IME が変換を終えずにフォーカスが移った場合も、変換中の文字列を残さず数字の表示へ戻す
+    if state.read(cx).composing.is_some() && !field_focus.is_focused(window) {
+        state.update(cx, |state, _| state.composing = None);
+    }
     let (text, error) = {
         let state = state.read(cx);
         let text = state
@@ -298,11 +306,6 @@ pub(crate) fn date_input_field(field: DateInputField, window: &mut Window, cx: &
             .unwrap_or_else(|| input_text(&state.digits).into());
         (text, state.error.clone())
     };
-
-    let field_focus = window
-        .use_keyed_state((id.clone(), "focus"), cx, |_, cx| cx.focus_handle())
-        .read(cx)
-        .clone();
     if autofocus {
         // 表示し始めたらフォーカスを移す。ほかの要素を描いた後で描かれる場合があるため、
         // 同じフレームで複数の要素がフォーカスを持たないよう、描き終えてから移す。
@@ -558,7 +561,8 @@ pub(crate) fn styled_calendar(
 /// - 日付の操作は [`Calendar`] と同じ。キー操作で月の外の日付へ移ると、表示する月も変える。
 ///   [`DatePicker::year_range`] の外の日付へは移らない
 /// - 日付を入れる欄は、数字を 8 桁まで受け付け、月と日の後ろに区切りの `/` を表示する。ほかの文字を入れる編集と、
-///   区切りだけを消す編集は受け付けない。8 桁そろうと日付として確かめ、選べる日付ならその日付を、
+///   区切りだけを消す編集は受け付けない。全角の数字と `／` は半角の数字と `/` として受け付ける。
+///   IME で変換中の文字列は確かめずにそのまま表示し、確定したときに確かめる。8 桁そろうと日付として確かめ、選べる日付ならその日付を、
 ///   そろっていないか選べない日付なら `None` を [`DatePicker::on_change`] で求める。
 ///   選べない日付なら欄の下に理由を示す。欄の文字は、[`DatePicker::new`] に渡す日付が欄の日付と違う日付に
 ///   変わったときに、その日付にそろえる。
