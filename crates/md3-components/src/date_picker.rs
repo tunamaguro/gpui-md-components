@@ -18,13 +18,14 @@
 
 //! MD3 のデイトピッカー
 
+use std::cell::Cell;
 use std::ops::RangeInclusive;
 use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, Div, ElementId, InteractiveElement, IntoElement, ParentElement, Refineable,
     RenderOnce, ScrollHandle, SharedString, StatefulInteractiveElement, StyleRefinement, Styled,
-    Transformation, Window, div, prelude::FluentBuilder, radians, svg,
+    Transformation, Window, canvas, div, prelude::FluentBuilder, radians, svg,
 };
 use gpui_headless::calendar::{Calendar, Date};
 use gpui_headless::text::StaticText;
@@ -879,6 +880,8 @@ impl RenderOnce for DatePicker {
         // 年の一覧。選んだ年の、表示している月と同じ月を表示して、日付の表示に戻す
         let mut year_font = theme.text_style(tokens::SELECTION_YEAR_LABEL_TEXT_FONT);
         year_font.color = None;
+        // ホイールの直前の年の一覧の位置。描画の最後と、一覧を動かしたホイールの後に書く
+        let year_offset = Rc::new(Cell::new(year_scroll.offset().y));
         let years = YearGrid::new(
             (self.id.clone(), "years"),
             first_year..=last_year,
@@ -1017,7 +1020,25 @@ impl RenderOnce for DatePicker {
         .aria_label("Year picker visible")
         .h(dp(YEAR_PICKER_HEIGHT))
         .gap(dp(YEARS_VERTICAL_PADDING) - ring_outset * 2.)
-        .overflow_y_scroll();
+        .overflow_y_scroll()
+        // gpui のホイールはカーソルの下のスクロール領域すべてに届くため、一覧を動かしたホイールは外側に渡さない。
+        // 端に着いている向きと一覧が収まっている場合は一覧が動かず、外側をスクロールできるよう渡す。
+        // 一覧自身のスクロールはこのリスナーより先に動くため、直前の位置と比べて動いたかで判断する。
+        // gpui はホイールの量をそのまま足し、動かせる範囲に収めるのは次の prepaint なので、収めた位置で比べる。
+        // 描画を挟まずに続くホイールが範囲の外の位置から足さないよう、収めた位置を書き戻す
+        .on_scroll({
+            let year_scroll = year_scroll.clone();
+            let year_offset = year_offset.clone();
+            move |_, _, cx| {
+                let mut offset = year_scroll.offset();
+                offset.y = offset.y.max(-year_scroll.max_offset().y).min(gpui::px(0.));
+                year_scroll.set_offset(offset);
+                let offset = offset.y;
+                if year_offset.replace(offset) != offset {
+                    cx.stop_propagation();
+                }
+            }
+        });
 
         // 曜日と日付
         let enabled = self.enabled.clone();
@@ -1075,6 +1096,15 @@ impl RenderOnce for DatePicker {
                     // どちらの場合もフォーカスは表示している月のボタンにある
                     .when(showing_years, |this| {
                         this.child(years.px(dp(HORIZONTAL_PADDING)))
+                            // 一覧の行を表示範囲に入れるスクロールは prepaint で動くため、それを終えた位置を paint で書く
+                            .child(
+                                canvas(|_, _, _| {}, {
+                                    let year_scroll = year_scroll.clone();
+                                    move |_, _, _, _| year_offset.set(year_scroll.offset().y)
+                                })
+                                .absolute()
+                                .size_0(),
+                            )
                             .child(divider())
                     })
                     .when(!showing_years, |this| {

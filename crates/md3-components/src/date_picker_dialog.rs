@@ -6,7 +6,7 @@
 //         @ 2a941dd11aabd9bb7d2016ed159764b220117c20
 // Copyright 2023 The Android Open Source Project. Licensed under the Apache License, Version 2.0.
 //
-// 幕の色とウィンドウの端からの余白は Dialog と同じく Material Web の値を使う
+// 幕の不透明度とウィンドウの端からの余白は supplement::dialog の値 (Material Web から移植) を使う
 // トークンの値と版は md3-tokens の各ファイルにある
 
 //! MD3 のデイトピッカーのダイアログ
@@ -51,7 +51,9 @@ type DismissHandler = Box<dyn Fn(&DismissReason, &mut Window, &mut App)>;
 /// ボタンは右下に、閉じるボタン、確定するボタンの順に並べる
 ///
 /// - 開いたとき、[`DatePickerDialog::initial_focus`] の要素か、ダイアログの中で Tab で到達できる最初の要素にフォーカスを移す
-/// - Tab と Shift+Tab は、ダイアログの中だけを巡る。ボタンは、確定するボタン、閉じるボタンの順に巡る
+/// - Tab と Shift+Tab は、ダイアログの中だけを巡る。ボタンは、確定するボタン、閉じるボタンの順に巡る。
+///   ボタンが横に並ぶ場合は、見た目の並び (左から閉じるボタン、確定するボタン) とは逆になる。
+///   Compose は横に並ぶボタンを見た目どおりに巡るよう Tab を組み替える
 /// - Escape と幕のクリックで、[`DatePickerDialog::on_dismiss`] のハンドラを呼ぶ
 /// - 閉じたとき、開く前にフォーカスのあった要素へフォーカスを戻す
 ///
@@ -168,7 +170,7 @@ impl RenderOnce for DatePickerDialog {
             .right_0()
             .bottom_0()
             .bg(theme.color(date_picker_modal::CONTAINER_COLOR));
-        // Compose と同じく、ボタンを押し出さないよう子の内容だけを縮め、収まらない分は Dialog と同じくスクロールする
+        // Compose と同じく、ボタンを押し出さないよう子の内容だけを縮め、収まらない分はスクロールする
         let content = div()
             .id("content")
             .relative()
@@ -231,13 +233,17 @@ impl RenderOnce for DatePickerDialog {
 
 #[cfg(test)]
 mod tests {
-    use gpui::{Context, FocusHandle, Render, TestAppContext, VisualTestContext, px, size};
+    use gpui::{
+        Context, FocusHandle, Modifiers, Render, ScrollDelta, ScrollEvent, TestAppContext,
+        VisualTestContext, point, px, size,
+    };
 
     use super::*;
     use crate::{DatePicker, DatePickerDisplayMode};
     use gpui::prelude::FluentBuilder;
     use gpui_headless::button::Button;
     use gpui_headless::calendar::Date;
+    use md3_theme::md3_tokens::component::divider;
 
     /// 開いたデイトピッカーのダイアログを置く。ボタンは Primary で塗った 60x40 の箱
     struct DialogView {
@@ -453,5 +459,88 @@ mod tests {
         }
         cx.simulate_input("1");
         assert_eq!(view.read_with(cx, |view, _| view.changes.clone()), [None]);
+    }
+
+    #[gpui::test]
+    fn 低いウィンドウで年の一覧が動ける間はホイールで内容をスクロールしない(
+        cx: &mut TestAppContext,
+    ) {
+        let (_, cx) = setup(cx, 500.);
+        // ダイアログは上端から 24dp。年を選ぶボタンは見出し 120dp と区切り線 1dp の下の月の行にある
+        cx.simulate_click(point(px(280.), px(24. + 121. + 28.)), Modifiers::none());
+        cx.run_until_parked();
+        // 選ばれている年の 72x36 の容器 (ボタンと同じ色で塗るため大きさで分ける) と、見出しの下の区切り線の上端
+        let positions = |cx: &mut VisualTestContext| {
+            let year = quads(
+                cx,
+                date_picker_modal::SELECTION_YEAR_SELECTED_CONTAINER_COLOR,
+            )
+            .into_iter()
+            .find(|quad| (quad.2, quad.3) == (72., 36.))
+            .map(|quad| quad.1);
+            let divider = quads(cx, divider::COLOR)
+                .into_iter()
+                .map(|quad| quad.1)
+                .reduce(f32::min);
+            (year, divider)
+        };
+        let wheel_xy = |cx: &mut VisualTestContext, x: f32, y: f32| {
+            cx.simulate_event(ScrollEvent {
+                position: point(px(400.), px(300.)),
+                delta: ScrollDelta::Pixels(point(px(x), px(y))),
+                ..ScrollEvent::default()
+            });
+            cx.run_until_parked();
+        };
+        let wheel = |cx: &mut VisualTestContext, y: f32| wheel_xy(cx, 0., y);
+        let (Some(year), Some(divider)) = positions(cx) else {
+            panic!("選ばれている年と区切り線を描くこと");
+        };
+        wheel(cx, -30.);
+        assert_eq!(
+            positions(cx),
+            (Some(year - 30.), Some(divider)),
+            "年の一覧だけが動くこと"
+        );
+        // 横向きだけのホイールも、gpui は縦のスクロールに使う
+        wheel_xy(cx, -30., 0.);
+        assert_eq!(
+            positions(cx),
+            (Some(year - 60.), Some(divider)),
+            "横向きのホイールでも年の一覧だけが動くこと"
+        );
+        // 一覧の下端まで動かした後は、その向きのホイールを内容のスクロールに渡す
+        wheel(cx, -100_000.);
+        assert_eq!(
+            positions(cx).1,
+            Some(divider),
+            "一覧が動く間は内容を動かさないこと"
+        );
+        wheel(cx, -30.);
+        assert_eq!(
+            positions(cx).1,
+            Some(divider - 30.),
+            "一覧の端からは内容を動かすこと"
+        );
+        // 描画を挟まずに向きを変えたホイールは、端から一覧を戻し、内容を戻さない
+        let divider = positions(cx).1;
+        cx.update(|window, cx| {
+            for y in [-30., 10.] {
+                window.dispatch_event(
+                    gpui::PlatformInput::Scroll(ScrollEvent {
+                        position: point(px(400.), px(300.)),
+                        delta: ScrollDelta::Pixels(point(px(0.), px(y))),
+                        ..ScrollEvent::default()
+                    }),
+                    cx,
+                );
+            }
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            positions(cx).1,
+            divider.map(|divider| divider - 30.),
+            "下向きは内容を、上向きは一覧を動かすこと"
+        );
     }
 }
