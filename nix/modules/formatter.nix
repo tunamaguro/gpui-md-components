@@ -1,10 +1,19 @@
 {
   perSystem =
-    { config, ... }:
+    { config, lib, ... }:
     let
       rustToolchain = config.packages.release.passthru.rustToolchain;
+      # どのフォーマッタも扱わない、約 2.5 万個のアイコンの SVG
+      icons = ../../crates/md3-icons/assets;
     in
     {
+      # 書式のチェックはソースをコピーして git に入れ直すため、扱わないアイコンをコピーから外す
+      treefmt.projectRoot = lib.fileset.toSource {
+        root = ../..;
+        fileset = lib.fileset.difference ../.. icons;
+      };
+      treefmt.settings.excludes = [ "crates/md3-icons/assets/**" ];
+
       treefmt.programs = {
         rustfmt = {
           enable = true;
