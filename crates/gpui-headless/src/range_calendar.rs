@@ -283,7 +283,7 @@ struct State {
     layout: Option<MonthLayout>,
     /// 一覧の最初の年。変わると操作日の月を一覧の一番上に表示し直す
     first_year: Option<i32>,
-    /// 次に月を測ったときに、操作日の週が見えるまでスクロールするか
+    /// 一覧に高さがある状態で次に月を測ったときに、操作日の週が見えるまでスクロールするか
     reveal: bool,
     /// 前の描画でフォーカスがあったか
     focused: bool,
@@ -322,26 +322,13 @@ fn week_row(date: Date) -> usize {
     (usize::from(first.weekday()) + usize::from(date.day()) - 1) / 7
 }
 
-/// `date` の週が見えるまで一覧をスクロールする
-fn reveal(
-    scroll: &UniformListScrollHandle,
-    first_year: i32,
-    layout: Option<MonthLayout>,
-    date: Date,
-) {
-    let index = month_index(first_year, date);
+/// `date` の週が見えるまで一覧をスクロールする。一覧を描いていなければ何もしない
+fn reveal(scroll: &UniformListScrollHandle, first_year: i32, layout: MonthLayout, date: Date) {
+    let state = scroll.0.borrow();
     // last_item_size の item は一覧の見えている範囲の大きさ
-    let viewport = scroll
-        .0
-        .borrow()
-        .last_item_size
-        .map(|size| size.item.height);
-    let (Some(viewport), Some(layout)) = (viewport, layout) else {
-        // まだ描いていなければ、月が見えるところまで描画のときにスクロールさせる
-        scroll.scroll_to_item(index, ScrollStrategy::Nearest);
+    let Some(viewport) = state.last_item_size.map(|size| size.item.height) else {
         return;
     };
-    let state = scroll.0.borrow();
     let offset = state.base_handle.offset();
     let top = layout.row_top(first_year, date);
     let bottom = top + layout.row_height;
@@ -464,7 +451,10 @@ impl RenderOnce for RangeCalendar {
         // 同じ描画で一覧の高さが変わることがあるため、月を測った後に新しい高さで見せる
         let focused = focus.is_focused(window);
         state.update(cx, |state, _| {
-            state.reveal |= focused && !state.focused;
+            if focused != state.focused {
+                // 高さが 0 の間に入って抜けた場合は、フォーカスの無い月までスクロールしないよう見せるのをやめる
+                state.reveal = focused;
+            }
             state.focused = focused;
         });
 
@@ -568,7 +558,10 @@ impl RenderOnce for RangeCalendar {
                     cx.notify();
                     state.layout
                 });
-                reveal(&scroll, first_year, layout, target);
+                // 月を測っていないか一覧の高さが 0 なら、上の retarget で処理を終えている
+                if let Some(layout) = layout {
+                    reveal(&scroll, first_year, layout, target);
+                }
             }
         };
 
@@ -771,7 +764,7 @@ impl Shared {
                         .flatten()
                 });
                 if let Some(active) = reveal_active {
-                    reveal(&scroll, first_year, Some(layout), active);
+                    reveal(&scroll, first_year, layout, active);
                     // 一覧はこのフレームの月を変える前の位置に置いた後で、描画中の refresh は効かないため、次のフレームで描き直す
                     window.on_next_frame(|window, _| window.refresh());
                 }
@@ -1399,5 +1392,39 @@ mod tests {
         // 1 月 31 日の週 (180 から 220) の下端が高さ 160 の一覧の下端に来る
         assert_eq!(scroll_top(&view, cx), 60.);
         assert_eq!(painted_tops(cx), [120.]);
+    }
+
+    #[gpui::test]
+    fn 高さが_0_の間にフォーカスが入って抜けると_高さができてもスクロールしない(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = setup_with(cx, range(Some(date(2026, 1, 31)), None), |view| {
+            view.marked = Some(date(2026, 1, 31))
+        });
+        let scroll = view.read_with(cx, |view, _| view.scroll.clone());
+        scroll
+            .0
+            .borrow()
+            .base_handle
+            .set_offset(gpui::point(px(0.), px(-10.)));
+        view.update(cx, |view, cx| {
+            view.height = 0.;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("tab tab");
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("tab");
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+        view.update(cx, |view, cx| {
+            view.height = 160.;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+        assert_eq!(scroll_top(&view, cx), 10.);
     }
 }
