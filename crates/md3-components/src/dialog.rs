@@ -274,6 +274,7 @@ impl RenderOnce for Dialog {
             // 開いたときの最初のフォーカスの候補にならない
             let content_focus = util::keyed_focus_handle(&(id, "content").into(), window, cx);
             let content_focus_visible = gpui_headless::is_focus_visible(&content_focus, window, cx);
+            let ring_outset = dp(focus_ring::OUTWARD_OFFSET) + dp(focus_ring::WIDTH);
             // Compose は本文を残りの高さまで縮める。Material Web と同じく、収まらない分はスクロールする
             let mut content = div()
                 .relative()
@@ -300,12 +301,13 @@ impl RenderOnce for Dialog {
                     )
                     .when(content_focus_visible, |this| {
                         this.child(
+                            // 本文の文字に重ならないよう、本文の外側に描く
                             div()
                                 .absolute()
-                                .top_0()
-                                .left_0()
-                                .right_0()
-                                .bottom_0()
+                                .top(-ring_outset)
+                                .left(-ring_outset)
+                                .right(-ring_outset)
+                                .bottom(-ring_outset)
                                 .border(dp(focus_ring::WIDTH))
                                 .border_color(theme.color(focus_ring::COLOR))
                                 .child(crate::util::reveal_focus_ring()),
@@ -575,6 +577,40 @@ mod tests {
         });
         assert_eq!(container(cx), vec![((260., 24., 280., 552.), 28.)]);
         assert_eq!(buttons(cx), vec![(416., 512.), (308., 512.)]);
+    }
+
+    /// 本文の領域 (x 284〜516、y 96〜488) の外側 5dp に、太さ 3dp の枠を描く
+    #[gpui::test]
+    fn あふれる本文にフォーカスするとリングを本文の外側に描く(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = add_view(cx);
+        update(&view, cx, |view| {
+            view.open = true;
+            view.content_height = 1000.;
+        });
+        cx.simulate_keystrokes("shift-tab");
+        let mut rings: Vec<_> = cx.update(|window, _| {
+            let scale = window.scale_factor();
+            window
+                .painted_quads()
+                .into_iter()
+                .filter(|quad| quad.border_widths.top.0 > 0.0)
+                .map(|quad| {
+                    let b = quad.bounds;
+                    (
+                        b.origin.x.0 / scale,
+                        b.origin.y.0 / scale,
+                        b.size.width.0 / scale,
+                        b.size.height.0 / scale,
+                        quad.border_widths.top.0 / scale,
+                    )
+                })
+                .collect()
+        });
+        // 枠線は辺ごとに同じ矩形の quad で描かれる
+        rings.dedup();
+        assert_eq!(rings, vec![(279., 91., 242., 402., 3.)]);
     }
 
     #[gpui::test]
