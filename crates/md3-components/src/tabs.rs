@@ -58,7 +58,9 @@ pub enum TabRowLayout {
     /// タブをラベルに左右の余白を足した幅 (最小 90dp) で左から並べ、両端に 52dp を空ける。ラベルは折り返さない。
     /// 並びの幅に収まらなければ横方向のスクロールの入力でスクロールし、縦方向のスクロールの入力では動かない。最初の表示と選ばれたタブが変わったときに、
     /// そのタブをできるだけ並びの中央に置くよう、DefaultSpatial のバネでスクロールする (モーション低減の設定ではすぐに移る)。
-    /// フォーカスが別のタブに移ると、そのタブが見えるようすぐにスクロールする。選ばれたタブにフォーカスが移ったときは中央へ寄せる動きだけで見せる
+    /// 動いている間にスクロールの入力などで位置が変わると、その動きを止める。選択を変えずにタブや並びの幅が変わったときは、すぐに中央へ寄せ直す。
+    /// キーボードの操作でフォーカスが別のタブに移ると、そのタブが見えるようすぐにスクロールする。
+    /// ただし、選択が変わると同時にそのタブへフォーカスが移ったときは、中央へ寄せる動きだけで見せる
     Scrollable,
 }
 
@@ -494,22 +496,27 @@ impl<T: PartialEq + 'static> RenderOnce for TabRow<T> {
             {
                 // 選ばれたタブを並びの中央に置くようスクロールする (`calculateTabOffset`)。
                 // 両端では中央まで寄せられないため、スクロールできる範囲に収める。
-                // 選択を変えずにタブの位置や幅、並びや内容の幅が変わったときも寄せ直す
+                // 選択を変えずにタブの位置や幅、並びや内容の幅が変わったときは、動かさずに寄せ直す
                 Some((bounds, (left, width))) => {
                     let total = bounds.last().map_or(px(0.), |&(left, width)| left + width) + edge;
                     let placement = Some((index, left, width, visible, total));
                     if *centered.read(cx) != placement {
+                        let previous = centered.read(cx).map(|(centered, ..)| centered);
                         centered.update(cx, |centered, _| *centered = placement);
                         let offset = (left - (visible - width) / 2.0)
                             .clamp(px(0.), (total - visible).max(px(0.)));
-                        // 今のスクロールの位置から DefaultSpatial のバネで動かす (`animateScrollTo`)
-                        centering.update(cx, |centering, _| {
-                            let count = centering.map_or(0, |(count, ..)| count + 1);
-                            *centering = Some((count, -scroll.offset().x, offset));
-                        });
-                        centering_started = true;
-                        // 前の動きと同じ量へ寄せるときも設定するよう、最後に設定した量を忘れる
-                        applied.set(None);
+                        if previous == Some(index) {
+                            scroll.set_offset(point(-offset, scroll.offset().y));
+                        } else {
+                            // 選択が変わったら、今のスクロールの位置から DefaultSpatial のバネで動かす (`animateScrollTo`)
+                            centering.update(cx, |centering, _| {
+                                let count = centering.map_or(0, |(count, ..)| count + 1);
+                                *centering = Some((count, -scroll.offset().x, offset));
+                            });
+                            centering_started = true;
+                            // 前の動きと同じ量へ寄せるときも設定するよう、最後に設定した量を忘れる
+                            applied.set(None);
+                        }
                     }
                 }
                 // 位置を知るまでは、選ばれたタブが見えるようにだけスクロールする
@@ -522,14 +529,17 @@ impl<T: PartialEq + 'static> RenderOnce for TabRow<T> {
         }
         if scrollable && *revealed.read(cx) != focused_index {
             revealed.update(cx, |revealed, _| *revealed = focused_index);
-            // フォーカスのあるタブを中央へ寄せ始めたときは、寄せる動きで見えるようにする
+            // 押下で移ったフォーカスは見せず、選択の変化で寄せる動きに任せる (押下でフォーカスが移り、離すと選ぶため)。
+            // フォーカスのあるタブを中央へ寄せ始めたときも、寄せる動きで見えるようにする
             if let Some(index) = focused_index
+                && window.last_input_was_keyboard()
                 && !(centering_started && focused_index == selected_index)
             {
                 scroll.scroll_to_item(index + 1);
             }
         }
-        // 中央へ寄せる動きの値でスクロールの位置を設定する。動きが止まった後は設定せず、ホイールなどでのスクロールを妨げない
+        // 中央へ寄せる動きの値でスクロールの位置を設定する。動きが止まった後は設定せず、ホイールなどでのスクロールを妨げない。
+        // 動いている間にホイールやフォーカスで位置が変わったら、その動きは位置を設定しない (`animateScrollTo` がユーザーの入力で止まるのと同じ)
         // バネの状態は包む要素ではなく親の下に保たれるため、並びの id を含めて同じ親の並びどうしで分ける
         let centering = (*centering.read(cx)).map(|(count, from, to)| {
             let scroll = scroll.clone();
@@ -538,7 +548,10 @@ impl<T: PartialEq + 'static> RenderOnce for TabRow<T> {
                 (id, count.to_string()),
                 SpringAnimation::new(spatial).to(to).from(from),
                 move |this, offset| {
-                    if applied.get() != Some(offset) {
+                    let moved = applied.get().is_some_and(|applied| {
+                        ((applied + scroll.offset().x) / px(1.)).abs() > 0.5
+                    });
+                    if !moved && applied.get() != Some(offset) {
                         applied.set(Some(offset));
                         scroll.set_offset(point(-offset, scroll.offset().y));
                     }
@@ -1308,6 +1321,62 @@ mod tests {
             [(255., 90.)],
             "寄せ終えた後のスクロールを戻さないこと"
         );
+    }
+
+    #[gpui::test]
+    fn スクロールする並びは中央へ寄せる途中にスクロールすると寄せるのをやめる(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = add_scroll_row(
+            cx,
+            ScrollRowView {
+                selected: Some(0),
+                labels: &SHORT,
+                follow: true,
+                fixed: false,
+            },
+            false,
+        );
+        settle(cx);
+        view.update(cx, |view, cx| {
+            view.selected = Some(5);
+            cx.notify();
+        });
+        settle(cx);
+        cx.simulate_event(gpui::ScrollEvent {
+            position: point(px(200.), px(20.)),
+            delta: gpui::ScrollDelta::Pixels(point(px(100.), px(0.))),
+            ..Default::default()
+        });
+        settle(cx);
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        settle(cx);
+        assert_ne!(indicator(cx), [(155., 90.)], "中央まで寄せないこと");
+    }
+
+    #[gpui::test]
+    fn スクロールする並びは押下でフォーカスが移っただけではスクロールしない(
+        cx: &mut TestAppContext,
+    ) {
+        let (_, cx) = add_scroll_row(
+            cx,
+            ScrollRowView {
+                selected: Some(0),
+                labels: &SHORT,
+                follow: false,
+                fixed: false,
+            },
+            true,
+        );
+        settle(cx);
+        // 4 番目のタブ (322〜412) は右端が切れている
+        cx.simulate_mouse_down(
+            point(px(350.), px(20.)),
+            gpui::MouseButton::Left,
+            Modifiers::none(),
+        );
+        settle(cx);
+        assert_eq!(indicator(cx), [(52., 90.)]);
     }
 
     #[gpui::test]
