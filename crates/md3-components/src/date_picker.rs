@@ -239,6 +239,7 @@ pub(crate) struct DateInputField {
     pub trailing: Option<AnyElement>,
     /// 欄の下に余白を取るか
     pub bottom_padding: bool,
+    /// 欄のカーソルを点滅させるか
     pub caret_blink: bool,
     pub theme: SharedTheme,
 }

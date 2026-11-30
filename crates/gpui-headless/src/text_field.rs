@@ -478,7 +478,13 @@ impl RenderOnce for TextField {
                 {
                     let task = cx.spawn(async move |this, cx| {
                         cx.background_executor().timer(remaining).await;
-                        this.update(cx, |_, cx| cx.notify()).ok();
+                        // タイマーは切り替えの時刻より少し早く発火することがある (Web の setTimeout は ms 未満を
+                        // 切り捨てる)。同じ段階のまま描いても予約し直せるよう、通知の前に予約を外す
+                        this.update(cx, |blink: &mut CaretBlink, cx| {
+                            blink.timer = None;
+                            cx.notify();
+                        })
+                        .ok();
                     });
                     blink.timer = Some((phase, task));
                 }

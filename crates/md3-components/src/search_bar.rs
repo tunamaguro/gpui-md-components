@@ -521,7 +521,6 @@ mod tests {
         assert_eq!(x + w, 404.);
     }
 
-    #[cfg(debug_assertions)]
     #[gpui::test]
     fn caret_blink_に_false_を渡すとカーソルを点滅させない(
         cx: &mut TestAppContext,
@@ -543,6 +542,7 @@ mod tests {
         assert!(caret(cx));
     }
 
+    #[cfg(debug_assertions)]
     #[gpui::test]
     fn 末尾の要素が無ければ文の後ろに_16_の余白を空ける(
         cx: &mut TestAppContext,
