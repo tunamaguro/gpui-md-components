@@ -213,7 +213,9 @@ impl TextField {
 
     /// `blink` が true ならカーソルを点滅させる。既定では true
     ///
-    /// 点滅の仕方と止まる条件は [`HeadlessTextField::caret_blink`] と同じ。
+    /// 点滅するカーソルは 0.5 秒ごとに表示と非表示を繰り返す。文字列・選択・フォーカス・ウィンドウが前面にあるかが変わると
+    /// 表示から始め直し、変わらないまま 10 秒経つと表示したまま止める。
+    /// `blink` が true でも、動きを減らす設定 ([`App::reduce_motion`]) のときとウィンドウが前面に無いときは点滅させない。
     /// OS のカーソルの点滅の設定を反映するには、その設定を `blink` に渡す
     pub fn caret_blink(mut self, blink: bool) -> Self {
         self.caret_blink = blink;
