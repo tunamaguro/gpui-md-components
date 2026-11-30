@@ -370,8 +370,8 @@ impl Look {
                 let this = this.when(focus_visible, |this| {
                     this.bg(state_layer(state::FOCUS_STATE_LAYER_OPACITY))
                 });
-                // gpui は group_hover を自身のスタイルの後に重ねるが、キー入力の後はマウスを動かすまで当てない。
-                // hover 中に Tab でフォーカスするとフォーカスの層に、その後マウスを動かすと hover の層になる
+                // gpui は group_hover を自身のスタイルの後に重ねるが、キー入力の後はマウスを動かすか押すまで当てない。
+                // hover 中にキーでフォーカスを移すとフォーカスの層に、その後マウスを動かすと hover の層になる
                 this.group_hover(GROUP, |style| {
                     style.bg(state_layer(state::HOVER_STATE_LAYER_OPACITY))
                 })
@@ -1202,7 +1202,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn 状態レイヤーは_tab_の後はフォーカスの層を_マウスを動かした後は_hover_の層を描く(
+    fn 状態レイヤーは_tab_の後はフォーカスの層を_ボタン内でマウスを動かした後は_hover_の層を描く(
         cx: &mut TestAppContext,
     ) {
         let cx = add_view(cx, || {
