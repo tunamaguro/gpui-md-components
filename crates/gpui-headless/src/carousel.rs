@@ -155,8 +155,13 @@ fn settle_index(
     match snap {
         CarouselSnap::SingleAdvance => step,
         _ => {
+            // 開始項目と同じ位置に止まる項目は、開始項目と同じとみなして先へ進める
             let nearest = layout.nearest(offset);
-            if nearest == start { step } else { nearest }
+            if layout.snap_offset(nearest) == start_offset {
+                step
+            } else {
+                nearest
+            }
         }
     }
 }
@@ -884,6 +889,10 @@ mod tests {
                 origin,
                 origin - 10.0
             ),
+            6
+        ); // 最寄りの項目が開始項目と同じ位置に止まる場合も、その位置を飛ばす
+        assert_eq!(
+            settle_index(&layout, CarouselSnap::Nearest, 8, origin, origin - 10.0),
             6
         );
     }
