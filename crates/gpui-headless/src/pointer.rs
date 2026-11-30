@@ -107,6 +107,8 @@ impl<E: Element> Element for PointerLayer<E> {
             // ウィンドウの外でボタンを離した場合は離す操作が届かないため、移動のときにも確かめる
             if event.pressed_button != Some(MouseButton::Left) {
                 pointer.update(cx, |pointer, _| pointer.dragging = false);
+                // gpui は離したときにしか押している状態の描き直しを求めないため、押している間の見た目を戻すよう描き直す
+                window.refresh();
                 return;
             }
             if let Some(drag) = &drag {
