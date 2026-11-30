@@ -370,7 +370,7 @@ impl Look {
                 let this = this.when(focus_visible, |this| {
                     this.bg(state_layer(state::FOCUS_STATE_LAYER_OPACITY))
                 });
-                // gpui は group_hover を自身のスタイルの後に重ねるため、hover がフォーカスより優先される
+                // gpui は group_hover を自身のスタイルの後に重ねるが、キー入力からマウスを動かすまでは当てない。hover とフォーカスのうち後に起きた方の層になる
                 this.group_hover(GROUP, |style| {
                     style.bg(state_layer(state::HOVER_STATE_LAYER_OPACITY))
                 })
@@ -1198,6 +1198,55 @@ mod tests {
             cx.init_md3_theme(window);
             view
         })
+    }
+
+    #[gpui::test]
+    fn 状態レイヤーは_hover_とフォーカスのうち後に起きた方を描く(
+        cx: &mut TestAppContext,
+    ) {
+        let cx = add_view(cx, || {
+            IconButton::new("icon-button", md3_icons::ADD, "Add")
+                .variant(IconButtonVariant::Filled)
+                .into_any_element()
+        });
+        // activate の後の最初のマウス移動で位置が原点に戻らないよう、先に済ませる
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        let painted = |cx: &mut VisualTestContext, opacity: f32| {
+            cx.update(|window, cx| {
+                let theme = cx.md3_theme();
+                let layer: gpui::Background = theme
+                    .color(filled_icon_button::CONTAINER_COLOR)
+                    .blend(theme.color(filled_icon_button::COLOR).opacity(opacity))
+                    .into();
+                window
+                    .painted_quads()
+                    .iter()
+                    .any(|quad| quad.background == layer)
+            })
+        };
+        let hover = |cx: &mut VisualTestContext| painted(cx, state::HOVER_STATE_LAYER_OPACITY);
+        let focus = |cx: &mut VisualTestContext| painted(cx, state::FOCUS_STATE_LAYER_OPACITY);
+        let move_to = |cx: &mut VisualTestContext, x: f32| {
+            cx.simulate_mouse_move(point(px(x), px(20.)), None, Modifiers::none());
+            cx.run_until_parked();
+        };
+
+        move_to(cx, 20.);
+        assert!(hover(cx) && !focus(cx), "hover の層を描くこと");
+        cx.simulate_keystrokes("tab");
+        cx.run_until_parked();
+        assert!(
+            focus(cx) && !hover(cx),
+            "hover の後にフォーカスするとフォーカスの層を描くこと"
+        );
+        move_to(cx, 300.);
+        assert!(focus(cx), "ポインタが離れてもフォーカスの層を描くこと");
+        move_to(cx, 20.);
+        assert!(
+            hover(cx) && !focus(cx),
+            "フォーカスの後に hover すると hover の層を描くこと"
+        );
     }
 
     /// 最初に描いた矩形 (容器) の左上の角丸の半径と塗りと枠線の太さ (論理ピクセル)。

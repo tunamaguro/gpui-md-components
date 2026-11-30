@@ -23,6 +23,7 @@ Cargo.toml で固定している gpui (zed@37faef81) で確かめた内容。gpu
 - 自前のヒットボックスと `MouseMoveEvent` で hover を追うと、マウスを動かさずに配置が変わったときに古いままになる。`on_hover` は描画のたびに決め直す
 - `on_hover` の既定 (`HoverListenerMode::InputModalityAware`) は、キー入力の後に false を伝える。位置だけで決めたいときは `hover_listener_mode(HoverListenerMode::InputModalityIndependent)` を使う
 - `MouseExitEvent` ではマウスの位置が更新されないため、`on_hover` が伝えた false は次の描画で true に戻る
+- `hover`・`group_hover` のスタイルも、キー入力の後はマウスを動かすか押すまで当たらない (`HitboxId::is_hovered` が入力の種類を見る)。hover 中に Tab でフォーカスした部品は、フォーカスのスタイルだけで描かれる
 
 ## キー入力
 

@@ -130,7 +130,7 @@ where
             } else {
                 this.shadow(rest)
             };
-            // gpui は group_hover を自身のスタイルの後に重ねるため、hover がフォーカスより優先される
+            // gpui は group_hover を自身のスタイルの後に重ねるが、キー入力からマウスを動かすまでは当てない。hover とフォーカスのうち後に起きた方の層になる
             this.group_hover(GROUP, |style| {
                 style
                     .bg(state_layer(state::HOVER_STATE_LAYER_OPACITY))
