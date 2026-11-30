@@ -98,7 +98,9 @@ impl FullScreenDialog {
     /// バーの右端に、内容を確定して閉じるボタンとして `button` を置く。Text button を置くこと
     ///
     /// バーは `button` を折り返さず縮めないため、短いラベル (Save など) にすること。閉じるボタン (置いた場合)、
-    /// ラベルを含む `button` の幅、バーの左右の余白を足した幅が、アプリが対応する最も狭いウィンドウの幅に収まるようにすること
+    /// ラベルを含む `button` の幅 (Text button は 58dp 以上)、バーの左右の余白、
+    /// フォーカスリングを収めるために `button` の右に足す余白 (バーの右の余白と合わせて 5dp 以上) を足した幅が、
+    /// アプリが対応する最も狭いウィンドウの幅に収まるようにすること
     pub fn confirm_button(mut self, button: impl IntoElement) -> Self {
         self.confirm_button = Some(button.into_any_element());
         self
@@ -156,14 +158,13 @@ impl RenderOnce for FullScreenDialog {
         }
         if let Some(button) = self.confirm_button {
             // Text button のリングはボタンの外側に広がり、バーの右の余白に収まらずウィンドウの端で切れるため、
-            // 足りない分をボタンの右に空ける
+            // 足りない分をボタンの右に空ける。レイアウトは長さごとに装置の画素へ丸めるため、
+            // リングの張り出しを装置の画素へ切り上げ、丸めた後のバーの余白を引く
+            let scale = window.scale_factor();
             let ring_outset = dp(focus_ring::OUTWARD_OFFSET) + dp(focus_ring::WIDTH);
-            bar = bar.child(
-                div()
-                    .flex()
-                    .pr((ring_outset - dp(app_bar::TRAILING_SPACE)).max(px(0.)))
-                    .child(button),
-            );
+            let ring_outset = px((ring_outset / px(1.) * scale).ceil() / scale);
+            let space = ring_outset - window.pixel_snap(dp(app_bar::TRAILING_SPACE));
+            bar = bar.child(div().flex().pr(space.max(px(0.))).child(button));
         }
         dialog
             .scrim(div())
@@ -500,6 +501,18 @@ mod tests {
             x + w,
             width - 5.,
             "ボタンの右端をウィンドウの右端から 5 離すこと"
+        );
+        // 112.5% では、バーの余白 4 は装置の画素 4 に丸められ、リングは装置の画素 5.625 広がる
+        cx.simulate_scale_factor_change(1.125);
+        cx.run_until_parked();
+        let (x, _, w, _) = *quads(cx, ColorRole::Primary)
+            .first()
+            .expect("確定するボタンの中の要素を描くこと");
+        let right = (x + w) * 1.125 + 5. * 1.125;
+        assert!(
+            right <= width * 1.125,
+            "リングの右端 {right} をウィンドウの右端 {} の中に収めること",
+            width * 1.125
         );
     }
 
