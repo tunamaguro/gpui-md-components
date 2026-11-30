@@ -1,10 +1,10 @@
 //! ツールチップを並べるページ
 
+use crate::scroll_page::ScrollPage;
 use gpui::{
     Context, IntoElement, ParentElement as _, Refineable as _, Render, SharedString, Styled as _,
     Window, div,
 };
-use gpui_headless::scroll_area::ScrollArea;
 use md3_components::{
     IconButton, IconButtonVariant, IconToggleButton, RichTooltip, Tooltip, TooltipVariant,
 };
@@ -23,14 +23,13 @@ pub struct TooltipPage {
 }
 
 impl Render for TooltipPage {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.md3_theme().clone();
         let favorite = self.favorite;
         let row = || div().flex().flex_wrap().items_center().gap_4();
 
-        ScrollArea::new("tooltip-page")
-.aria_label("Tooltip")
-.size_full()
+        let page = ScrollPage::new("tooltip-page", window, cx);
+        page.wrap(page.area().aria_label("Tooltip")
             .bg(theme.color(ColorRole::Surface))
             .text_color(theme.color(ColorRole::OnSurface))
 .child(div()
@@ -135,7 +134,7 @@ impl Render for TooltipPage {
                         "backups",
                         format!("Backed up {} times", self.backups),
                     )),
-            ))
+            )))
     }
 }
 

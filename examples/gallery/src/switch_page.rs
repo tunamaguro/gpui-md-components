@@ -1,9 +1,9 @@
 //! スイッチの状態を並べるページ
 
+use crate::scroll_page::ScrollPage;
 use gpui::{
     Context, IntoElement, ParentElement as _, Refineable as _, Render, Styled as _, Window, div,
 };
-use gpui_headless::scroll_area::ScrollArea;
 use md3_components::Switch;
 use md3_theme::md3_color::ColorRole;
 use md3_theme::md3_tokens::typography::TypeScale;
@@ -19,7 +19,7 @@ pub struct SwitchPage {
 }
 
 impl Render for SwitchPage {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.md3_theme().clone();
         let row = |name: &'static str, configure: fn(Switch) -> Switch| {
             div()
@@ -33,54 +33,58 @@ impl Render for SwitchPage {
                 }))
         };
 
-        ScrollArea::new("switch-page")
-            .aria_label("Switch")
-            .size_full()
-            .bg(theme.color(ColorRole::Surface))
-            .text_color(theme.color(ColorRole::OnSurface))
-            .child(
-                div()
-                    .p_6()
-                    .flex()
-                    .flex_col()
-                    .items_start()
-                    .gap_6()
-                    .child(row("Enabled", |switch| switch))
-                    .child(row("Icon", |switch| switch.check_icon(true)))
-                    .child(row("Disabled", |switch| switch.disabled(true)))
-                    .child(row("Disabled icon", |switch| {
-                        switch.disabled(true).check_icon(true)
-                    }))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_6()
-                            .child(label(&theme, "Wi-Fi").w_32())
-                            .child(Switch::new("wifi", self.wifi).aria_label("Wi-Fi").on_click(
-                                cx.listener(|this, checked: &bool, _, cx| {
-                                    this.wifi = *checked;
-                                    cx.notify();
-                                }),
-                            )),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_6()
-                            .child(label(&theme, "Bluetooth").w_32())
-                            .child(
-                                Switch::new("bluetooth", self.bluetooth)
-                                    .aria_label("Bluetooth")
-                                    .check_icon(true)
-                                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                                        this.bluetooth = *checked;
-                                        cx.notify();
-                                    })),
-                            ),
-                    ),
-            )
+        let page = ScrollPage::new("switch-page", window, cx);
+        page.wrap(
+            page.area()
+                .aria_label("Switch")
+                .bg(theme.color(ColorRole::Surface))
+                .text_color(theme.color(ColorRole::OnSurface))
+                .child(
+                    div()
+                        .p_6()
+                        .flex()
+                        .flex_col()
+                        .items_start()
+                        .gap_6()
+                        .child(row("Enabled", |switch| switch))
+                        .child(row("Icon", |switch| switch.check_icon(true)))
+                        .child(row("Disabled", |switch| switch.disabled(true)))
+                        .child(row("Disabled icon", |switch| {
+                            switch.disabled(true).check_icon(true)
+                        }))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_6()
+                                .child(label(&theme, "Wi-Fi").w_32())
+                                .child(
+                                    Switch::new("wifi", self.wifi).aria_label("Wi-Fi").on_click(
+                                        cx.listener(|this, checked: &bool, _, cx| {
+                                            this.wifi = *checked;
+                                            cx.notify();
+                                        }),
+                                    ),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_6()
+                                .child(label(&theme, "Bluetooth").w_32())
+                                .child(
+                                    Switch::new("bluetooth", self.bluetooth)
+                                        .aria_label("Bluetooth")
+                                        .check_icon(true)
+                                        .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                                            this.bluetooth = *checked;
+                                            cx.notify();
+                                        })),
+                                ),
+                        ),
+                ),
+        )
     }
 }
 

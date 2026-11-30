@@ -1,10 +1,10 @@
 //! 分割ボタンを並べるページ
 
+use crate::scroll_page::ScrollPage;
 use gpui::{
     Context, IntoElement, ParentElement as _, Refineable as _, Render, SharedString, Styled as _,
     Window, div,
 };
-use gpui_headless::scroll_area::ScrollArea;
 use md3_components::{ButtonSize, Menu, MenuGroup, MenuItem, SplitButton, SplitButtonVariant};
 use md3_theme::md3_color::ColorRole;
 use md3_theme::md3_tokens::typography::TypeScale;
@@ -71,7 +71,7 @@ impl SplitButtonPage {
 }
 
 impl Render for SplitButtonPage {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.md3_theme().clone();
         let variants = div().flex().flex_wrap().gap_4().children(
             VARIANTS.map(|(id, text, variant)| self.split_button(id, text, cx).variant(variant)),
@@ -88,32 +88,34 @@ impl Render for SplitButtonPage {
             }));
         let disabled = self.split_button("disabled", "Disabled", cx).disabled(true);
 
-        ScrollArea::new("split-button-page")
-            .aria_label("Split Button")
-            .size_full()
-            .bg(theme.color(ColorRole::Surface))
-            .text_color(theme.color(ColorRole::OnSurface))
-            .child(
-                div()
-                    .p_6()
-                    .flex()
-                    .flex_col()
-                    .gap_6()
-                    .child(label(
-                        &theme,
-                        "last-action",
-                        format!(
-                            "最後の操作: {}",
-                            self.last_action.as_deref().unwrap_or("なし")
-                        ),
-                    ))
-                    .child(label(&theme, "variants-label", "Variants"))
-                    .child(variants)
-                    .child(label(&theme, "sizes-label", "Sizes with icons"))
-                    .child(sizes)
-                    .child(label(&theme, "disabled-label", "Disabled"))
-                    .child(div().flex().child(disabled)),
-            )
+        let page = ScrollPage::new("split-button-page", window, cx);
+        page.wrap(
+            page.area()
+                .aria_label("Split Button")
+                .bg(theme.color(ColorRole::Surface))
+                .text_color(theme.color(ColorRole::OnSurface))
+                .child(
+                    div()
+                        .p_6()
+                        .flex()
+                        .flex_col()
+                        .gap_6()
+                        .child(label(
+                            &theme,
+                            "last-action",
+                            format!(
+                                "最後の操作: {}",
+                                self.last_action.as_deref().unwrap_or("なし")
+                            ),
+                        ))
+                        .child(label(&theme, "variants-label", "Variants"))
+                        .child(variants)
+                        .child(label(&theme, "sizes-label", "Sizes with icons"))
+                        .child(sizes)
+                        .child(label(&theme, "disabled-label", "Disabled"))
+                        .child(div().flex().child(disabled)),
+                ),
+        )
     }
 }
 

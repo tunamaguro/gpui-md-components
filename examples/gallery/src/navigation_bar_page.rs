@@ -1,11 +1,11 @@
 //! ナビゲーションバーを並べるページ
 
+use crate::scroll_page::ScrollPage;
 use gpui::{
     Context, FocusHandle, InteractiveElement as _, IntoElement, ParentElement as _,
     Refineable as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
     div, px,
 };
-use gpui_headless::scroll_area::ScrollArea;
 use md3_components::{
     NavigationBar, NavigationBarArrangement, NavigationBarItem, NavigationItemIconPosition,
     TabPanel,
@@ -45,7 +45,7 @@ impl NavigationBarPage {
 }
 
 impl Render for NavigationBarPage {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.md3_theme().clone();
         let items = |prefix: &'static str, position: NavigationItemIconPosition| {
             DESTINATIONS
@@ -77,46 +77,48 @@ impl Render for NavigationBarPage {
                 .child(label(&theme, id, format!("{name} content")))
         };
 
-        ScrollArea::new("navigation-bar-page")
-            .aria_label("Navigation Bar")
-            .size_full()
-            .bg(theme.color(ColorRole::Surface))
-            .text_color(theme.color(ColorRole::OnSurface))
-            .child(
-                div()
-                    .p_6()
-                    .flex()
-                    .flex_col()
-                    .items_start()
-                    .gap_6()
-                    .child(label(&theme, "equal-weight", "Equal weight, icon on top"))
-                    .child(
-                        NavigationBar::new("compact", Some(self.compact))
-                            .aria_label("Compact navigation")
-                            .on_change(cx.listener(|this, index: &usize, _, cx| {
-                                this.compact = *index;
-                                cx.notify();
-                            }))
-                            .items(items("compact", NavigationItemIconPosition::Top))
-                            .w(px(412.))
-                            .max_w_full(),
-                    )
-                    .child(panel("compact-panel", self.compact, &self.compact_panel))
-                    .child(label(&theme, "centered", "Centered, icon at start"))
-                    .child(
-                        NavigationBar::new("wide", Some(self.wide))
-                            .aria_label("Wide navigation")
-                            .arrangement(NavigationBarArrangement::Centered)
-                            .on_change(cx.listener(|this, index: &usize, _, cx| {
-                                this.wide = *index;
-                                cx.notify();
-                            }))
-                            .items(items("wide", NavigationItemIconPosition::Start))
-                            .w(px(840.))
-                            .max_w_full(),
-                    )
-                    .child(panel("wide-panel", self.wide, &self.wide_panel)),
-            )
+        let page = ScrollPage::new("navigation-bar-page", window, cx);
+        page.wrap(
+            page.area()
+                .aria_label("Navigation Bar")
+                .bg(theme.color(ColorRole::Surface))
+                .text_color(theme.color(ColorRole::OnSurface))
+                .child(
+                    div()
+                        .p_6()
+                        .flex()
+                        .flex_col()
+                        .items_start()
+                        .gap_6()
+                        .child(label(&theme, "equal-weight", "Equal weight, icon on top"))
+                        .child(
+                            NavigationBar::new("compact", Some(self.compact))
+                                .aria_label("Compact navigation")
+                                .on_change(cx.listener(|this, index: &usize, _, cx| {
+                                    this.compact = *index;
+                                    cx.notify();
+                                }))
+                                .items(items("compact", NavigationItemIconPosition::Top))
+                                .w(px(412.))
+                                .max_w_full(),
+                        )
+                        .child(panel("compact-panel", self.compact, &self.compact_panel))
+                        .child(label(&theme, "centered", "Centered, icon at start"))
+                        .child(
+                            NavigationBar::new("wide", Some(self.wide))
+                                .aria_label("Wide navigation")
+                                .arrangement(NavigationBarArrangement::Centered)
+                                .on_change(cx.listener(|this, index: &usize, _, cx| {
+                                    this.wide = *index;
+                                    cx.notify();
+                                }))
+                                .items(items("wide", NavigationItemIconPosition::Start))
+                                .w(px(840.))
+                                .max_w_full(),
+                        )
+                        .child(panel("wide-panel", self.wide, &self.wide_panel)),
+                ),
+        )
     }
 }
 

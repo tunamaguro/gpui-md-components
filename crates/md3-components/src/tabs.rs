@@ -668,7 +668,7 @@ impl<T> Tab<T> {
 ///
 /// 支援技術には role `tabpanel` として公開される。名前は `aria_label` で、選ばれたタブのラベルと同じ名前を与えること。
 /// パネル自身はフォーカスを持たない。パネルの中に Tab で到達できる要素が無い場合と、最初の内容がフォーカスできない場合は、
-/// `tab_stop(true)` にしたフォーカスを `track_focus` で渡し、Tab でパネルに到達できるようにすること。
+/// `tab_stop(true)` にしたフォーカスを [`TabPanel::track_focus`] で渡し、Tab でパネルに到達できるようにすること。
 /// パネル自身は見た目を持たない。見た目は [`Styled`] と [`InteractiveElement`] で呼び出し側が付ける
 #[derive(IntoElement)]
 pub struct TabPanel(HeadlessTabPanel);
@@ -679,6 +679,14 @@ impl TabPanel {
     /// `id` は同じ親の中で一意にし、描画のたびに同じ値を渡すこと
     pub fn new(id: impl Into<ElementId>) -> Self {
         Self(HeadlessTabPanel::new(id))
+    }
+
+    /// `focus_handle` をこのパネルのフォーカスとして使う
+    ///
+    /// Tab で到達できるかは `focus_handle` の設定に従う。
+    /// パネルがフォーカスを受けると、パネルを囲む gpui-headless の `ScrollArea` の表示範囲に収める
+    pub fn track_focus(self, focus_handle: &FocusHandle) -> Self {
+        Self(self.0.track_focus(focus_handle))
     }
 }
 

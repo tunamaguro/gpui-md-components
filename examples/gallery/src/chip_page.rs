@@ -1,6 +1,6 @@
 //! チップを並べるページ
 
-use gpui_headless::scroll_area::ScrollArea;
+use crate::scroll_page::ScrollPage;
 use std::sync::Arc;
 
 use gpui::{
@@ -186,7 +186,7 @@ impl ChipPage {
 }
 
 impl Render for ChipPage {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.md3_theme().clone();
         let actions = |id: &'static str, variant: ChipVariant, cx: &mut Context<Self>| {
             div()
@@ -235,58 +235,60 @@ impl Render for ChipPage {
             None => "Last pressed: none".into(),
         };
 
-        ScrollArea::new("chip-page")
-            .aria_label("Chip")
-            .size_full()
-            .bg(theme.color(ColorRole::Surface))
-            .text_color(theme.color(ColorRole::OnSurface))
-            .child(
-                div()
-                    .p_6()
-                    .flex()
-                    .flex_col()
-                    .items_start()
-                    .gap_4()
-                    .child(label(&theme, "assist", "Assist"))
-                    .child(actions("assist-flat", ChipVariant::Flat, cx))
-                    .child(label(&theme, "assist-elevated", "Assist (elevated)"))
-                    .child(actions("assist-elevated-row", ChipVariant::Elevated, cx))
-                    .child(label(&theme, "suggestion", "Suggestion"))
-                    .child(replies("suggestion-flat", ChipVariant::Flat, cx))
-                    .child(label(
-                        &theme,
-                        "suggestion-elevated",
-                        "Suggestion (elevated)",
-                    ))
-                    .child(replies(
-                        "suggestion-elevated-row",
-                        ChipVariant::Elevated,
-                        cx,
-                    ))
-                    .child(label(&theme, "last-pressed", last_pressed))
-                    .child(label(&theme, "filter", "Filter"))
-                    .child(self.filters(
-                        "filter-flat",
-                        ChipVariant::Flat,
-                        |this| &mut this.flat_filters,
-                        cx,
-                    ))
-                    .child(label(&theme, "filter-elevated", "Filter (elevated)"))
-                    .child(self.filters(
-                        "filter-elevated-row",
-                        ChipVariant::Elevated,
-                        |this| &mut this.elevated_filters,
-                        cx,
-                    ))
-                    .child(label(&theme, "input", "Input"))
-                    .child(self.inputs(cx))
-                    .child(label(&theme, "narrow", "Narrowed to 160px"))
-                    .child(
-                        Chip::new("narrow", "A label too long to fit in the chip")
-                            .icon(md3_icons::MAP)
-                            .w(px(160.)),
-                    ),
-            )
+        let page = ScrollPage::new("chip-page", window, cx);
+        page.wrap(
+            page.area()
+                .aria_label("Chip")
+                .bg(theme.color(ColorRole::Surface))
+                .text_color(theme.color(ColorRole::OnSurface))
+                .child(
+                    div()
+                        .p_6()
+                        .flex()
+                        .flex_col()
+                        .items_start()
+                        .gap_4()
+                        .child(label(&theme, "assist", "Assist"))
+                        .child(actions("assist-flat", ChipVariant::Flat, cx))
+                        .child(label(&theme, "assist-elevated", "Assist (elevated)"))
+                        .child(actions("assist-elevated-row", ChipVariant::Elevated, cx))
+                        .child(label(&theme, "suggestion", "Suggestion"))
+                        .child(replies("suggestion-flat", ChipVariant::Flat, cx))
+                        .child(label(
+                            &theme,
+                            "suggestion-elevated",
+                            "Suggestion (elevated)",
+                        ))
+                        .child(replies(
+                            "suggestion-elevated-row",
+                            ChipVariant::Elevated,
+                            cx,
+                        ))
+                        .child(label(&theme, "last-pressed", last_pressed))
+                        .child(label(&theme, "filter", "Filter"))
+                        .child(self.filters(
+                            "filter-flat",
+                            ChipVariant::Flat,
+                            |this| &mut this.flat_filters,
+                            cx,
+                        ))
+                        .child(label(&theme, "filter-elevated", "Filter (elevated)"))
+                        .child(self.filters(
+                            "filter-elevated-row",
+                            ChipVariant::Elevated,
+                            |this| &mut this.elevated_filters,
+                            cx,
+                        ))
+                        .child(label(&theme, "input", "Input"))
+                        .child(self.inputs(cx))
+                        .child(label(&theme, "narrow", "Narrowed to 160px"))
+                        .child(
+                            Chip::new("narrow", "A label too long to fit in the chip")
+                                .icon(md3_icons::MAP)
+                                .w(px(160.)),
+                        ),
+                ),
+        )
     }
 }
 

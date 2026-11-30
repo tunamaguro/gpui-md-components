@@ -1,10 +1,10 @@
 //! デイトピッカーを並べるページ
 
+use crate::scroll_page::ScrollPage;
 use gpui::{
     Context, IntoElement, ParentElement as _, Refineable as _, Render, SharedString, Styled as _,
     Window, div, px,
 };
-use gpui_headless::scroll_area::ScrollArea;
 use md3_components::{
     Button, ButtonVariant, Date, DatePicker, DatePickerDialog, DatePickerDisplayMode, DateRange,
     DateRangePicker, DockedDatePicker,
@@ -55,7 +55,7 @@ impl DatePickerPage {
 }
 
 impl Render for DatePickerPage {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.md3_theme().clone();
         let today = Date::new(TODAY.0, TODAY.1, TODAY.2).expect("today is a valid date");
         let format = |date: Option<Date>| match date {
@@ -68,10 +68,9 @@ impl Render for DatePickerPage {
             None => "Selected: none".to_owned(),
         };
         let column = || div().flex().flex_col().items_start().gap(px(16.));
-        ScrollArea::new("date-picker-page")
-            .aria_label("Date Picker")
-            .size_full()
-            .child(
+        let page = ScrollPage::new("date-picker-page", window, cx);
+        page.wrap(
+            page.area().aria_label("Date Picker").child(
                 div()
                     .flex()
                     .flex_wrap()
@@ -222,7 +221,8 @@ impl Render for DatePickerPage {
                                     )),
                             ),
                     ),
-            )
+            ),
+        )
     }
 }
 

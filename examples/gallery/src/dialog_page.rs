@@ -1,10 +1,10 @@
 //! ダイアログを並べるページ
 
+use crate::scroll_page::ScrollPage;
 use gpui::{
     Context, FocusHandle, IntoElement, ParentElement as _, Refineable as _, Render, SharedString,
     Styled as _, Window, div,
 };
-use gpui_headless::scroll_area::ScrollArea;
 use md3_components::{Button, ButtonVariant, Dialog, DialogKind, FullScreenDialog, IconButton};
 use md3_theme::md3_color::ColorRole;
 use md3_theme::md3_tokens::typography::TypeScale;
@@ -62,16 +62,15 @@ impl DialogPage {
 }
 
 impl Render for DialogPage {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.md3_theme().clone();
         let last_action = match &self.last_action {
             Some(action) => format!("Last action: {action}"),
             None => "Last action: none".to_string(),
         };
 
-        ScrollArea::new("dialog-page")
-.aria_label("Dialog")
-.size_full()
+        let page = ScrollPage::new("dialog-page", window, cx);
+        page.wrap(page.area().aria_label("Dialog")
             .bg(theme.color(ColorRole::Surface))
             .text_color(theme.color(ColorRole::OnSurface))
 .child(div()
@@ -127,7 +126,7 @@ impl Render for DialogPage {
                     .confirm_button(self.action("long-agree", "Agree", cx))
                     .dismiss_button(self.action("long-decline", "Decline", cx)),
             )
-            .child(self.full_screen_dialog(cx)))
+            .child(self.full_screen_dialog(cx))))
     }
 }
 

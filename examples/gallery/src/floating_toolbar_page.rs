@@ -1,9 +1,9 @@
 //! フローティングツールバーとドッキングツールバーを並べるページ
 
+use crate::scroll_page::ScrollPage;
 use gpui::{
     Context, IntoElement, ParentElement as _, Refineable as _, Render, Styled as _, Window, div, px,
 };
-use gpui_headless::scroll_area::ScrollArea;
 use md3_components::{
     DockedToolbar, DockedToolbarArrangement, FloatingToolbar, FloatingToolbarColor,
     FloatingToolbarOrientation, IconButton,
@@ -26,68 +26,70 @@ fn edit_toolbar(id: &'static str) -> FloatingToolbar {
 }
 
 impl Render for FloatingToolbarPage {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.md3_theme().clone();
 
-        ScrollArea::new("floating-toolbar-page")
-            .aria_label("Floating Toolbar")
-            .size_full()
-            .bg(theme.color(ColorRole::Surface))
-            .text_color(theme.color(ColorRole::OnSurface))
-            .child(
-                div()
-                    .p_6()
-                    .flex()
-                    .flex_col()
-                    .items_start()
-                    .gap_6()
-                    .child(label(&theme, "Standard"))
-                    .child(edit_toolbar("standard"))
-                    .child(label(&theme, "Vibrant"))
-                    .child(edit_toolbar("vibrant").color(FloatingToolbarColor::Vibrant))
-                    .child(label(&theme, "Vertical"))
-                    .child(
-                        FloatingToolbar::new("vertical", "Format")
-                            .orientation(FloatingToolbarOrientation::Vertical)
-                            .action(IconButton::new("bold", md3_icons::FORMAT_BOLD, "Bold"))
-                            .action(IconButton::new(
-                                "italic",
-                                md3_icons::FORMAT_ITALIC,
-                                "Italic",
-                            ))
-                            .action(IconButton::new(
-                                "underline",
-                                md3_icons::FORMAT_UNDERLINED,
-                                "Underline",
-                            )),
-                    )
-                    .child(label(&theme, "Docked"))
-                    .child(
-                        DockedToolbar::new("docked", "Navigation")
-                            .max_w(px(412.))
-                            .action(IconButton::new("back", md3_icons::ARROW_BACK, "Back"))
-                            .action(IconButton::new("undo", md3_icons::UNDO, "Undo"))
-                            .action(IconButton::new("redo", md3_icons::REDO, "Redo"))
-                            .action(IconButton::new("edit", md3_icons::EDIT, "Edit")),
-                    )
-                    .child(label(&theme, "Docked (centered)"))
-                    .child(
-                        DockedToolbar::new("docked-centered", "Format")
-                            .arrangement(DockedToolbarArrangement::Centered)
-                            .max_w(px(412.))
-                            .action(IconButton::new("bold", md3_icons::FORMAT_BOLD, "Bold"))
-                            .action(IconButton::new(
-                                "italic",
-                                md3_icons::FORMAT_ITALIC,
-                                "Italic",
-                            ))
-                            .action(IconButton::new(
-                                "underline",
-                                md3_icons::FORMAT_UNDERLINED,
-                                "Underline",
-                            )),
-                    ),
-            )
+        let page = ScrollPage::new("floating-toolbar-page", window, cx);
+        page.wrap(
+            page.area()
+                .aria_label("Floating Toolbar")
+                .bg(theme.color(ColorRole::Surface))
+                .text_color(theme.color(ColorRole::OnSurface))
+                .child(
+                    div()
+                        .p_6()
+                        .flex()
+                        .flex_col()
+                        .items_start()
+                        .gap_6()
+                        .child(label(&theme, "Standard"))
+                        .child(edit_toolbar("standard"))
+                        .child(label(&theme, "Vibrant"))
+                        .child(edit_toolbar("vibrant").color(FloatingToolbarColor::Vibrant))
+                        .child(label(&theme, "Vertical"))
+                        .child(
+                            FloatingToolbar::new("vertical", "Format")
+                                .orientation(FloatingToolbarOrientation::Vertical)
+                                .action(IconButton::new("bold", md3_icons::FORMAT_BOLD, "Bold"))
+                                .action(IconButton::new(
+                                    "italic",
+                                    md3_icons::FORMAT_ITALIC,
+                                    "Italic",
+                                ))
+                                .action(IconButton::new(
+                                    "underline",
+                                    md3_icons::FORMAT_UNDERLINED,
+                                    "Underline",
+                                )),
+                        )
+                        .child(label(&theme, "Docked"))
+                        .child(
+                            DockedToolbar::new("docked", "Navigation")
+                                .max_w(px(412.))
+                                .action(IconButton::new("back", md3_icons::ARROW_BACK, "Back"))
+                                .action(IconButton::new("undo", md3_icons::UNDO, "Undo"))
+                                .action(IconButton::new("redo", md3_icons::REDO, "Redo"))
+                                .action(IconButton::new("edit", md3_icons::EDIT, "Edit")),
+                        )
+                        .child(label(&theme, "Docked (centered)"))
+                        .child(
+                            DockedToolbar::new("docked-centered", "Format")
+                                .arrangement(DockedToolbarArrangement::Centered)
+                                .max_w(px(412.))
+                                .action(IconButton::new("bold", md3_icons::FORMAT_BOLD, "Bold"))
+                                .action(IconButton::new(
+                                    "italic",
+                                    md3_icons::FORMAT_ITALIC,
+                                    "Italic",
+                                ))
+                                .action(IconButton::new(
+                                    "underline",
+                                    md3_icons::FORMAT_UNDERLINED,
+                                    "Underline",
+                                )),
+                        ),
+                ),
+        )
     }
 }
 

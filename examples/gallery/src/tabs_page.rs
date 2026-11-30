@@ -1,11 +1,10 @@
 //! タブを並べるページ
 
+use crate::scroll_page::ScrollPage;
 use gpui::{
-    Context, FocusHandle, InteractiveElement as _, IntoElement, ParentElement as _,
-    Refineable as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
-    div, px,
+    Context, FocusHandle, IntoElement, ParentElement as _, Refineable as _, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
-use gpui_headless::scroll_area::ScrollArea;
 use md3_components::{Tab, TabPanel, TabRow, TabRowLayout, TabRowVariant};
 use md3_theme::md3_color::ColorRole;
 use md3_theme::md3_tokens::typography::TypeScale;
@@ -64,7 +63,7 @@ impl TabsPage {
 }
 
 impl Render for TabsPage {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.md3_theme().clone();
         // パネルの中にフォーカスできる要素が無いため、パネル自身を Tab で到達できるようにする
         let panel = |id: &'static str, name: &'static str, focus_handle: &FocusHandle| {
@@ -75,101 +74,103 @@ impl Render for TabsPage {
                 .child(label(&theme, id, format!("{name} content")))
         };
 
-        ScrollArea::new("tabs-page")
-            .aria_label("Tabs")
-            .size_full()
-            .bg(theme.color(ColorRole::Surface))
-            .text_color(theme.color(ColorRole::OnSurface))
-            .child(
-                div()
-                    .p_6()
-                    .flex()
-                    .flex_col()
-                    .items_start()
-                    .gap_4()
-                    .child(label(&theme, "primary", "Primary"))
-                    .child(
-                        TabRow::new("trips", Some(self.trip))
-                            .aria_label("Trips")
-                            .on_change(cx.listener(|this, trip: &usize, _, cx| {
-                                this.trip = *trip;
-                                cx.notify();
-                            }))
-                            .tabs(
-                                TRIPS
-                                    .iter()
-                                    .enumerate()
-                                    .map(|(index, name)| Tab::new(*name, index, *name)),
-                            ),
-                    )
-                    .child(panel("trip-panel", TRIPS[self.trip], &self.trip_panel))
-                    .child(label(&theme, "icons", "Primary with icons"))
-                    .child(
-                        TabRow::new("media", Some(self.media))
-                            .aria_label("Media")
-                            .on_change(cx.listener(|this, media: &usize, _, cx| {
-                                this.media = *media;
-                                cx.notify();
-                            }))
-                            .tabs(MEDIA.iter().enumerate().map(|(index, (name, icon))| {
-                                Tab::new(*name, index, *name).icon(*icon)
-                            })),
-                    )
-                    .child(label(&theme, "secondary", "Secondary"))
-                    .child(
-                        TabRow::new("details", Some(self.detail))
-                            .variant(TabRowVariant::Secondary)
-                            .aria_label("Details")
-                            .on_change(cx.listener(|this, detail: &usize, _, cx| {
-                                this.detail = *detail;
-                                cx.notify();
-                            }))
-                            .tabs(
-                                DETAILS
-                                    .iter()
-                                    .enumerate()
-                                    .map(|(index, name)| Tab::new(*name, index, *name)),
-                            ),
-                    )
-                    .child(panel(
-                        "detail-panel",
-                        DETAILS[self.detail],
-                        &self.detail_panel,
-                    ))
-                    .child(label(&theme, "narrow", "Narrowed to 240px"))
-                    .child(
-                        TabRow::new("narrow-details", Some(self.narrow))
-                            .aria_label("Narrow details")
-                            .on_change(cx.listener(|this, narrow: &usize, _, cx| {
-                                this.narrow = *narrow;
-                                cx.notify();
-                            }))
-                            .tabs(
-                                DETAILS
-                                    .iter()
-                                    .enumerate()
-                                    .map(|(index, name)| Tab::new(*name, index, *name)),
-                            )
-                            .w(px(240.)),
-                    )
-                    .child(label(&theme, "scrollable", "Scrollable, narrowed to 480px"))
-                    .child(
-                        TabRow::new("topics", Some(self.topic))
-                            .layout(TabRowLayout::Scrollable)
-                            .aria_label("Topics")
-                            .on_change(cx.listener(|this, topic: &usize, _, cx| {
-                                this.topic = *topic;
-                                cx.notify();
-                            }))
-                            .tabs(
-                                TOPICS
-                                    .iter()
-                                    .enumerate()
-                                    .map(|(index, name)| Tab::new(*name, index, *name)),
-                            )
-                            .w(px(480.)),
-                    ),
-            )
+        let page = ScrollPage::new("tabs-page", window, cx);
+        page.wrap(
+            page.area()
+                .aria_label("Tabs")
+                .bg(theme.color(ColorRole::Surface))
+                .text_color(theme.color(ColorRole::OnSurface))
+                .child(
+                    div()
+                        .p_6()
+                        .flex()
+                        .flex_col()
+                        .items_start()
+                        .gap_4()
+                        .child(label(&theme, "primary", "Primary"))
+                        .child(
+                            TabRow::new("trips", Some(self.trip))
+                                .aria_label("Trips")
+                                .on_change(cx.listener(|this, trip: &usize, _, cx| {
+                                    this.trip = *trip;
+                                    cx.notify();
+                                }))
+                                .tabs(
+                                    TRIPS
+                                        .iter()
+                                        .enumerate()
+                                        .map(|(index, name)| Tab::new(*name, index, *name)),
+                                ),
+                        )
+                        .child(panel("trip-panel", TRIPS[self.trip], &self.trip_panel))
+                        .child(label(&theme, "icons", "Primary with icons"))
+                        .child(
+                            TabRow::new("media", Some(self.media))
+                                .aria_label("Media")
+                                .on_change(cx.listener(|this, media: &usize, _, cx| {
+                                    this.media = *media;
+                                    cx.notify();
+                                }))
+                                .tabs(MEDIA.iter().enumerate().map(|(index, (name, icon))| {
+                                    Tab::new(*name, index, *name).icon(*icon)
+                                })),
+                        )
+                        .child(label(&theme, "secondary", "Secondary"))
+                        .child(
+                            TabRow::new("details", Some(self.detail))
+                                .variant(TabRowVariant::Secondary)
+                                .aria_label("Details")
+                                .on_change(cx.listener(|this, detail: &usize, _, cx| {
+                                    this.detail = *detail;
+                                    cx.notify();
+                                }))
+                                .tabs(
+                                    DETAILS
+                                        .iter()
+                                        .enumerate()
+                                        .map(|(index, name)| Tab::new(*name, index, *name)),
+                                ),
+                        )
+                        .child(panel(
+                            "detail-panel",
+                            DETAILS[self.detail],
+                            &self.detail_panel,
+                        ))
+                        .child(label(&theme, "narrow", "Narrowed to 240px"))
+                        .child(
+                            TabRow::new("narrow-details", Some(self.narrow))
+                                .aria_label("Narrow details")
+                                .on_change(cx.listener(|this, narrow: &usize, _, cx| {
+                                    this.narrow = *narrow;
+                                    cx.notify();
+                                }))
+                                .tabs(
+                                    DETAILS
+                                        .iter()
+                                        .enumerate()
+                                        .map(|(index, name)| Tab::new(*name, index, *name)),
+                                )
+                                .w(px(240.)),
+                        )
+                        .child(label(&theme, "scrollable", "Scrollable, narrowed to 480px"))
+                        .child(
+                            TabRow::new("topics", Some(self.topic))
+                                .layout(TabRowLayout::Scrollable)
+                                .aria_label("Topics")
+                                .on_change(cx.listener(|this, topic: &usize, _, cx| {
+                                    this.topic = *topic;
+                                    cx.notify();
+                                }))
+                                .tabs(
+                                    TOPICS
+                                        .iter()
+                                        .enumerate()
+                                        .map(|(index, name)| Tab::new(*name, index, *name)),
+                                )
+                                .w(px(480.)),
+                        ),
+                ),
+        )
     }
 }
 

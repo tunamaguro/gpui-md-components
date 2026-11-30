@@ -1,10 +1,10 @@
 //! カルーセルを並べるページ
 
+use crate::scroll_page::ScrollPage;
 use gpui::{
     Context, IntoElement, ParentElement as _, Refineable as _, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
-use gpui_headless::scroll_area::ScrollArea;
 use md3_components::{Carousel, CarouselVariant};
 use md3_theme::md3_color::ColorRole;
 use md3_theme::md3_tokens::typography::TypeScale;
@@ -30,7 +30,7 @@ pub struct CarouselPage {
 }
 
 impl Render for CarouselPage {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.md3_theme().clone();
         let clicked = match &self.clicked {
             Some((name, index)) => format!("Clicked: {name} item {}", index + 1),
@@ -69,46 +69,48 @@ impl Render for CarouselPage {
                 )
         };
 
-        ScrollArea::new("carousel-page")
-            .aria_label("Carousel")
-            .size_full()
-            .bg(theme.color(ColorRole::Surface))
-            .text_color(theme.color(ColorRole::OnSurface))
-            .child(
-                div()
-                    .p_6()
-                    .flex()
-                    .flex_col()
-                    .gap_6()
-                    .child({
-                        let mut status = div();
-                        status
-                            .text_style()
-                            .refine(&theme.text_style(TypeScale::BodyMedium));
-                        status.child(clicked)
-                    })
-                    .child(carousel(
-                        "Multi-browse",
-                        CarouselVariant::MultiBrowse {
-                            preferred_item_width: px(186.),
-                        },
-                        cx,
-                    ))
-                    .child(carousel(
-                        "Uncontained",
-                        CarouselVariant::Uncontained {
-                            item_width: px(150.),
-                        },
-                        cx,
-                    ))
-                    .child(carousel(
-                        "Centered hero",
-                        CarouselVariant::CenteredHero {
-                            preferred_item_width: None,
-                        },
-                        cx,
-                    )),
-            )
+        let page = ScrollPage::new("carousel-page", window, cx);
+        page.wrap(
+            page.area()
+                .aria_label("Carousel")
+                .bg(theme.color(ColorRole::Surface))
+                .text_color(theme.color(ColorRole::OnSurface))
+                .child(
+                    div()
+                        .p_6()
+                        .flex()
+                        .flex_col()
+                        .gap_6()
+                        .child({
+                            let mut status = div();
+                            status
+                                .text_style()
+                                .refine(&theme.text_style(TypeScale::BodyMedium));
+                            status.child(clicked)
+                        })
+                        .child(carousel(
+                            "Multi-browse",
+                            CarouselVariant::MultiBrowse {
+                                preferred_item_width: px(186.),
+                            },
+                            cx,
+                        ))
+                        .child(carousel(
+                            "Uncontained",
+                            CarouselVariant::Uncontained {
+                                item_width: px(150.),
+                            },
+                            cx,
+                        ))
+                        .child(carousel(
+                            "Centered hero",
+                            CarouselVariant::CenteredHero {
+                                preferred_item_width: None,
+                            },
+                            cx,
+                        )),
+                ),
+        )
     }
 }
 

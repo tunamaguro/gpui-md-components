@@ -1,10 +1,10 @@
 //! FAB を並べるページ
 
+use crate::scroll_page::ScrollPage;
 use gpui::{
     Context, IntoElement, ParentElement as _, Refineable as _, Render, SharedString, Styled as _,
     Window, div,
 };
-use gpui_headless::scroll_area::ScrollArea;
 use md3_components::{
     Button, ButtonVariant, ExtendedFab, ExtendedFabSize, Fab, FabColor, FabMenu, FabMenuItem,
     FabSize,
@@ -62,7 +62,7 @@ impl Default for FabPage {
 }
 
 impl Render for FabPage {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.md3_theme().clone();
         let row = |id: &'static str, name: &'static str| {
             div()
@@ -88,104 +88,107 @@ impl Render for FabPage {
             )));
         }
 
-        ScrollArea::new("fab-page")
-            .aria_label("Fab")
-            .size_full()
-            .bg(theme.color(ColorRole::Surface))
-            .text_color(theme.color(ColorRole::OnSurface))
-            .child(
-                div()
-                    .p_6()
-                    .flex()
-                    .flex_col()
-                    .items_start()
-                    .gap_6()
-                    .child(label(
-                        &theme,
-                        "clicks",
-                        format!(
-                            "押した回数: {} / 最後に押した FAB: {}",
-                            self.clicks,
-                            self.last_clicked.as_deref().unwrap_or("なし")
-                        ),
-                    ))
-                    .child(row("sizes", "Sizes").children(SIZES.map(|(size, name)| {
-                        let id = SharedString::from(format!("size-{name}"));
-                        Fab::new(id.clone(), md3_icons::ADD, format!("Add ({name})"))
-                            .size(size)
-                            .on_click(record_click(id, cx))
-                    })))
-                    .child(
-                        row("colors", "Colors").children(COLORS.map(|(color, name)| {
-                            let id = SharedString::from(format!("color-{name}"));
-                            Fab::new(id.clone(), md3_icons::EDIT, format!("Edit ({name})"))
-                                .color(color)
+        let page = ScrollPage::new("fab-page", window, cx);
+        page.wrap(
+            page.area()
+                .aria_label("Fab")
+                .bg(theme.color(ColorRole::Surface))
+                .text_color(theme.color(ColorRole::OnSurface))
+                .child(
+                    div()
+                        .p_6()
+                        .flex()
+                        .flex_col()
+                        .items_start()
+                        .gap_6()
+                        .child(label(
+                            &theme,
+                            "clicks",
+                            format!(
+                                "押した回数: {} / 最後に押した FAB: {}",
+                                self.clicks,
+                                self.last_clicked.as_deref().unwrap_or("なし")
+                            ),
+                        ))
+                        .child(row("sizes", "Sizes").children(SIZES.map(|(size, name)| {
+                            let id = SharedString::from(format!("size-{name}"));
+                            Fab::new(id.clone(), md3_icons::ADD, format!("Add ({name})"))
+                                .size(size)
                                 .on_click(record_click(id, cx))
-                        })),
-                    )
-                    .child(
-                        row("expanded", "Extended").child(
-                            Button::new("toggle-expanded")
-                                .variant(ButtonVariant::Outlined)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.expanded = !this.expanded;
-                                    cx.notify();
-                                }))
-                                .child(gpui::text!(
-                                    id = "toggle-expanded-label",
-                                    if self.expanded { "Collapse" } else { "Expand" }
-                                )),
-                        ),
-                    )
-                    .children(EXTENDED_SIZES.map(|(size, name)| {
-                        let id = SharedString::from(format!("extended-{name}"));
-                        row(
-                            match size {
-                                ExtendedFabSize::Small => "extended-small",
-                                ExtendedFabSize::Medium => "extended-medium",
-                                ExtendedFabSize::Large => "extended-large",
-                            },
-                            name,
+                        })))
+                        .child(
+                            row("colors", "Colors").children(COLORS.map(|(color, name)| {
+                                let id = SharedString::from(format!("color-{name}"));
+                                Fab::new(id.clone(), md3_icons::EDIT, format!("Edit ({name})"))
+                                    .color(color)
+                                    .on_click(record_click(id, cx))
+                            })),
                         )
                         .child(
-                            ExtendedFab::new(id.clone(), md3_icons::EDIT, "Compose")
-                                .size(size)
-                                .expanded(self.expanded)
-                                .on_click(record_click(id, cx)),
+                            row("expanded", "Extended").child(
+                                Button::new("toggle-expanded")
+                                    .variant(ButtonVariant::Outlined)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.expanded = !this.expanded;
+                                        cx.notify();
+                                    }))
+                                    .child(gpui::text!(
+                                        id = "toggle-expanded-label",
+                                        if self.expanded { "Collapse" } else { "Expand" }
+                                    )),
+                            ),
                         )
-                    }))
-                    .child(
-                        // ラベル付きの FAB は幅を縮めないため、ウィンドウの幅に収まるよう折り返す。
-                        // 行の幅を決めないと、折り返す箱は一覧を 1 行に並べた幅で測られて折り返さない
-                        row("extended-colors", "Extended colors").w_full().child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .flex()
-                                .flex_wrap()
-                                .gap_6()
-                                .children(COLORS.map(|(color, name)| {
-                                    let id = SharedString::from(format!("extended-color-{name}"));
-                                    ExtendedFab::new(id.clone(), md3_icons::ADD, name)
-                                        .color(color)
-                                        .expanded(self.expanded)
-                                        .on_click(record_click(id, cx))
-                                })),
+                        .children(EXTENDED_SIZES.map(|(size, name)| {
+                            let id = SharedString::from(format!("extended-{name}"));
+                            row(
+                                match size {
+                                    ExtendedFabSize::Small => "extended-small",
+                                    ExtendedFabSize::Medium => "extended-medium",
+                                    ExtendedFabSize::Large => "extended-large",
+                                },
+                                name,
+                            )
+                            .child(
+                                ExtendedFab::new(id.clone(), md3_icons::EDIT, "Compose")
+                                    .size(size)
+                                    .expanded(self.expanded)
+                                    .on_click(record_click(id, cx)),
+                            )
+                        }))
+                        .child(
+                            // ラベル付きの FAB は幅を縮めないため、ウィンドウの幅に収まるよう折り返す。
+                            // 行の幅を決めないと、折り返す箱は一覧を 1 行に並べた幅で測られて折り返さない
+                            row("extended-colors", "Extended colors").w_full().child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_wrap()
+                                    .gap_6()
+                                    .children(COLORS.map(|(color, name)| {
+                                        let id =
+                                            SharedString::from(format!("extended-color-{name}"));
+                                        ExtendedFab::new(id.clone(), md3_icons::ADD, name)
+                                            .color(color)
+                                            .expanded(self.expanded)
+                                            .on_click(record_click(id, cx))
+                                    })),
+                            ),
+                        )
+                        // FAB メニューは開くと項目が上に伸びるため、高さを決めた領域の右下に置き、開閉ボタンの位置を変えない
+                        .child(
+                            row("fab-menu-row", "FAB menu").w_full().child(
+                                div()
+                                    .flex_1()
+                                    .h(gpui::px(320.))
+                                    .flex()
+                                    .justify_end()
+                                    .items_end()
+                                    .child(menu),
+                            ),
                         ),
-                    )
-                    // FAB メニューは開くと項目が上に伸びるため、高さを決めた領域の右下に置き、開閉ボタンの位置を変えない
-                    .child(
-                        row("fab-menu-row", "FAB menu").w_full().child(
-                            div()
-                                .flex_1()
-                                .h(gpui::px(320.))
-                                .flex()
-                                .justify_end()
-                                .items_end()
-                                .child(menu),
-                        ),
-                    ),
-            )
+                ),
+        )
     }
 }
 

@@ -1,10 +1,10 @@
 //! Segmented button を並べるページ
 
+use crate::scroll_page::ScrollPage;
 use gpui::{
     Context, IntoElement, ParentElement as _, Refineable as _, Render, SharedString, Styled as _,
     Window, div, px,
 };
-use gpui_headless::scroll_area::ScrollArea;
 use md3_components::{
     MultiChoiceSegmentedButtonRow, SegmentedButton, SegmentedToggleButton,
     SingleChoiceSegmentedButtonRow,
@@ -56,7 +56,8 @@ impl Default for SegmentedButtonPage {
 }
 
 impl Render for SegmentedButtonPage {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let page = ScrollPage::new("segmented-button-page", window, cx);
         let theme = cx.md3_theme().clone();
         let period_row = |id: &'static str| {
             SingleChoiceSegmentedButtonRow::new(id, self.period)
@@ -67,52 +68,56 @@ impl Render for SegmentedButtonPage {
                 }))
                 .segments(PERIODS.map(|(period, name)| SegmentedButton::new(name, period, name)))
         };
-
-        ScrollArea::new("segmented-button-page")
-            .aria_label("Segmented Button")
-            .size_full()
-            .bg(theme.color(ColorRole::Surface))
-            .text_color(theme.color(ColorRole::OnSurface))
-            .child(
-                div()
-                    .p_6()
-                    .flex()
-                    .flex_col()
-                    .items_start()
-                    .gap_4()
-                    .child(label(&theme, "single", "Single choice"))
-                    .child(period_row("period"))
-                    .child(label(&theme, "icons", "Single choice with icons"))
-                    .child(
-                        SingleChoiceSegmentedButtonRow::new("travel", self.travel)
-                            .aria_label("Travel mode")
-                            .on_change(cx.listener(|this, travel: &usize, _, cx| {
-                                this.travel = Some(*travel);
-                                cx.notify();
-                            }))
-                            .segments(TRAVEL.iter().enumerate().map(|(index, (name, icon))| {
-                                SegmentedButton::new(*name, index, *name).icon(*icon)
-                            }))
-                            .segment(
-                                SegmentedButton::new("Fly", TRAVEL.len(), "Fly").disabled(true),
-                            ),
-                    )
-                    .child(label(&theme, "multi", "Multi choice"))
-                    .child(
-                        MultiChoiceSegmentedButtonRow::new("sizes")
-                            .aria_label("Sizes")
-                            .segments(SIZES.iter().enumerate().map(|(index, name)| {
-                                SegmentedToggleButton::new(*name, self.sizes[index], *name)
-                                    .on_change(cx.listener(move |this, checked: &bool, _, cx| {
-                                        this.sizes[index] = *checked;
-                                        cx.notify();
-                                    }))
-                            }))
-                            .segment(SegmentedToggleButton::new("XL", true, "XL").disabled(true)),
-                    )
-                    .child(label(&theme, "wide", "Stretched to 480px"))
-                    .child(period_row("period-wide").w(px(480.))),
-            )
+        page.wrap(
+            page.area()
+                .aria_label("Segmented Button")
+                .bg(theme.color(ColorRole::Surface))
+                .text_color(theme.color(ColorRole::OnSurface))
+                .child(
+                    div()
+                        .p_6()
+                        .flex()
+                        .flex_col()
+                        .items_start()
+                        .gap_4()
+                        .child(label(&theme, "single", "Single choice"))
+                        .child(period_row("period"))
+                        .child(label(&theme, "icons", "Single choice with icons"))
+                        .child(
+                            SingleChoiceSegmentedButtonRow::new("travel", self.travel)
+                                .aria_label("Travel mode")
+                                .on_change(cx.listener(|this, travel: &usize, _, cx| {
+                                    this.travel = Some(*travel);
+                                    cx.notify();
+                                }))
+                                .segments(TRAVEL.iter().enumerate().map(|(index, (name, icon))| {
+                                    SegmentedButton::new(*name, index, *name).icon(*icon)
+                                }))
+                                .segment(
+                                    SegmentedButton::new("Fly", TRAVEL.len(), "Fly").disabled(true),
+                                ),
+                        )
+                        .child(label(&theme, "multi", "Multi choice"))
+                        .child(
+                            MultiChoiceSegmentedButtonRow::new("sizes")
+                                .aria_label("Sizes")
+                                .segments(SIZES.iter().enumerate().map(|(index, name)| {
+                                    SegmentedToggleButton::new(*name, self.sizes[index], *name)
+                                        .on_change(cx.listener(
+                                            move |this, checked: &bool, _, cx| {
+                                                this.sizes[index] = *checked;
+                                                cx.notify();
+                                            },
+                                        ))
+                                }))
+                                .segment(
+                                    SegmentedToggleButton::new("XL", true, "XL").disabled(true),
+                                ),
+                        )
+                        .child(label(&theme, "wide", "Stretched to 480px"))
+                        .child(period_row("period-wide").w(px(480.))),
+                ),
+        )
     }
 }
 

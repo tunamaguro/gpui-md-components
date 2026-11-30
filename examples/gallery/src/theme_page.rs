@@ -1,11 +1,11 @@
 //! 今のテーマの設定・色・書体・形・影を並べるページ
 
+use crate::scroll_page::ScrollPage;
 use gpui::{
     Context, Corners, Div, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
     Refineable as _, Render, Rgba, SharedString, StatefulInteractiveElement as _, Styled as _,
     Window, div, px, size,
 };
-use gpui_headless::scroll_area::ScrollArea;
 use md3_theme::md3_color::{ColorRole, ContrastLevel};
 use md3_theme::md3_tokens::elevation::Elevation;
 use md3_theme::md3_tokens::shape::ShapeKey;
@@ -35,28 +35,30 @@ const PAIRS: [(ColorRole, ColorRole); 12] = [
 pub struct ThemePage;
 
 impl Render for ThemePage {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let page = ScrollPage::new("theme-page", window, cx);
         let theme = cx.md3_theme();
-        ScrollArea::new("theme-page")
-            .aria_label("Theme")
-            .size_full()
-            .bg(theme.color(ColorRole::Surface))
-            .text_color(theme.color(ColorRole::OnSurface))
-            .child(
-                div()
-                    .p_6()
-                    .flex()
-                    .flex_col()
-                    .gap_8()
-                    .child(controls(theme))
-                    .child(section(theme, "設定", settings(theme)))
-                    .child(section(theme, "主なロールの組", pairs(theme)))
-                    .child(section(theme, "すべてのロール", roles(theme)))
-                    .child(section(theme, "書体", type_scale(theme)))
-                    .child(section(theme, "形", shapes(theme)))
-                    .child(section(theme, "影", elevations(theme)))
-                    .child(section(theme, "コントラストの検査", contrast(theme))),
-            )
+        page.wrap(
+            page.area()
+                .aria_label("Theme")
+                .bg(theme.color(ColorRole::Surface))
+                .text_color(theme.color(ColorRole::OnSurface))
+                .child(
+                    div()
+                        .p_6()
+                        .flex()
+                        .flex_col()
+                        .gap_8()
+                        .child(controls(theme))
+                        .child(section(theme, "設定", settings(theme)))
+                        .child(section(theme, "主なロールの組", pairs(theme)))
+                        .child(section(theme, "すべてのロール", roles(theme)))
+                        .child(section(theme, "書体", type_scale(theme)))
+                        .child(section(theme, "形", shapes(theme)))
+                        .child(section(theme, "影", elevations(theme)))
+                        .child(section(theme, "コントラストの検査", contrast(theme))),
+                ),
+        )
     }
 }
 
