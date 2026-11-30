@@ -11,7 +11,7 @@
 
 use gpui::{
     AnimationExt, AnyElement, App, ElementId, FocusHandle, InteractiveElement, IntoElement,
-    ParentElement, Refineable, RenderOnce, SharedString, SpringAnimation,
+    ParentElement, Refineable, RenderOnce, SharedString, SpringAnimation, SpringPlayback,
     StatefulInteractiveElement, StyleRefinement, Styled, Window, accesskit, canvas, div,
     prelude::FluentBuilder, px, relative,
 };
@@ -255,9 +255,9 @@ type ValueChangeHandler = Box<dyn Fn(&BottomSheetValue, &mut Window, &mut App)>;
 ///
 /// - [`StandardBottomSheet::drag_handle`] を設定すると、シートの上端に開き具合を切り替えるボタン (ドラッグハンドル) を置く。
 ///   クリック・フォーカス中の Enter と Space・支援技術からのクリック操作で、[`StandardBottomSheet::on_value_change`] の
-///   ハンドラに、もう一方の開き具合を渡す。ハンドラを設定しない場合、ドラッグハンドルは無効のボタンになる
+///   ハンドラに、もう一方の開き具合を渡す。ハンドラを設定しない場合と子の要素が無い場合、ドラッグハンドルは無効のボタンになる
 /// - 子の要素か内容の領域にフォーカスがあるまま一部だけにすると、フォーカスをドラッグハンドルへ移す。
-///   ドラッグハンドルが無いか、ハンドラが無く無効なら、Tab では到達しないシート自身へ移し、キーボードの操作の後ならシートにフォーカスリングを描く。
+///   ドラッグハンドルが無いか無効なら、Tab では到達しないシート自身へ移し、キーボードの操作の後ならシートにフォーカスリングを描く。
 ///   変わった描画の後にフォーカスが別の要素へ移されていれば移さない
 /// - ドラッグハンドルも peek の内容も無いと、一部だけのときのシートは高さ 0 になり、移したフォーカスが見えない。
 ///   開く操作をシートの外に置き、一部だけにするよう状態を変えるときに、呼び出し側がフォーカスをその操作へ移すこと
@@ -324,7 +324,8 @@ impl StandardBottomSheet {
     /// ドラッグハンドルで開き具合を切り替えるよう求められたときに、求められた開き具合を渡して `handler` を呼ぶ。
     /// 複数回呼んだ場合は最後に渡した `handler` だけを呼ぶ
     ///
-    /// 切り替えるには、`handler` で呼び出し側の状態を更新し、次の描画で [`StandardBottomSheet::new`] に渡すこと
+    /// 切り替えるには、`handler` で呼び出し側の状態を更新し、次の描画で [`StandardBottomSheet::new`] に渡すこと。
+    /// 子の要素が無いと 2 つの開き具合の見た目が同じになるため、ドラッグハンドルは無効になり `handler` を呼ばない
     pub fn on_value_change(
         mut self,
         handler: impl Fn(&BottomSheetValue, &mut Window, &mut App) + 'static,
@@ -388,7 +389,7 @@ impl RenderOnce for StandardBottomSheet {
         let drag_focus = self.drag_handle.as_ref().map(|_| {
             util::keyed_focus_handle(&(self.id.clone(), "drag-handle").into(), window, cx)
         });
-        let interactive = self.on_value_change.is_some();
+        let interactive = self.on_value_change.is_some() && !self.children.is_empty();
         // 一部だけにして子の要素が消えるとき、フォーカスを移す先。無効のドラッグハンドルはフォーカスを受けないため、シートへ移す
         let trigger = drag_focus
             .clone()
@@ -521,7 +522,14 @@ impl RenderOnce for StandardBottomSheet {
         let (sheet_height, partial) = measured;
         let sheet = sheet.with_spring(
             (self.id, "offset"),
-            SpringAnimation::new(theme.spring(MotionSchemeKey::DefaultSpatial)).to(expanded),
+            SpringAnimation::new(theme.spring(MotionSchemeKey::DefaultSpatial))
+                .to(expanded)
+                // 一部だけにするとすぐに位置を戻すため、バネも 0 に確定させ、次に開くときに一部だけの位置から動かす
+                .playback(if expanded {
+                    SpringPlayback::Running
+                } else {
+                    SpringPlayback::Completed
+                }),
             move |this, phase| {
                 let progress = phase.0.min(1.);
                 // 上端と下端の両方を決めると高さが移動量で決まるため、動く途中は上端だけで位置を決める
@@ -770,6 +778,8 @@ mod tests {
         handle: bool,
         /// 開き具合を変えるハンドラを設定するか
         interactive: bool,
+        /// 子の要素を置くか
+        children: bool,
         /// 子の要素のボタンのフォーカス
         inner: FocusHandle,
     }
@@ -798,12 +808,14 @@ mod tests {
                             ))
                         })
                         .peek(div().flex_none().h(px(self.peek)).bg(gpui::red()))
-                        .child(div().flex_none().h(px(200.)).bg(gpui::blue()))
-                        .child(
-                            gpui_headless::button::Button::new("inner")
-                                .track_focus(&self.inner)
-                                .h(px(20.)),
-                        ),
+                        .when(self.children, |this| {
+                            this.child(div().flex_none().h(px(200.)).bg(gpui::blue()))
+                                .child(
+                                    gpui_headless::button::Button::new("inner")
+                                        .track_focus(&self.inner)
+                                        .h(px(20.)),
+                                )
+                        }),
                 )
         }
     }
@@ -823,6 +835,7 @@ mod tests {
                 background_clicks: 0,
                 handle: true,
                 interactive: true,
+                children: true,
                 inner: cx.focus_handle(),
             }
         });
@@ -1117,20 +1130,102 @@ mod tests {
             cx.simulate_keystrokes("tab");
             standard_frame(cx);
         }
-        set_value(&view, cx, BottomSheetValue::PartiallyExpanded);
         let ring = cx.update(|_, cx| cx.md3_theme().color(focus_ring::COLOR));
-        let rings: Vec<f32> = cx.update(|window, _| {
-            let scale = window.scale_factor();
-            window
-                .painted_quads()
-                .into_iter()
-                .filter(|quad| quad.border_color == ring)
-                .map(|quad| quad.bounds.origin.y.0 / scale)
-                .collect()
-        });
+        let ring_tops = |cx: &mut VisualTestContext| -> Vec<f32> {
+            cx.update(|window, _| {
+                let scale = window.scale_factor();
+                window
+                    .painted_quads()
+                    .into_iter()
+                    .filter(|quad| quad.border_color == ring)
+                    .map(|quad| quad.bounds.origin.y.0 / scale)
+                    .collect()
+            })
+        };
+        let rings = ring_tops(cx);
+        assert!(
+            !rings.is_empty() && rings.iter().all(|y| *y == HANDLE),
+            "畳む前は内容の領域 (ハンドルの直下) にフォーカスリングを描くこと: {rings:?}"
+        );
+        set_value(&view, cx, BottomSheetValue::PartiallyExpanded);
+        let rings = ring_tops(cx);
         assert!(
             !rings.is_empty() && rings.iter().all(|y| *y == 400. - 300. - HANDLE),
             "フォーカスリングをハンドルに描くこと: {rings:?}"
         );
+    }
+
+    #[gpui::test]
+    fn 子の要素が無いとドラッグハンドルは開き具合を切り替えない(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = open_standard(cx);
+        view.update(cx, |view, cx| {
+            view.children = false;
+            cx.notify();
+        });
+        standard_frame(cx);
+        cx.simulate_click(
+            point(px(300.), px(400. - 50. - HANDLE / 2.)),
+            Modifiers::none(),
+        );
+        standard_frame(cx);
+        assert_eq!(view.read_with(cx, |view, _| view.requested.clone()), vec![]);
+    }
+
+    #[gpui::test]
+    fn 親より高い内容は末尾までスクロールできる(cx: &mut TestAppContext) {
+        let (view, cx) = open_standard(cx);
+        view.update(cx, |view, cx| {
+            view.peek = 1000.;
+            view.value = BottomSheetValue::Expanded;
+            cx.notify();
+        });
+        standard_frame(cx);
+        cx.simulate_event(gpui::ScrollEvent {
+            position: point(px(300.), px(200.)),
+            delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-5000.))),
+            ..Default::default()
+        });
+        standard_frame(cx);
+        assert_eq!(
+            origin_of(cx, gpui::blue()),
+            Some((0., 400. - 220.)),
+            "最後の子の要素の下端が親の下端に来ること"
+        );
+    }
+
+    /// 開いて一部だけにした直後に開き直すと、一部だけの位置から動き始め、親の下端より下は切り取る
+    #[gpui::test]
+    fn 一部だけにした直後に開き直すと一部だけの位置から動かし_親の下端で切り取る(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = open_standard(cx);
+        // 開くときは動きを減らしてすぐに開き終え、一部だけにする前から動きを減らさない
+        set_value(&view, cx, BottomSheetValue::Expanded);
+        assert_eq!(red_top(cx), 400. - 270.);
+        cx.update(|_, cx| cx.set_reduce_motion(false));
+        set_value(&view, cx, BottomSheetValue::PartiallyExpanded);
+        set_value(&view, cx, BottomSheetValue::Expanded);
+        let (top, mask_bottom) = cx.update(|window, _| {
+            let scale = window.scale_factor();
+            window
+                .painted_quads()
+                .into_iter()
+                .find(|quad| quad.background == gpui::red().into())
+                .map(|quad| {
+                    (
+                        quad.bounds.origin.y.0 / scale,
+                        quad.content_mask.bounds.bottom().0 / scale,
+                    )
+                })
+                .expect("peek の内容を描くこと")
+        });
+        assert!(
+            top > 400. - 50. - 30.,
+            "開き始めは一部だけの位置の近くにあること: {top}"
+        );
+        // 開く途中のシートは親の下端より下まで伸びるため、親の下端で切り取る
+        assert_eq!(mask_bottom, 400.);
     }
 }
