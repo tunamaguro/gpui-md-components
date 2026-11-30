@@ -1018,8 +1018,23 @@ impl RenderOnce for DatePicker {
         .h(dp(YEAR_PICKER_HEIGHT))
         .gap(dp(YEARS_VERTICAL_PADDING) - ring_outset * 2.)
         .overflow_y_scroll()
-        // gpui のホイールはカーソルの下のスクロール領域すべてに届くため、外側のスクロール領域には渡さない
-        .on_scroll(|_, _, cx| cx.stop_propagation());
+        // gpui のホイールはカーソルの下のスクロール領域すべてに届くため、一覧がその向きに動ける間は外側に渡さない。
+        // 端に着いている向きと一覧が収まっている場合は、外側をスクロールできるよう渡す。
+        // 一覧自身のスクロールはこのリスナーより先に動くため、動く前の位置として描画した時点の位置で判断する。
+        // 動かせる量はスクロールで変わらず、描画した時点ではまだ求まっていないことがあるため、ホイールの時点の値を使う
+        .on_scroll({
+            let year_scroll = year_scroll.clone();
+            let offset = year_scroll.offset().y;
+            move |event, window, cx| {
+                let delta = event.delta.pixel_delta(window.line_height()).y;
+                let zero = gpui::px(0.);
+                if (delta > zero && offset < zero)
+                    || (delta < zero && offset > -year_scroll.max_offset().y)
+                {
+                    cx.stop_propagation();
+                }
+            }
+        });
 
         // 曜日と日付
         let enabled = self.enabled.clone();
