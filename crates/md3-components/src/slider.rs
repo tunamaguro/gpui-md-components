@@ -315,13 +315,9 @@ impl RenderOnce for Slider {
             .group(GROUP)
             .relative()
             .w_full()
-            // 段階の値の位置を寄せる範囲 (つまみの幅と両端の角丸の内側) で、目盛りどうしが重ならないよう幅を保つ
+            // 段階の値の位置を寄せる範囲 (つまみの幅と両端の角丸の内側) に、両端の角丸の和と同じ幅を残す
             .when(steps > 0, |this| {
-                this.min_w(
-                    dp(tokens::HANDLE_WIDTH)
-                        + dp(dimensions.track_corner) * 2.0
-                        + dp(tokens::STOP_INDICATOR_SIZE) * (steps + 1) as f32,
-                )
+                this.min_w(dp(tokens::HANDLE_WIDTH) + dp(dimensions.track_corner) * 4.0)
             })
             .h(dp(dimensions.handle_height));
         slider.style().refine(&self.style);
@@ -659,9 +655,12 @@ fn track(
             };
             let value_gap = if centered { value_gap } else { end_gap };
             let has_start_indicator = centered || value_start.is_some();
-            for index in
-                (0..=steps).filter(|&index| steps > 0 && !(has_start_indicator && index == 0))
-            {
+            // 最小の値にあるつまみは左端に描くため、最初の目盛りを残すと、目盛りを押したときに選ぶ値と見た目が食い違う。
+            // headless の Slider はつまみのある端の値をつまみの位置で比べるため、最初の目盛りを描かない
+            let thumb_at_start = !centered && value_start.is_none() && fraction == 0.0;
+            for index in (0..=steps).filter(|&index| {
+                steps > 0 && !((has_start_indicator || thumb_at_start) && index == 0)
+            }) {
                 let x = corner + (width - corner * 2.0) * (index as f32 / (steps + 1) as f32);
                 if (x - value_end).abs() <= value_gap
                     || (centered && (x - center).abs() <= center_gap)
@@ -870,13 +869,9 @@ impl RenderOnce for RangeSlider {
             .group(GROUP)
             .relative()
             .w_full()
-            // 段階の値の位置を寄せる範囲 (つまみの幅と両端の角丸の内側) で、目盛りどうしが重ならないよう幅を保つ
+            // 段階の値の位置を寄せる範囲 (つまみの幅と両端の角丸の内側) に、両端の角丸の和と同じ幅を残す
             .when(steps > 0, |this| {
-                this.min_w(
-                    dp(tokens::HANDLE_WIDTH)
-                        + dp(dimensions.track_corner) * 2.0
-                        + dp(tokens::STOP_INDICATOR_SIZE) * (steps + 1) as f32,
-                )
+                this.min_w(dp(tokens::HANDLE_WIDTH) + dp(dimensions.track_corner) * 4.0)
             })
             .h(dp(dimensions.handle_height));
         slider.style().refine(&self.style);
