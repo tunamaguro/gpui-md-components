@@ -146,18 +146,30 @@ fn padding_from_baseline(
     (distance - baseline).max(px(0.))
 }
 
+/// [`rich_container`] の内容をスクロールする領域にするときの設定
+pub(crate) struct ScrollableContent<'a> {
+    /// 領域のフォーカス
+    pub(crate) focus_handle: &'a FocusHandle,
+    /// 領域のフォーカスを示すか
+    pub(crate) focus_visible: bool,
+    /// 容器の最大の高さ
+    pub(crate) max_height: Pixels,
+    /// 領域のアクセシブルな名前
+    pub(crate) label: SharedString,
+}
+
 /// Rich のツールチップの容器 (`RichTooltip`)。見出し `title`、本文 `text`、アクションの行 `action` を縦に並べる。
-/// `action` と `body_focus` を渡すのは、容器をフォーカスを受け取れる場所 ([`crate::RichTooltip`]) に置く場合に限ること。
-/// `body_focus` に (本文の領域のフォーカス、そのフォーカスを示すか、容器の最大の高さ) を渡すと、
-/// 容器の高さを最大の高さまでにし、収まらない本文をスクロールする領域にして、見出しとアクションを常に表示する。
-/// 領域は本文が収まらない間だけ Tab で到達でき、キーでスクロールする
+/// `action` と `scrollable` を渡すのは、容器をフォーカスを受け取れる場所 ([`crate::RichTooltip`]) に置く場合に限ること。
+/// `scrollable` を渡すと、容器の高さを最大の高さまでにし、見出しから アクションまでをまとめてスクロールする領域にする。
+/// 領域は内容が収まらない間だけ Tab で到達でき、キーでスクロールする。`action` の中で
+/// [`gpui_headless::scroll_area::scroll_into_view_on_focus`] を置いた要素にフォーカスが移ると、その要素を表示する
 pub(crate) fn rich_container(
     theme: &SharedTheme,
     window: &Window,
     title: Option<&SharedString>,
     text: &SharedString,
     action: Option<AnyElement>,
-    body_focus: Option<(&FocusHandle, bool, Pixels)>,
+    scrollable: Option<ScrollableContent<'_>>,
 ) -> Shaped {
     // `textVerticalPadding`。見出しもアクションも無ければ Plain と同じ上下の余白を取る
     let body = text_style(theme, rich_tooltip::SUPPORTING_TEXT_FONT)
@@ -187,19 +199,42 @@ pub(crate) fn rich_container(
             .text_color(theme.color(rich_tooltip::SUBHEAD_COLOR))
             .child(title.clone())
     });
-    let body = match body_focus {
-        Some((focus_handle, focus_visible, _)) => div()
-            .relative()
+    let action = action.map(|action| {
+        div()
             .flex()
-            .flex_col()
-            .min_h_0()
+            .items_center()
+            .min_h(dp(supplement::tooltip::ACTION_LABEL_MIN_HEIGHT))
+            .pb(dp(supplement::tooltip::ACTION_LABEL_BOTTOM_PADDING))
+            .child(action)
+    });
+    let content = div()
+        .flex()
+        .flex_col()
+        .px(dp(supplement::tooltip::RICH_HORIZONTAL_PADDING))
+        .children(heading)
+        .child(body)
+        .children(action);
+    let container = div()
+        .relative()
+        .flex()
+        .flex_col()
+        .min_w(dp(supplement::tooltip::MIN_WIDTH))
+        .max_w(dp(supplement::tooltip::RICH_MAX_WIDTH))
+        .min_h(dp(supplement::tooltip::MIN_HEIGHT))
+        .bg(theme.color(rich_tooltip::CONTAINER_COLOR))
+        .shadow(theme.shadow(rich_tooltip::CONTAINER_ELEVATION));
+    let container = match scrollable {
+        Some(scrollable) => container
+            .max_h(scrollable.max_height)
             .child(
-                ScrollArea::new("body")
-                    .track_focus(focus_handle)
+                ScrollArea::new("content")
+                    .track_focus(scrollable.focus_handle)
+                    .aria_label(scrollable.label)
                     .min_h_0()
-                    .child(body),
+                    .child(content),
             )
-            .when(focus_visible, |this| {
+            // 内容の左右の余白の外の、容器の縁に描き、文字に重ねない
+            .when(scrollable.focus_visible, |this| {
                 this.child(
                     div()
                         .absolute()
@@ -208,32 +243,8 @@ pub(crate) fn rich_container(
                         .border_color(theme.color(focus_ring::COLOR)),
                 )
             }),
-        None => body,
+        None => container.child(content),
     };
-    let action = action.map(|action| {
-        div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .min_h(dp(supplement::tooltip::ACTION_LABEL_MIN_HEIGHT))
-            .pb(dp(supplement::tooltip::ACTION_LABEL_BOTTOM_PADDING))
-            .child(action)
-    });
-    let container = div()
-        .flex()
-        .flex_col()
-        .min_w(dp(supplement::tooltip::MIN_WIDTH))
-        .max_w(dp(supplement::tooltip::RICH_MAX_WIDTH))
-        .min_h(dp(supplement::tooltip::MIN_HEIGHT))
-        .when_some(body_focus, |this, (_, _, max_height)| {
-            this.max_h(max_height)
-        })
-        .px(dp(supplement::tooltip::RICH_HORIZONTAL_PADDING))
-        .bg(theme.color(rich_tooltip::CONTAINER_COLOR))
-        .shadow(theme.shadow(rich_tooltip::CONTAINER_ELEVATION))
-        .children(heading)
-        .child(body)
-        .children(action);
     Shaped::new(container, theme.clone(), rich_tooltip::CONTAINER_SHAPE)
 }
 
