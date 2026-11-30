@@ -165,10 +165,12 @@ impl<T: PartialEq + 'static> RenderOnce for Listbox<T> {
                         (cfg!(target_family = "wasm") && key.chars().count() == 1).then_some(key)
                     })
                     .filter(|_| {
-                        // prefer_character_input は Windows 版だけが立て、AltGr (Ctrl+Alt) で打った文字と
-                        // デッドキー (合成の途中のキー) で立つ。AltGr の文字だけを打った文字として扱う
+                        // gpui の Windows 版は、AltGr (Ctrl+Alt) で打った文字とデッドキー (合成の途中のキー) で
+                        // prefer_character_input を立てる。Windows 版では AltGr の文字だけを打った文字として扱う。
+                        // gpui は保留したキーの再生でもどのプラットフォームでも立てるため、ほかでは修飾キーだけで判定する。
+                        // Windows 版で再生された文字は検索に使わない
                         let altgr = modifiers.control && modifiers.alt && !modifiers.platform;
-                        if event.prefer_character_input {
+                        if cfg!(target_os = "windows") && event.prefer_character_input {
                             altgr
                         } else {
                             !(modifiers.control || modifiers.alt || modifiers.platform)
@@ -775,6 +777,7 @@ mod tests {
     }
 
     /// gpui の Windows 版は、AltGr で打った文字とデッドキーに prefer_character_input を立てる
+    #[cfg(target_os = "windows")]
     #[gpui::test]
     fn altgr_で打った文字で探しデッドキーは無視する(cx: &mut TestAppContext) {
         let (view, cx) = setup_labels(cx, vec!["Automne", "Été", "Łódź"], 0);
