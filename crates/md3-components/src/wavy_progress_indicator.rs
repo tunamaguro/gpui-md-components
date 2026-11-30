@@ -15,12 +15,10 @@
 
 //! MD3 Expressive の波打つ進捗インジケーター
 
-use std::cell::RefCell;
-use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
-    App, Bounds, Corners, ElementId, Hsla, IntoElement, ParentElement, PathBuilder, Pixels,
+    App, Bounds, Corners, ElementId, Entity, Hsla, IntoElement, ParentElement, PathBuilder, Pixels,
     Refineable, RenderOnce, SharedString, StatefulInteractiveElement, StyleRefinement, Styled,
     Window, canvas, fill, point, prelude::FluentBuilder, px,
 };
@@ -199,13 +197,7 @@ impl RenderOnce for WavyProgressIndicator {
             window.request_animation_frame();
         }
 
-        // 円の形は大きさで決まり描画のときに作るため、描画をまたいで保つ場所をここで用意する
-        let shapes = window
-            .use_keyed_state((self.id.clone(), "shapes"), cx, |_, _| {
-                Rc::<RefCell<Option<Rc<CircularShapes>>>>::default()
-            })
-            .read(cx)
-            .clone();
+        let id = self.id.clone();
         let mut bar = ProgressBar::new(self.id, self.progress.into())
             .relative()
             .flex_none()
@@ -229,12 +221,13 @@ impl RenderOnce for WavyProgressIndicator {
                 elapsed: (!reduce_motion && amplitude > 0.0).then_some(elapsed),
                 indicator,
                 track,
-                shapes,
+                // 円の形は大きさで決まり描画のときに作るため、描画をまたいで保つ場所をここで用意する
+                shapes: window.use_keyed_state((id, "shapes"), cx, |_, _| None),
             };
             return bar.child(
                 canvas(
                     |_, _, _| {},
-                    move |bounds, (), window, _| frame.paint(bounds, window),
+                    move |bounds, (), window, cx| frame.paint(bounds, window, cx),
                 )
                 .absolute()
                 .top_0()
@@ -530,27 +523,29 @@ struct CircularFrame {
     indicator: Hsla,
     track: Hsla,
     /// 前の描画で作った形。頂点の数が変わるまで作り直さない
-    shapes: Rc<RefCell<Option<Rc<CircularShapes>>>>,
+    shapes: Entity<Option<CircularShapes>>,
 }
 
 impl CircularFrame {
-    fn paint(&self, bounds: Bounds<Pixels>, window: &mut Window) {
+    fn paint(&self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
         let width = f32::from(bounds.size.width);
         let height = f32::from(bounds.size.height);
         let stroke = dp_value(circular_progress_indicator::ACTIVE_THICKNESS);
         let track_stroke = dp_value(circular_progress_indicator::TRACK_THICKNESS);
         let wavelength = dp_value(circular_progress_indicator::ACTIVE_WAVE_WAVELENGTH);
         let vertices = CircularShapes::vertex_count(width, height, stroke, wavelength);
-        let shapes = {
-            let mut cached = self.shapes.borrow_mut();
-            match &*cached {
-                Some(shapes) if shapes.vertices == vertices => shapes.clone(),
-                _ => {
-                    let shapes = Rc::new(CircularShapes::new(width, height, stroke, wavelength));
-                    *cached = Some(shapes.clone());
-                    shapes
-                }
-            }
+        if self
+            .shapes
+            .read(cx)
+            .as_ref()
+            .is_none_or(|shapes| shapes.vertices != vertices)
+        {
+            self.shapes.update(cx, |shapes, _| {
+                *shapes = Some(CircularShapes::new(width, height, stroke, wavelength));
+            });
+        }
+        let Some(shapes) = self.shapes.read(cx) else {
+            return;
         };
         let (end, rotation) = match self.fraction {
             Some(fraction) => (fraction, 0.0),
@@ -569,7 +564,7 @@ impl CircularFrame {
             (elapsed.as_nanos() % period) as f32 / period as f32
         });
         let paths = circular_paths(
-            &shapes,
+            shapes,
             width,
             height,
             stroke,
