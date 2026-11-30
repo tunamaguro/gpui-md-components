@@ -78,7 +78,7 @@ type ExpandedChangeHandler = Rc<dyn Fn(&bool, &mut Window, &mut App)>;
 /// 箱に付けた文字のスタイルは、開いている間の検索の画面にも及ぶ
 ///
 /// 支援技術には、開いている間はダイアログが `label` を名前とする modal の `dialog` として、
-/// 入力欄が `label` を名前とする role `textbox` として公開される。検索バーの入力欄は、ダイアログを開くことも公開する。
+/// 入力欄が `label` を名前とする role `textbox` として公開される。
 /// ウィンドウのルートを [`crate::root`] で包むと、開いている間はダイアログ以外を支援技術から隠す。
 /// ただし、一覧のように子を遅れてレイアウトする要素や、キャッシュされたビューの中に置くと、隠すかどうかの判定に含まれない。
 /// ほかの部品がウィンドウの手前に描く要素 (開いているメニューなど) は隠れないため、開く前に閉じること。
@@ -206,7 +206,6 @@ impl RenderOnce for SearchView {
             self.label.clone(),
         )
         .theme(theme.clone())
-        .opens_dialog()
         .w_full();
         if let Some(placeholder) = &self.placeholder {
             bar = bar.placeholder(placeholder.clone());

@@ -178,7 +178,6 @@ pub struct TextField {
     on_submit: Option<SubmitHandler>,
     placeholder: Option<SharedString>,
     error: Option<SharedString>,
-    has_popup: Option<accesskit::HasPopup>,
     read_only: bool,
     availability: Availability,
     provided_focus_handle: Option<FocusHandle>,
@@ -205,7 +204,6 @@ impl TextField {
             on_submit: None,
             placeholder: None,
             error: None,
-            has_popup: None,
             read_only: false,
             availability: Availability::Enabled,
             provided_focus_handle: None,
@@ -268,14 +266,6 @@ impl TextField {
     /// 支援技術に、入力する内容の例やヒントとして `placeholder` を公開する。部品は描かない
     pub fn placeholder(mut self, placeholder: impl Into<SharedString>) -> Self {
         self.placeholder = Some(placeholder.into());
-        self
-    }
-
-    /// 操作するとポップアップ `popup` を開くことを支援技術に伝える。`None` を渡すと伝えない。既定では伝えない
-    ///
-    /// ポップアップを開く操作は呼び出し側が付けること
-    pub fn has_popup(mut self, popup: Option<accesskit::HasPopup>) -> Self {
-        self.has_popup = popup;
         self
     }
 
@@ -712,11 +702,7 @@ impl RenderOnce for TextField {
             .a11y_info({
                 let placeholder = self.placeholder.clone();
                 let error = self.error.clone();
-                let has_popup = self.has_popup;
                 move |node: &mut accesskit::Node| {
-                    if let Some(popup) = has_popup {
-                        node.set_has_popup(popup);
-                    }
                     if disabled {
                         node.set_disabled();
                     } else if !editable {
@@ -1777,7 +1763,6 @@ mod tests {
         /// 文字列の横の揃え
         align: TextAlign,
         error: Option<SharedString>,
-        has_popup: Option<accesskit::HasPopup>,
     }
 
     impl Render for FieldView {
@@ -1818,7 +1803,6 @@ mod tests {
                 .track_focus(&self.focus)
                 .aria_label("Name")
                 .error(self.error.clone())
-                .has_popup(self.has_popup)
                 .aria_description("Full name")
                 .map(|this| match self.align {
                     TextAlign::Left => this,
@@ -1882,7 +1866,6 @@ mod tests {
             edit_state: None,
             align: TextAlign::Left,
             error: None,
-            has_popup: None,
         })
     }
 
@@ -2653,23 +2636,6 @@ mod tests {
         assert_eq!(node.placeholder(), Some("Your name"));
         assert!(!node.is_read_only());
         assert!(!node.is_disabled());
-        assert_eq!(node.has_popup(), None);
-    }
-
-    #[gpui::test]
-    fn has_popup_を渡すとポップアップを開くことを公開する(
-        cx: &mut TestAppContext,
-    ) {
-        let (view, cx) = setup(cx, "ab");
-        view.update(cx, |view, cx| {
-            view.has_popup = Some(accesskit::HasPopup::Dialog);
-            cx.notify();
-        });
-        cx.run_until_parked();
-        assert_eq!(
-            node(&view, cx).has_popup(),
-            Some(accesskit::HasPopup::Dialog)
-        );
     }
 
     #[gpui::test]
