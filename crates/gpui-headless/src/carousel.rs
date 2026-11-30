@@ -341,10 +341,11 @@ impl RenderOnce for Carousel {
                         return false;
                     }
                     if snap != CarouselSnap::None && state.gesture_start.is_none() {
-                        // 止まる位置へ動いている途中は、行き先ではなく描いている位置の項目から数える
+                        // 止まる位置へ動いている途中は、行き先ではなく描いている位置の項目から数える。
+                        // 止まった後は、同じ位置に止まる項目が複数あっても止めた項目から数える
                         let start = state
                             .snapped
-                            .filter(|_| !state.animate)
+                            .filter(|_| !state.animate || state.presented == state.target)
                             .unwrap_or_else(|| layout.nearest(before));
                         state.gesture_start = Some((start, before));
                     }
@@ -922,16 +923,19 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         let (view, cx) = setup(cx, |view| view.snap = CarouselSnap::SingleAdvance);
-        // バネは実時間で進むため、End の直後はまだ最初の項目の近くを描いている
+        cx.simulate_keystrokes("tab tab right right right");
+        assert_eq!(left(&view, cx, 3), 0.);
+        // バネは実時間で進むため、End の直後はまだ項目 3 の位置を描いている
         cx.update(|_, cx| cx.set_reduce_motion(false));
-        cx.simulate_keystrokes("tab tab end");
+        cx.simulate_keystrokes("end");
         assert_eq!(active(&view, cx), Some(9));
         scroll(cx, 10.);
+        assert_eq!(active(&view, cx), Some(3), "描いている位置の項目にすること");
         settle(cx);
-        let active = active(&view, cx).expect("操作する対象があること");
-        assert!(
-            active <= 1,
-            "行き先ではなく描いている項目の隣までに止めること: {active}"
+        assert_eq!(
+            active(&view, cx),
+            Some(2),
+            "行き先ではなく描いている項目の隣に止めること"
         );
     }
 
