@@ -322,21 +322,12 @@ fn week_row(date: Date) -> usize {
     (usize::from(first.weekday()) + usize::from(date.day()) - 1) / 7
 }
 
-/// `date` の週が見えるまで一覧をスクロールする。一覧を描いていないか高さが 0 なら何もせず false を返す
-fn reveal(
-    scroll: &UniformListScrollHandle,
-    first_year: i32,
-    layout: MonthLayout,
-    date: Date,
-) -> bool {
+/// `date` の週が見えるまで一覧をスクロールする。一覧を描いていなければ何もしない
+fn reveal(scroll: &UniformListScrollHandle, first_year: i32, layout: MonthLayout, date: Date) {
     let state = scroll.0.borrow();
     // last_item_size の item は一覧の見えている範囲の大きさ
-    let Some(viewport) = state
-        .last_item_size
-        .map(|size| size.item.height)
-        .filter(|height| *height > Pixels::ZERO)
-    else {
-        return false;
+    let Some(viewport) = state.last_item_size.map(|size| size.item.height) else {
+        return;
     };
     let offset = state.base_handle.offset();
     let top = layout.row_top(first_year, date);
@@ -347,10 +338,9 @@ fn reveal(
     } else if bottom > scroll_top + viewport {
         bottom - viewport
     } else {
-        return true;
+        return;
     };
     state.base_handle.set_offset(point(offset.x, -new_top));
-    true
 }
 
 /// `current` の週の行がスクロールで見えなくなっているか、一覧の高さが 0 か、まだ月を描いていなければ `Some` を返し、
@@ -568,9 +558,9 @@ impl RenderOnce for RangeCalendar {
                     cx.notify();
                     state.layout
                 });
-                if !layout.is_some_and(|layout| reveal(&scroll, first_year, layout, target)) {
-                    // 月を測っていないか一覧の高さが 0 なら、高さのある状態で月を測ったときに見せる
-                    state.update(cx, |state, _| state.reveal = true);
+                // 月を測っていないか一覧の高さが 0 なら、上の retarget で処理を終えている
+                if let Some(layout) = layout {
+                    reveal(&scroll, first_year, layout, target);
                 }
             }
         };
