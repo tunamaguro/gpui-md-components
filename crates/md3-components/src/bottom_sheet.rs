@@ -255,9 +255,9 @@ type ValueChangeHandler = Box<dyn Fn(&BottomSheetValue, &mut Window, &mut App)>;
 ///
 /// - [`StandardBottomSheet::drag_handle`] を設定すると、シートの上端に開き具合を切り替えるボタン (ドラッグハンドル) を置く。
 ///   クリック・フォーカス中の Enter と Space・支援技術からのクリック操作で、[`StandardBottomSheet::on_value_change`] の
-///   ハンドラに、もう一方の開き具合を渡す。ハンドラを設定しない場合、ドラッグハンドルは無効のボタンになる
+///   ハンドラに、もう一方の開き具合を渡す。ハンドラを設定しない場合と子の要素が無い場合、ドラッグハンドルは無効のボタンになる
 /// - 子の要素か内容の領域にフォーカスがあるまま一部だけにすると、フォーカスをドラッグハンドルへ移す。
-///   ドラッグハンドルが無いか、ハンドラが無く無効なら、Tab では到達しないシート自身へ移し、キーボードの操作の後ならシートにフォーカスリングを描く。
+///   ドラッグハンドルが無いか無効なら、Tab では到達しないシート自身へ移し、キーボードの操作の後ならシートにフォーカスリングを描く。
 ///   変わった描画の後にフォーカスが別の要素へ移されていれば移さない
 /// - ドラッグハンドルも peek の内容も無いと、一部だけのときのシートは高さ 0 になり、移したフォーカスが見えない。
 ///   開く操作をシートの外に置き、一部だけにするよう状態を変えるときに、呼び出し側がフォーカスをその操作へ移すこと
@@ -1174,20 +1174,6 @@ mod tests {
     }
 
     #[gpui::test]
-    fn シートは親の下端で切り取る(cx: &mut TestAppContext) {
-        let (_, cx) = open_standard(cx);
-        let bottom = cx.update(|window, _| {
-            let scale = window.scale_factor();
-            window
-                .painted_quads()
-                .into_iter()
-                .find(|quad| quad.background == gpui::red().into())
-                .map(|quad| quad.content_mask.bounds.bottom().0 / scale)
-        });
-        assert_eq!(bottom, Some(400.));
-    }
-
-    #[gpui::test]
     fn 親より高い内容は末尾までスクロールできる(cx: &mut TestAppContext) {
         let (view, cx) = open_standard(cx);
         view.update(cx, |view, cx| {
@@ -1209,24 +1195,37 @@ mod tests {
         );
     }
 
-    /// 動きを減らさずに開いて一部だけにした直後に開き直すと、一部だけの位置から動き始める
+    /// 開いて一部だけにした直後に開き直すと、一部だけの位置から動き始め、親の下端より下は切り取る
     #[gpui::test]
-    fn 一部だけにした直後に開き直すと一部だけの位置から動かす(
+    fn 一部だけにした直後に開き直すと一部だけの位置から動かし_親の下端で切り取る(
         cx: &mut TestAppContext,
     ) {
         let (view, cx) = open_standard(cx);
-        cx.update(|_, cx| cx.set_reduce_motion(false));
+        // 開くときは動きを減らしてすぐに開き終え、一部だけにする前から動きを減らさない
         set_value(&view, cx, BottomSheetValue::Expanded);
-        // 実時間で進むバネが開き終えるまで待つ
-        std::thread::sleep(std::time::Duration::from_secs(2));
-        standard_frame(cx);
         assert_eq!(red_top(cx), 400. - 270.);
+        cx.update(|_, cx| cx.set_reduce_motion(false));
         set_value(&view, cx, BottomSheetValue::PartiallyExpanded);
         set_value(&view, cx, BottomSheetValue::Expanded);
-        let top = red_top(cx);
+        let (top, mask_bottom) = cx.update(|window, _| {
+            let scale = window.scale_factor();
+            window
+                .painted_quads()
+                .into_iter()
+                .find(|quad| quad.background == gpui::red().into())
+                .map(|quad| {
+                    (
+                        quad.bounds.origin.y.0 / scale,
+                        quad.content_mask.bounds.bottom().0 / scale,
+                    )
+                })
+                .expect("peek の内容を描くこと")
+        });
         assert!(
             top > 400. - 50. - 30.,
             "開き始めは一部だけの位置の近くにあること: {top}"
         );
+        // 開く途中のシートは親の下端より下まで伸びるため、親の下端で切り取る
+        assert_eq!(mask_bottom, 400.);
     }
 }
