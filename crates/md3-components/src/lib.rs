@@ -279,7 +279,7 @@ pub use select::{Select, SelectOption, SelectVariant};
 #[cfg(feature = "side-sheet")]
 pub use side_sheet::{ModalSideSheet, SideSheet};
 #[cfg(feature = "slider")]
-pub use slider::{RangeSlider, Slider, SliderSize, SliderVariant};
+pub use slider::{RangeSlider, Slider, SliderOrientation, SliderSize, SliderVariant};
 #[cfg(feature = "snackbar")]
 pub use snackbar::{
     SnackbarDuration, SnackbarHost, SnackbarHostState, SnackbarMessage, SnackbarResult,
