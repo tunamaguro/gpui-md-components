@@ -76,6 +76,7 @@ pub struct TextField {
     error: bool,
     disabled: bool,
     read_only: bool,
+    caret_blink: bool,
     on_change: Option<ChangeHandler>,
     #[cfg(feature = "date-picker")]
     focus_handle: Option<FocusHandle>,
@@ -106,6 +107,7 @@ impl TextField {
             error: false,
             disabled: false,
             read_only: false,
+            caret_blink: true,
             on_change: None,
             #[cfg(feature = "date-picker")]
             focus_handle: None,
@@ -209,6 +211,17 @@ impl TextField {
         self
     }
 
+    /// `blink` が true ならカーソルを点滅させる。既定では true
+    ///
+    /// 点滅するカーソルは 0.5 秒ごとに表示と非表示を繰り返す。文字列・選択・フォーカス・ウィンドウが前面にあるかが変わると
+    /// 表示から始め直し、変わらないまま 10 秒経つと表示したまま止める。
+    /// `blink` が true でも、動きを減らす設定 ([`App::reduce_motion`]) のときとウィンドウが前面に無いときは点滅させない。
+    /// OS のカーソルの点滅の設定を反映するには、その設定を `blink` に渡す
+    pub fn caret_blink(mut self, blink: bool) -> Self {
+        self.caret_blink = blink;
+        self
+    }
+
     /// 文字列を編集する操作をされたときに `handler` を呼ぶ。複数回呼んだ場合は最後に渡した `handler` だけを呼ぶ
     ///
     /// `handler` には編集した後の文字列を渡す。表示を変えるには、`handler` で呼び出し側の状態を更新し、
@@ -268,6 +281,7 @@ impl RenderOnce for TextField {
             .disabled(self.disabled)
             .read_only(self.read_only)
             .caret_color(colors.caret)
+            .caret_blink(self.caret_blink)
             .selection_color(colors.selection)
             .w_full();
         if let Some(name) = self.label.clone().or(self.aria_label.clone()) {
@@ -353,6 +367,7 @@ mod tests {
         suffix: Option<&'static str>,
         error: bool,
         disabled: bool,
+        caret_blink: bool,
     }
 
     impl Render for TextFieldView {
@@ -368,6 +383,7 @@ mod tests {
                     .when_some(self.suffix, |this, suffix| this.suffix(suffix))
                     .error(self.error)
                     .disabled(self.disabled)
+                    .caret_blink(self.caret_blink)
                     .on_change(cx.listener(|this, value: &SharedString, _, cx| {
                         this.value = value.clone();
                         cx.notify();
@@ -396,6 +412,7 @@ mod tests {
                 suffix: None,
                 error: false,
                 disabled: false,
+                caret_blink: true,
             };
             f(&mut view);
             view
@@ -489,6 +506,20 @@ mod tests {
         click_field(cx);
         let caret = color(cx, filled::CARET_COLOR);
         // ラベルを上端から 8 に浮かせた下に、bodyLarge の行の高さ 24 の文を置く
+        assert!(filled(cx, caret).contains(&(116., 124., 2., 24.)));
+    }
+
+    #[gpui::test]
+    fn caret_blink_に_false_を渡すとカーソルを点滅させない(
+        cx: &mut TestAppContext,
+    ) {
+        let (_, cx) = add_view(cx, |view| view.caret_blink = false);
+        click_field(cx);
+        let caret = color(cx, filled::CARET_COLOR);
+        // 点滅させるときは 0.5 秒で隠れる
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(500));
+        cx.run_until_parked();
         assert!(filled(cx, caret).contains(&(116., 124., 2., 24.)));
     }
 
