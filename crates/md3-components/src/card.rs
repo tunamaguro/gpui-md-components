@@ -294,7 +294,7 @@ impl RenderOnce for Card {
                     }
                 })
                 // gpui は group_hover を自身のスタイルの後に重ねるが、キー入力の後はマウスを動かすか押すまで当てない。
-                // hover 中にキーでフォーカスを移すとフォーカスの値に、その後マウスを動かすと hover の値になる
+                // ポインタが載っていてもキー入力の後は hover の値にせず、マウスを動かすと再び hover の値にする
                 .when(interactive, |this| {
                     let hovered_shadow = theme.shadow(elevations.hovered);
                     this.group_hover(GROUP, |style| {

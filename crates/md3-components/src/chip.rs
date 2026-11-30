@@ -131,7 +131,7 @@ where
                 this.shadow(rest)
             };
             // gpui は group_hover を自身のスタイルの後に重ねるが、キー入力の後はマウスを動かすか押すまで当てない。
-            // hover 中にキーでフォーカスを移すとフォーカスの層に、その後マウスを動かすと hover の層になる
+            // ポインタが載っていてもキー入力の後は hover の層を描かず、マウスを動かすと再び描く
             this.group_hover(GROUP, |style| {
                 style
                     .bg(state_layer(state::HOVER_STATE_LAYER_OPACITY))

@@ -397,7 +397,7 @@ impl<T: PartialEq + 'static> RenderOnce for TabRow<T> {
                         this.bg(active_color.opacity(state::FOCUS_STATE_LAYER_OPACITY))
                     })
                     // gpui は group_hover を自身のスタイルの後に重ねるが、キー入力の後はマウスを動かすか押すまで当てない。
-                    // hover 中にキーでフォーカスを移すとフォーカスの層に、その後マウスを動かすと hover の層になる
+                    // ポインタが載っていてもキー入力の後は hover の層を描かず、マウスを動かすと再び描く
                     .group_hover(GROUP, |style| {
                         style.bg(active_color.opacity(state::HOVER_STATE_LAYER_OPACITY))
                     });
