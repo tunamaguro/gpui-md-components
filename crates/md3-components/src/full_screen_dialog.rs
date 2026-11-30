@@ -7,6 +7,7 @@ use gpui::{
 use gpui_headless::dialog::{Dialog as HeadlessDialog, DismissReason};
 use gpui_headless::scroll_area::ScrollArea;
 use md3_theme::md3_color::ColorRole;
+use md3_theme::md3_tokens::component::app_bar;
 use md3_theme::md3_tokens::focus_ring;
 use md3_theme::{SharedTheme, ThemeExt, dp};
 
@@ -97,7 +98,9 @@ impl FullScreenDialog {
     /// バーの右端に、内容を確定して閉じるボタンとして `button` を置く。Text button を置くこと
     ///
     /// バーは `button` を折り返さず縮めないため、短いラベル (Save など) にすること。閉じるボタン (置いた場合)、
-    /// ラベルを含む `button` の幅、バーの左右の余白を足した幅が、アプリが対応する最も狭いウィンドウの幅に収まるようにすること
+    /// ラベルを含む `button` の幅 (Text button は 58dp 以上)、バーの左右の余白、
+    /// フォーカスリングを収めるために `button` の右に足す余白 (バーの右の余白と合わせて 5dp 以上) を足した幅が、
+    /// アプリが対応する最も狭いウィンドウの幅に収まるようにすること
     pub fn confirm_button(mut self, button: impl IntoElement) -> Self {
         self.confirm_button = Some(button.into_any_element());
         self
@@ -154,7 +157,14 @@ impl RenderOnce for FullScreenDialog {
             bar = bar.navigation_icon(icon);
         }
         if let Some(button) = self.confirm_button {
-            bar = bar.child(button);
+            // Text button のリングはボタンの外側に広がり、バーの右の余白に収まらずウィンドウの端で切れるため、
+            // 足りない分をボタンの右に空ける。レイアウトは長さごとに装置の画素へ丸めるため、
+            // リングの張り出しを装置の画素へ切り上げ、丸めた後のバーの余白を引く
+            let scale = window.scale_factor();
+            let ring_outset = dp(focus_ring::OUTWARD_OFFSET) + dp(focus_ring::WIDTH);
+            let ring_outset = px((ring_outset / px(1.) * scale).ceil() / scale);
+            let space = ring_outset - window.pixel_snap(dp(app_bar::TRAILING_SPACE));
+            bar = bar.child(div().flex().pr(space.max(px(0.))).child(button));
         }
         dialog
             .scrim(div())
@@ -246,7 +256,14 @@ mod tests {
                     .confirm_button(
                         Button::new("save")
                             .track_focus(&self.confirm)
-                            .size(px(40.))
+                            // ラベルを持つ Text button と同じく、操作の枠の最小幅 48 より広くする
+                            .w(px(80.))
+                            .h(px(40.))
+                            .child(
+                                div()
+                                    .size_full()
+                                    .bg(cx.md3_theme().color(ColorRole::Primary)),
+                            )
                             .on_click(move |_, _, _| confirm.borrow_mut().push("save")),
                     )
                     .child(div().flex_none().h(px(self.content_height)).bg(gpui::red()))
@@ -468,6 +485,35 @@ mod tests {
         });
         ring.dedup();
         ring
+    }
+
+    #[gpui::test]
+    fn 確定するボタンはリングが収まるようウィンドウの右端から離す(
+        cx: &mut TestAppContext,
+    ) {
+        let (_, cx) = setup(cx, 2000.);
+        let width = cx.update(|window, _| window.viewport_size().width / px(1.));
+        let (x, _, w, _) = *quads(cx, ColorRole::Primary)
+            .first()
+            .expect("確定するボタンの中の要素を描くこと");
+        // リングはボタンの外側 5 に広がる
+        assert_eq!(
+            x + w,
+            width - 5.,
+            "ボタンの右端をウィンドウの右端から 5 離すこと"
+        );
+        // 112.5% では、バーの余白 4 は装置の画素 4 に丸められ、リングは装置の画素 5.625 広がる
+        cx.simulate_scale_factor_change(1.125);
+        cx.run_until_parked();
+        let (x, _, w, _) = *quads(cx, ColorRole::Primary)
+            .first()
+            .expect("確定するボタンの中の要素を描くこと");
+        let right = (x + w) * 1.125 + 5. * 1.125;
+        assert!(
+            right <= width * 1.125,
+            "リングの右端 {right} をウィンドウの右端 {} の中に収めること",
+            width * 1.125
+        );
     }
 
     #[gpui::test]
