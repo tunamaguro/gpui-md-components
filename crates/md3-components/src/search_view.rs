@@ -59,7 +59,8 @@ type TrailingBuilder = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
 /// 子の要素 (検索の候補や結果) を縦に並べる。子の要素は見出しの下の残りの高さに収まるよう置かれ、スクロールはしない。
 /// ダイアログの形は [`SearchView::variant`] で選ぶ
 ///
-/// - [`SearchViewVariant::FullScreen`] は、ウィンドウ全体を覆い、見出しは戻るボタンと入力欄を並べた高さ 72dp
+/// - [`SearchViewVariant::FullScreen`] は、ウィンドウ全体を覆い、見出しは戻るボタンと入力欄
+///   ([`SearchView::trailing`] があればその後ろに末尾の要素) を並べた高さ 72dp
 /// - [`SearchViewVariant::Docked`] は、直前の描画での検索バーの位置から、検索バーと同じ幅で下へ広がる。
 ///   見出しは検索バーと同じ形の入力欄で、高さは子の要素に合わせ、240dp (ウィンドウが低ければ最大の高さ) 以上、
 ///   ウィンドウの高さの 2/3 以下になる。幕は描かないが、ダイアログの外を押すと閉じるよう求める
@@ -136,7 +137,8 @@ impl SearchView {
     /// 検索バーと、開いている間の見出しの入力欄の末尾に置く要素 (アバターや消すボタンなど) を `build` で作る
     ///
     /// `build` は描画のたびに、要素を置く場所ごとに呼ぶ。開いている間も検索バーを描くため、
-    /// 開いている間は検索バーと見出しの 2 回呼ぶ。要素は最小 48dp の枠の中央に置く
+    /// 開いている間は検索バーと見出しの 2 回呼ぶ。要素は最小 48dp の枠の中央に置き、
+    /// 文字の色を OnSurfaceVariant にする。複数回呼ぶと最後の `build` を使う
     pub fn trailing(
         mut self,
         build: impl Fn(&mut Window, &mut App) -> AnyElement + 'static,
@@ -147,7 +149,9 @@ impl SearchView {
 
     /// `bar` を検索バーの入力欄の、`header` を開いている間の見出しの入力欄のフォーカスとして使う
     ///
-    /// 呼び出し側からフォーカスの移動や判定ができる。開いている間は検索バーも描くため、2 つに別のフォーカスを渡すこと。
+    /// 呼び出し側からフォーカスの移動や判定ができる。どちらも Tab で到達できるように設定される。
+    /// 開いている間は検索バーも描くため、2 つに別のフォーカスを渡すこと。同じフォーカスを渡すと、
+    /// 開いている間にどちらの入力欄がキー入力を受けるかは決まらない。
     /// 指定しない場合は部品が内部でフォーカスを持つ
     pub fn track_focus(mut self, bar: &FocusHandle, header: &FocusHandle) -> Self {
         self.focus_handles = Some((bar.clone(), header.clone()));
