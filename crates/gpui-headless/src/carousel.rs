@@ -14,7 +14,6 @@ use gpui::{
     relative, size,
 };
 
-use crate::accessibility::A11yInfoExt;
 use keylines::{KeylineList, Strategy};
 
 type KeylinesFn = dyn Fn(f32, f32) -> KeylineList;
@@ -415,7 +414,8 @@ impl RenderOnce for Carousel {
             .on_scroll(on_scroll)
             .overflow_hidden()
             .child(track)
-            .a11y_info(move |node: &mut accesskit::Node| node.set_size_of_set(count))
+            // 固定版の AccessKit は、項目の総数を祖先 (カルーセル) のノードから探す
+            .aria_size_of_set(count)
     }
 }
 
@@ -478,7 +478,7 @@ impl Element for Track {
         let width = f32::from(bounds.size.width);
         let spacing = f32::from(self.item_spacing);
         let keylines = (self.keylines)(width, spacing);
-        // 段階を作るのは重いため、キーライン・幅・間隔が前の描画と同じなら前の段階を使う
+        // 段階を作るのは重いため、キーライン・幅・間隔が前の描画と同じなら前の段階を使う。前後の余白は常に 0
         let strategy = self.state.update(cx, |state, _| {
             state
                 .layout
@@ -629,8 +629,8 @@ impl Track {
             None => element,
         };
         element
-            // AccessKit は位置を 0 始まりで受け取り、総数は祖先 (カルーセル) のノードから探す
-            .a11y_info(move |node: &mut accesskit::Node| node.set_position_in_set(index))
+            // AccessKit は位置を 0 始まりで受け取る
+            .aria_position_in_set(index)
     }
 }
 

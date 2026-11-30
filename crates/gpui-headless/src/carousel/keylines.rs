@@ -763,7 +763,7 @@ impl Strategy {
         }
     }
 
-    /// `default`・`available_space`・`item_spacing` に、前後の余白を 0 として作った段階か
+    /// `default`・`available_space`・`item_spacing` から作った段階か。前後の余白は比べない
     pub(crate) fn is_built_from(
         &self,
         default: &KeylineList,
