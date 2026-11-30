@@ -315,8 +315,14 @@ impl RenderOnce for Slider {
             .group(GROUP)
             .relative()
             .w_full()
-            // 段階の値の位置を寄せる範囲 (つまみの幅と両端の角丸の内側) が負の幅にならず、値の順に並ぶよう、幅を保つ
-            .min_w(dp(tokens::HANDLE_WIDTH) + dp(dimensions.track_corner) * 2.0)
+            // 段階の値の位置を寄せる範囲 (つまみの幅と両端の角丸の内側) で、目盛りどうしが重ならないよう幅を保つ
+            .when(steps > 0, |this| {
+                this.min_w(
+                    dp(tokens::HANDLE_WIDTH)
+                        + dp(dimensions.track_corner) * 2.0
+                        + dp(tokens::STOP_INDICATOR_SIZE) * (steps + 1) as f32,
+                )
+            })
             .h(dp(dimensions.handle_height));
         slider.style().refine(&self.style);
         slider
@@ -864,8 +870,14 @@ impl RenderOnce for RangeSlider {
             .group(GROUP)
             .relative()
             .w_full()
-            // 段階の値の位置を寄せる範囲 (つまみの幅と両端の角丸の内側) が負の幅にならず、値の順に並ぶよう、幅を保つ
-            .min_w(dp(tokens::HANDLE_WIDTH) + dp(dimensions.track_corner) * 2.0)
+            // 段階の値の位置を寄せる範囲 (つまみの幅と両端の角丸の内側) で、目盛りどうしが重ならないよう幅を保つ
+            .when(steps > 0, |this| {
+                this.min_w(
+                    dp(tokens::HANDLE_WIDTH)
+                        + dp(dimensions.track_corner) * 2.0
+                        + dp(tokens::STOP_INDICATOR_SIZE) * (steps + 1) as f32,
+                )
+            })
             .h(dp(dimensions.handle_height));
         slider.style().refine(&self.style);
         slider.child(track(

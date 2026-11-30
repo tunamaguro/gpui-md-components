@@ -301,7 +301,7 @@ impl RenderOnce for RangeSlider {
                 RangeSliderThumb::Start => scale.start..=high,
                 RangeSliderThumb::End => low..=scale.end,
             };
-            scale.value_at(bounds, inset, step_inset, x, limits)
+            scale.value_at(bounds, inset, step_inset, x, limits, &[low, high])
         };
 
         let thumbs = [
@@ -765,6 +765,24 @@ mod tests {
         cx.simulate_mouse_down(position, MouseButton::Left, Modifiers::none());
         cx.simulate_mouse_up(position, MouseButton::Left, Modifiers::none());
         assert_eq!(changes(&view, cx), vec![1.0..=4.0]);
+    }
+
+    /// 区間 0〜25 の始まりのつまみは範囲の始まり (10px) にあり、値 0 の目盛りの位置 (18px) には描かれない。
+    /// 値 25 の位置は 10 + 8 + 184 × 0.25 = 64px。38px を押すと近い終わりのつまみを選び、
+    /// 値 0 はつまみの位置 (10px) で比べるため、25 のまま変えない
+    #[gpui::test]
+    fn 端にあるつまみの値はつまみの位置で比べる(cx: &mut TestAppContext) {
+        let (view, cx) = setup(cx, 0.0..=25.0, Some(25.0));
+        view.update(cx, |view, cx| {
+            view.step_inset = 8.0;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let position = point(px(38.), px(10.));
+        cx.simulate_mouse_down(position, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(position, MouseButton::Left, Modifiers::none());
+        assert_eq!(focused(&view, cx), Some(RangeSliderThumb::End));
+        assert_eq!(changes(&view, cx), Vec::<RangeInclusive<f32>>::new());
     }
 
     #[gpui::test]
