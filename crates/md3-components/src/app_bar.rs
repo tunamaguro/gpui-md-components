@@ -1039,8 +1039,9 @@ mod tests {
         );
     }
 
-    /// Large のバーと、高さ `content` の赤い内容を持つ `TopAppBarScaffold` を描くビュー
+    /// `bar` のバー (既定は Large) と、高さ `content` の赤い内容を持つ `TopAppBarScaffold` を描くビュー
     struct ScaffoldView {
+        bar: fn() -> TopAppBar,
         behavior: TopAppBarScrollBehavior,
         content: f32,
         height: f32,
@@ -1049,12 +1050,9 @@ mod tests {
     impl Render for ScaffoldView {
         fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
             div().h(px(self.height)).child(
-                TopAppBarScaffold::new(
-                    "scaffold",
-                    TopAppBar::new("bar", "Title").variant(TopAppBarVariant::Large),
-                )
-                .scroll_behavior(self.behavior)
-                .child(div().flex_none().h(px(self.content)).bg(gpui::red())),
+                TopAppBarScaffold::new("scaffold", (self.bar)())
+                    .scroll_behavior(self.behavior)
+                    .child(div().flex_none().h(px(self.content)).bg(gpui::red())),
             )
         }
     }
@@ -1069,6 +1067,7 @@ mod tests {
             cx.init_md3_theme(window);
             cx.set_reduce_motion(true);
             ScaffoldView {
+                bar: || TopAppBar::new("bar", "Title").variant(TopAppBarVariant::Large),
                 behavior,
                 content,
                 height: 1080.,
@@ -1241,6 +1240,65 @@ mod tests {
             Some(scrolled),
             "下の行が見える間は折りたたみきった色にしないこと"
         );
+        wheel(cx, -1000.);
+        assert_eq!(
+            content_top(cx),
+            64.,
+            "広がった後も末尾までスクロールすると内容は上の行の直下まで届くこと"
+        );
+        assert_eq!(top_row_color(cx), Some(scrolled));
+    }
+
+    /// 下の行の高さは `medium_と_large_は補足の文の有無で高さを変える` などと同じ値 (バーの高さから上の行の 64dp を除く)
+    #[gpui::test]
+    fn 折りたたむ振る舞いでは_medium_や補足の文や複数行のタイトルでも下の行の高さだけ折りたたむ(
+        app: &mut TestAppContext,
+    ) {
+        let cases: [(fn() -> TopAppBar, f32); 4] = [
+            (
+                || TopAppBar::new("bar", "Title").variant(TopAppBarVariant::Medium),
+                48.,
+            ),
+            (
+                || {
+                    TopAppBar::new("bar", "Title")
+                        .variant(TopAppBarVariant::Medium)
+                        .subtitle("Subtitle")
+                },
+                72.,
+            ),
+            (
+                || {
+                    TopAppBar::new("bar", "Title")
+                        .variant(TopAppBarVariant::Large)
+                        .subtitle("Subtitle")
+                },
+                88.,
+            ),
+            // 2 行のタイトルで下の行が 72dp に伸びる
+            (
+                || TopAppBar::new("bar", "First\nSecond").variant(TopAppBarVariant::Medium),
+                72.,
+            ),
+        ];
+        for (bar, row_height) in cases {
+            let (view, cx) = open_scaffold(app, TopAppBarScrollBehavior::ExitUntilCollapsed, 2000.);
+            view.update(cx, |view, cx| {
+                view.bar = bar;
+                cx.notify();
+            });
+            frame(cx);
+            frame(cx);
+            let scrolled = cx.update(|_, cx| cx.md3_theme().color(ColorRole::SurfaceContainer));
+            assert_eq!(expanded_row_height(cx), row_height);
+            assert_eq!(content_top(cx), 64. + row_height);
+            wheel(cx, -(row_height / 2.));
+            assert_eq!(content_top(cx), 64. + row_height / 2.);
+            assert_ne!(top_row_color(cx), Some(scrolled));
+            wheel(cx, -(row_height / 2.));
+            assert_eq!(content_top(cx), 64.);
+            assert_eq!(top_row_color(cx), Some(scrolled));
+        }
     }
 
     #[gpui::test]
