@@ -132,7 +132,8 @@ impl RangeSlider {
     /// 段階があるとき、範囲の両端以外の段階の値を、[`RangeSlider::track_inset`] の内側の範囲の左右から
     /// さらに `inset` だけ内側の範囲に等間隔に置く。既定は 0
     ///
-    /// 押した位置に近いつまみと値は、この位置で求める
+    /// 押した位置に近いつまみと値は、この位置で求める。動かすつまみの値は、範囲の両端の値もこの内側の範囲の端にあるものとして比べ、
+    /// 相手のつまみの値はそのつまみの位置で比べる
     pub fn step_inset(mut self, inset: Pixels) -> Self {
         self.step_inset = inset;
         self
@@ -290,70 +291,18 @@ impl RenderOnce for RangeSlider {
         let bounds = Rc::new(Cell::new(None));
         let inset = self.track_inset;
         let step_inset = self.step_inset;
-        // 段階の値の位置を step_inset の分だけ内側に寄せるときの段階の数。
-        // 範囲が段階で割り切れないときは、最後の段階から範囲の終わりまでも 1 段階と数える
-        let step_count = scale
-            .step
-            .filter(|_| step_inset > px(0.0) && scale.end > scale.start)
-            .map(|step| ((scale.end - scale.start) / step).ceil().max(1.0));
-        // 部品の中での値 `value` の位置
         let position_of = move |bounds: Bounds<Pixels>, value: f32| {
-            let fraction = if scale.end > scale.start {
-                (value - scale.start) / (scale.end - scale.start)
-            } else {
-                0.0
-            };
-            let (left, width) = (bounds.left() + inset, bounds.size.width - inset * 2.0);
-            if step_count.is_some() && fraction > 0.0 && fraction < 1.0 {
-                left + step_inset + (width - step_inset * 2.0) * fraction
-            } else {
-                left + width * fraction
-            }
+            scale.position_of(bounds, inset, step_inset, value)
         };
         // つまみ `thumb` を位置 `x` へ動かすときの値。段階の値の位置を寄せるときは、
-        // 段階の値とそのつまみの最小・最大の値のうち、位置が最も近い値にする
+        // 段階の値とそのつまみの最小・最大の値のうち、位置が最も近い値にする。
+        // 寄せないときの段階と上下限には、要求するときに合わせる (`nearest`)
         let value_at = move |bounds: Bounds<Pixels>, x: Pixels, thumb: RangeSliderThumb| {
-            let (left, width) = (bounds.left() + inset, bounds.size.width - inset * 2.0);
-            let Some((count, step)) = step_count.zip(scale.step) else {
-                let fraction = if width > px(0.0) {
-                    ((x - left) / width).clamp(0.0, 1.0)
-                } else {
-                    0.0
-                };
-                // 段階と上下限には、要求するときに合わせる (`nearest`)
-                return scale.start + (scale.end - scale.start) * fraction;
+            let (limits, fixed) = match thumb {
+                RangeSliderThumb::Start => (scale.start..=high, high),
+                RangeSliderThumb::End => (low..=scale.end, low),
             };
-            // 位置から段階の番号の見当を付け、その前後と範囲の両端から最も近い位置の値を選ぶ。
-            // 番号は細かい段階でもあふれないよう f32 で扱う
-            let inner = width - step_inset * 2.0;
-            let guess = if inner > px(0.0) {
-                ((x - left - step_inset) / inner * count)
-                    .round()
-                    .clamp(0.0, count)
-            } else {
-                0.0
-            };
-            let value = |index: f32| (scale.start + step * index.clamp(0.0, count)).min(scale.end);
-            let (min, max) = match thumb {
-                RangeSliderThumb::Start => (scale.start, high),
-                RangeSliderThumb::End => (low, scale.end),
-            };
-            [
-                scale.start,
-                scale.end,
-                min,
-                max,
-                value(guess - 1.0),
-                value(guess),
-                value(guess + 1.0),
-            ]
-            .into_iter()
-            .filter(|value| (min..=max).contains(value))
-            .min_by(|a, b| {
-                f32::from((position_of(bounds, *a) - x).abs())
-                    .total_cmp(&f32::from((position_of(bounds, *b) - x).abs()))
-            })
-            .unwrap_or(scale.start)
+            scale.value_at(bounds, inset, step_inset, x, limits, &[fixed])
         };
 
         let thumbs = [
@@ -817,6 +766,24 @@ mod tests {
         cx.simulate_mouse_down(position, MouseButton::Left, Modifiers::none());
         cx.simulate_mouse_up(position, MouseButton::Left, Modifiers::none());
         assert_eq!(changes(&view, cx), vec![1.0..=4.0]);
+    }
+
+    /// 区間 0〜25 の始まりのつまみは範囲の始まり (10px) にあり、値 0 の目盛りの位置 (18px) には描かれない。
+    /// 値 25 の位置は 10 + 8 + 184 × 0.25 = 64px。38px を押すと近い終わりのつまみを選び、
+    /// 値 0 はつまみの位置 (10px) で比べるため、25 のまま変えない
+    #[gpui::test]
+    fn 端にあるつまみの値はつまみの位置で比べる(cx: &mut TestAppContext) {
+        let (view, cx) = setup(cx, 0.0..=25.0, Some(25.0));
+        view.update(cx, |view, cx| {
+            view.step_inset = 8.0;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let position = point(px(38.), px(10.));
+        cx.simulate_mouse_down(position, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(position, MouseButton::Left, Modifiers::none());
+        assert_eq!(focused(&view, cx), Some(RangeSliderThumb::End));
+        assert_eq!(changes(&view, cx), Vec::<RangeInclusive<f32>>::new());
     }
 
     #[gpui::test]

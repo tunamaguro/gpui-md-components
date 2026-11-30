@@ -95,6 +95,7 @@ pub struct ScrollArea {
     aria_label: Option<SharedString>,
     focus_handle: Option<FocusHandle>,
     scroll_handle: Option<ScrollHandle>,
+    tab_stop: bool,
 }
 
 impl ScrollArea {
@@ -113,6 +114,7 @@ impl ScrollArea {
             aria_label: None,
             focus_handle: None,
             scroll_handle: None,
+            tab_stop: true,
         }
     }
 
@@ -133,6 +135,16 @@ impl ScrollArea {
     /// 先に描いた領域は Tab で到達できなくなり、ホイールで動かしても戻り、描き直しを求め続ける
     pub fn track_scroll(mut self, scroll_handle: &ScrollHandle) -> Self {
         self.scroll_handle = Some(scroll_handle.clone());
+        self
+    }
+
+    /// `false` なら、内容が収まらない間も領域を Tab で到達できる要素にしない。既定は `true`
+    ///
+    /// クリックや支援技術からはフォーカスを受け、受けている間はキーでスクロールする。
+    /// 内容の中に Tab で到達できる要素があり、その要素へのフォーカスの移動 ([`scroll_into_view_on_focus`]) で
+    /// 表示範囲を動かせる場合 (選択肢の一覧など) に、Tab の止まる先を内容の要素だけにするために使う
+    pub fn tab_stop(mut self, tab_stop: bool) -> Self {
+        self.tab_stop = tab_stop;
         self
     }
 
@@ -320,7 +332,7 @@ impl RenderOnce for ScrollArea {
             .role(accesskit::Role::ScrollView)
             .when_some(self.aria_label, |this, label| this.aria_label(label))
             .when(focusable, |this| {
-                this.track_focus(&focus_handle.clone().tab_stop(scrollable))
+                this.track_focus(&focus_handle.clone().tab_stop(scrollable && self.tab_stop))
             })
             .on_key_down(on_key_down)
             .on_a11y_action(accesskit::Action::ScrollUp, page_action(1.))

@@ -15,7 +15,7 @@ use crate::{
     accessibility::{A11yInfoExt, on_click_with_a11y},
     navigation::{FocusNext, FocusPrevious},
     popup::{self, Anchor, ExpandedChangeHandler, FocusTarget, OpenFocus},
-    roving::{GroupChild, RovingItem},
+    roving::{GroupChild, RovingItem, step},
 };
 
 type ChangeHandler<T> = Rc<dyn Fn(&T, &mut Window, &mut App)>;
@@ -455,17 +455,6 @@ impl<T: PartialEq + 'static> RenderOnce for Select<T> {
                 }
                 node.set_has_popup(accesskit::HasPopup::Listbox);
             })
-    }
-}
-
-/// `from` の項目から `forward` の向きに、フォーカスできる項目を `count` 個まで進んだ位置を返す。
-/// 端では止まり、1 つも進めなければ `None`
-fn step(items: &[RovingItem], from: usize, forward: bool, count: usize) -> Option<usize> {
-    let focusable = |ix: &usize| items[*ix].availability.is_focusable();
-    if forward {
-        (from + 1..items.len()).filter(focusable).take(count).last()
-    } else {
-        (0..from).rev().filter(focusable).take(count).last()
     }
 }
 

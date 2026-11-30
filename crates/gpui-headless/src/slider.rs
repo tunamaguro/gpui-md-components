@@ -63,15 +63,97 @@ impl Scale {
         (count / 10.0).floor().clamp(2.0, 10.0) * delta
     }
 
-    /// `bounds` の左右の端から `inset` だけ内側の範囲で、位置 `x` に対応する値
-    fn value_at(self, bounds: Bounds<Pixels>, inset: Pixels, x: Pixels) -> f32 {
-        let width = bounds.size.width - inset * 2.0;
-        let fraction = if width > px(0.0) {
-            ((x - bounds.left() - inset) / width).clamp(0.0, 1.0)
+    /// 段階の値の位置を `step_inset` だけ内側に寄せるときの段階の数。寄せないときは `None`。
+    /// 範囲が段階で割り切れないときは、最後の段階から範囲の終わりまでも 1 段階と数える
+    fn step_count(self, step_inset: Pixels) -> Option<f32> {
+        self.step
+            .filter(|_| step_inset > px(0.0) && self.end > self.start)
+            .map(|step| ((self.end - self.start) / step).ceil().max(1.0))
+    }
+
+    /// `bounds` の左右の端から `inset` だけ内側の範囲での、値 `value` の位置。
+    /// 段階があり `step_inset` が正なら、両端以外の値の位置をさらに `step_inset` だけ内側の範囲に寄せる
+    pub(crate) fn position_of(
+        self,
+        bounds: Bounds<Pixels>,
+        inset: Pixels,
+        step_inset: Pixels,
+        value: f32,
+    ) -> Pixels {
+        let fraction = if self.end > self.start {
+            (value - self.start) / (self.end - self.start)
         } else {
             0.0
         };
-        self.snap(self.start + (self.end - self.start) * fraction)
+        let (left, width) = (bounds.left() + inset, bounds.size.width - inset * 2.0);
+        if self.step_count(step_inset).is_some() && fraction > 0.0 && fraction < 1.0 {
+            left + step_inset + (width - step_inset * 2.0) * fraction
+        } else {
+            left + width * fraction
+        }
+    }
+
+    /// 位置 `x` に対応する値 ([`Scale::position_of`] の逆)。
+    /// 段階の値の位置を寄せるときは、`limits` の中の段階の値と `limits` の両端のうち、位置が最も近い値にする。
+    /// このとき範囲の両端の値は、`fixed_thumbs` (動かさないつまみの値) にあればそのつまみの位置 ([`Scale::position_of`]) で、
+    /// 無ければほかの段階の値と同じく `step_inset` だけ内側の範囲の端 (目盛りの位置) で比べる。
+    /// 寄せないときは、段階と `limits` に合わせていない値を返す
+    pub(crate) fn value_at(
+        self,
+        bounds: Bounds<Pixels>,
+        inset: Pixels,
+        step_inset: Pixels,
+        x: Pixels,
+        limits: RangeInclusive<f32>,
+        fixed_thumbs: &[f32],
+    ) -> f32 {
+        let (left, width) = (bounds.left() + inset, bounds.size.width - inset * 2.0);
+        let Some((count, step)) = self.step_count(step_inset).zip(self.step) else {
+            let fraction = if width > px(0.0) {
+                ((x - left) / width).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            return self.start + (self.end - self.start) * fraction;
+        };
+        // 位置から段階の番号の見当を付け、その前後と範囲と `limits` の両端から最も近い位置の値を選ぶ。
+        // 番号は細かい段階でもあふれないよう f32 で扱う
+        let inner = width - step_inset * 2.0;
+        let guess = if inner > px(0.0) {
+            ((x - left - step_inset) / inner * count)
+                .round()
+                .clamp(0.0, count)
+        } else {
+            0.0
+        };
+        let value = |index: f32| (self.start + step * index.clamp(0.0, count)).min(self.end);
+        let (min, max) = (*limits.start(), *limits.end());
+        [
+            self.start,
+            self.end,
+            min,
+            max,
+            value(guess - 1.0),
+            value(guess),
+            value(guess + 1.0),
+        ]
+        .into_iter()
+        .filter(|value| limits.contains(value))
+        .min_by(|a, b| {
+            let distance = |value: f32| {
+                let position = if (value == self.start || value == self.end)
+                    && fixed_thumbs.contains(&value)
+                {
+                    self.position_of(bounds, inset, step_inset, value)
+                } else {
+                    let fraction = (value - self.start) / (self.end - self.start);
+                    left + step_inset + inner * fraction
+                };
+                f32::from((position - x).abs())
+            };
+            distance(*a).total_cmp(&distance(*b))
+        })
+        .unwrap_or(min)
     }
 }
 
@@ -103,6 +185,7 @@ pub struct Slider {
     range: RangeInclusive<f32>,
     step: Option<f32>,
     track_inset: Pixels,
+    step_inset: Pixels,
     on_change: Option<ChangeHandler>,
     provided_focus_handle: Option<FocusHandle>,
     availability: Availability,
@@ -124,6 +207,7 @@ impl Slider {
             range: 0.0..=1.0,
             step: None,
             track_inset: px(0.0),
+            step_inset: px(0.0),
             on_change: None,
             provided_focus_handle: None,
             availability: Availability::Enabled,
@@ -151,6 +235,16 @@ impl Slider {
     /// つまみの中心で値を示し、つまみを部品からはみ出させない場合に、つまみの幅の半分を渡す
     pub fn track_inset(mut self, inset: Pixels) -> Self {
         self.track_inset = inset;
+        self
+    }
+
+    /// 段階がある場合に、両端以外の段階の値の位置を、[`Slider::track_inset`] の内側の範囲の左右からさらに `inset` だけ内側の範囲に置く。
+    /// 既定は 0
+    ///
+    /// ポインタの位置には、位置が最も近い段階の値を求める。範囲の両端の値も、この内側の範囲の端にあるものとして比べる。
+    /// 見た目の目盛りを同じ位置に置くこと
+    pub fn step_inset(mut self, inset: Pixels) -> Self {
+        self.step_inset = inset;
         self
     }
 
@@ -243,6 +337,10 @@ impl RenderOnce for Slider {
         // ポインタの位置を値に変えるため、描画のたびに部品の位置を記録する
         let bounds = Rc::new(Cell::new(None));
         let inset = self.track_inset;
+        let step_inset = self.step_inset;
+        let value_at = move |bounds: Bounds<Pixels>, x: Pixels| {
+            scale.snap(scale.value_at(bounds, inset, step_inset, x, scale.start..=scale.end, &[]))
+        };
 
         let inner = self
             .inner
@@ -285,7 +383,7 @@ impl RenderOnce for Slider {
                             return;
                         };
                         pointer.update(cx, |pointer, _| pointer.dragging = true);
-                        request(scale.value_at(bounds, inset, event.position.x), window, cx);
+                        request(value_at(bounds, event.position.x), window, cx);
                     }
                 };
                 let on_key_down = {
@@ -338,7 +436,7 @@ impl RenderOnce for Slider {
                           bounds: Bounds<Pixels>,
                           window: &mut Window,
                           cx: &mut App| {
-                        request(scale.value_at(bounds, inset, position.x), window, cx);
+                        request(value_at(bounds, position.x), window, cx);
                     },
                 ) as DragHandler
             }),
