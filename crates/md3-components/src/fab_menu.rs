@@ -161,11 +161,8 @@ impl RenderOnce for FabMenu {
                 .flex_col()
                 .flex_none()
                 .items_end()
-                .pt(ring_outset)
-                .px(ring_outset)
+                .p(ring_outset)
                 .gap(dp(tokens::LIST_ITEM_BETWEEN_SPACE))
-                // 開閉ボタンとの間隔。閉じている間は空になる箱なので、flex の gap ではなく項目の列に付ける
-                .pb(dp(tokens::CLOSE_BUTTON_BETWEEN_SPACE))
                 .children(self.items.into_iter().map(|item| {
                     // 描画する要素と同じく、項目のフォーカスも項目の列 (`items`) の下に置き、開閉ボタンと分ける
                     let focus_handle = window.with_element_namespace(self.id.clone(), |window| {
@@ -231,13 +228,16 @@ impl RenderOnce for FabMenu {
             // 項目の列の左右の余白の分だけ広げ、項目の右端を開閉ボタンの右端に揃える
             .mx(-ring_outset)
             .when(expanded, |this| {
-                this.child(
-                    ScrollArea::new("scroll")
-                        .aria_label(menu_label)
-                        .track_focus(&scroll_focus)
-                        .min_h_0()
-                        .children(items),
-                )
+                // 開閉ボタンとの間隔のうち、項目の列の下の余白を除いた分。最後の項目までスクロールしても間隔が残るよう、
+                // スクロール領域の外に置く。閉じている間は空になる箱なので、flex の gap ではなくパネルに付ける
+                this.mb(dp(tokens::CLOSE_BUTTON_BETWEEN_SPACE) - ring_outset)
+                    .child(
+                        ScrollArea::new("scroll")
+                            .aria_label(menu_label)
+                            .track_focus(&scroll_focus)
+                            .min_h_0()
+                            .children(items),
+                    )
             })
             .when(scroll_focus_visible, |this| {
                 this.child(
@@ -571,7 +571,9 @@ mod tests {
             "項目の列にフォーカスしリングを描くこと: {region:?}"
         );
         let (_, y, _, h) = region[0];
-        assert_eq!(y + h, toggle_top, "項目の列のリングは表示範囲に付くこと");
+        // 項目の列は開閉ボタンとの間隔 8dp からリングの張り出し 5dp を除いた 3dp だけ上で終わる
+        let bottom = toggle_top - 3.0;
+        assert_eq!(y + h, bottom, "項目の列のリングは表示範囲に付くこと");
         // 32 個の項目を順に進み、最後の項目にフォーカスする
         for _ in 0..32 {
             press(cx, "tab");
@@ -589,8 +591,13 @@ mod tests {
         );
         assert_eq!(
             ring_y + ring_h,
-            toggle_top,
+            bottom,
             "最後の項目のリングを表示範囲の下端に揃えて描くこと: {ring:?}"
+        );
+        assert_eq!(
+            toggle_top - (ring_y + ring_h - 5.0),
+            8.0,
+            "最後の項目と開閉ボタンの間隔を 8dp に保つこと"
         );
     }
 }
