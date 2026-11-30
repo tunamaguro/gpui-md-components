@@ -1289,12 +1289,23 @@ mod tests {
             });
             frame(cx);
             frame(cx);
-            let scrolled = cx.update(|_, cx| cx.md3_theme().color(ColorRole::SurfaceContainer));
+            let (container, scrolled) = cx.update(|_, cx| {
+                let theme = cx.md3_theme();
+                (
+                    theme.color(ColorRole::Surface),
+                    theme.color(ColorRole::SurfaceContainer),
+                )
+            });
             assert_eq!(expanded_row_height(cx), row_height);
             assert_eq!(content_top(cx), 64. + row_height);
             wheel(cx, -(row_height / 2.));
             assert_eq!(content_top(cx), 64. + row_height / 2.);
-            assert_ne!(top_row_color(cx), Some(scrolled));
+            let half = easing(supplement::CONTAINER_COLOR_EASING)(0.5);
+            assert_eq!(
+                top_row_color(cx),
+                Some(container.blend(scrolled.opacity(half))),
+                "下の行の高さの半分で折りたたみの半分の色にすること"
+            );
             wheel(cx, -(row_height / 2.));
             assert_eq!(content_top(cx), 64.);
             assert_eq!(top_row_color(cx), Some(scrolled));
