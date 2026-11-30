@@ -1,7 +1,7 @@
 //! 選択肢の一覧から 1 つを選ぶ、見た目を持たないリストボックス
 
 use crate::scroll_area::scroll_into_view_on_focus;
-use std::rc::Rc;
+use std::{rc::Rc, time::Duration};
 
 use gpui::{
     AnyElement, App, Div, ElementId, FocusHandle, InteractiveElement, Interactivity, IntoElement,
@@ -12,13 +12,22 @@ use gpui::{
 use crate::{
     Availability,
     accessibility::{A11yInfoExt, on_click_with_a11y},
-    roving::RovingItem,
+    roving::{RovingItem, step},
 };
 
 type ChangeHandler<T> = Rc<dyn Fn(&T, &mut Window, &mut App)>;
 
 /// PageUp と PageDown で移る項目の数
 const PAGE_SIZE: usize = 10;
+/// 続けて打った文字を 1 つの検索の文字列としてまとめる、打鍵の間隔の上限
+const TYPEAHEAD_TIMEOUT: Duration = Duration::from_millis(500);
+
+/// 先頭一致で探す、続けて打った文字と、最後に打った時刻
+#[derive(Default)]
+struct Typeahead {
+    query: String,
+    last: Option<web_time::Instant>,
+}
 
 /// 選択肢の一覧から 1 つを選ぶ、見た目を持たないリストボックス
 ///
@@ -29,10 +38,15 @@ const PAGE_SIZE: usize = 10;
 ///   最初のフォーカスできる選択肢の順に選ぶ
 /// - 修飾キーなしの上下の矢印キーで前後の選択肢へ、Home と End で最初と最後の選択肢へ、
 ///   PageUp と PageDown で 10 個前と後の選択肢 (無ければ端の選択肢) へフォーカスを移す。端では止まる。
-///   [`Availability::Disabled`] の選択肢は飛ばす。フォーカスを移しても選ばない
+///   [`Availability::Disabled`] の選択肢は飛ばして数える。フォーカスを移しても選ばない
+/// - 文字を打つと、続けて (0.5 秒以内の間隔で) 打った文字列にラベルが先頭一致する選択肢へフォーカスを移す。
+///   大文字と小文字は区別しない。同じ文字を続けて打つと、その文字で始まる次の選択肢へ移る。
+///   フォーカスのある選択肢の次から探し、末尾の次は先頭から探す。Space は文字として扱わない
 /// - 選択肢のクリック・フォーカス中の Enter と Space・支援技術からのクリック操作で、その値を選ぶよう求める。
 ///   選ばれている選択肢でも求める
-/// - フォーカスを移した選択肢は、スクロールできる祖先の中で見える位置までスクロールする
+/// - フォーカスを移した選択肢は、囲む [`crate::scroll_area::ScrollArea`] の表示範囲に収める。
+///   スクロールさせる場合は、[`crate::scroll_area::ScrollArea::tab_stop`] で領域を Tab で到達できなくした
+///   [`crate::scroll_area::ScrollArea`] で包むこと
 ///
 /// 支援技術には role `listbox` として、選択肢は role `option` と選ばれているかどうかとして公開される。
 /// リストボックスの名前は `aria_label` で与えること。選択肢の名前は [`ListboxOption::new`] のラベルになる。
@@ -101,6 +115,14 @@ impl<T: PartialEq + 'static> RenderOnce for Listbox<T> {
             .iter()
             .position(|option| Some(&option.value) == self.selected.as_ref());
         let tab_stop = crate::roving::tab_stop(&items, selected_ix, window);
+        let labels: Rc<[SharedString]> = self
+            .options
+            .iter()
+            .map(|option| option.label.clone())
+            .collect();
+        let typeahead = window.use_keyed_state((self.id.clone(), "typeahead"), cx, |_, _| {
+            Typeahead::default()
+        });
 
         let on_change = self.on_change;
         let options: Vec<AnyElement> = self
@@ -123,37 +145,68 @@ impl<T: PartialEq + 'static> RenderOnce for Listbox<T> {
         self.inner
             .role(accesskit::Role::ListBox)
             .on_key_down(move |event, window, cx| {
-                if event.keystroke.modifiers.modified() {
-                    return;
-                }
                 let Some(current) = items
                     .iter()
                     .position(|item| item.focus_handle.is_focused(window))
                 else {
                     return;
                 };
-                let enabled = |ix: &usize| items[*ix].availability.is_focusable();
-                let last = items.len() - 1;
-                let target = match event.keystroke.key.as_str() {
-                    "down" => (current + 1..=last).find(enabled),
-                    "up" => (0..current).rev().find(enabled),
-                    "home" => (0..=last).find(enabled),
-                    "end" => (0..=last).rev().find(enabled),
-                    // 10 個先が無効なら、その先、無ければ手前の有効な選択肢へ移る
-                    "pagedown" => {
-                        let ix = (current + PAGE_SIZE).min(last);
-                        (ix..=last)
-                            .find(enabled)
-                            .or_else(|| (current + 1..ix).rev().find(enabled))
+                let modifiers = event.keystroke.modifiers;
+                let typed = event
+                    .keystroke
+                    .key_char
+                    .as_ref()
+                    .filter(|_| !(modifiers.control || modifiers.alt || modifiers.platform))
+                    .filter(|text| {
+                        !text.trim().is_empty() && text.chars().all(|c| !c.is_control())
+                    });
+                let target = if let Some(text) = typed {
+                    let now = cx.background_executor().now();
+                    let query = typeahead.update(cx, |typeahead, _| {
+                        if typeahead
+                            .last
+                            .is_none_or(|last| now.duration_since(last) > TYPEAHEAD_TIMEOUT)
+                        {
+                            typeahead.query.clear();
+                        }
+                        typeahead.query.push_str(&text.to_lowercase());
+                        typeahead.last = Some(now);
+                        typeahead.query.clone()
+                    });
+                    // 同じ文字を続けて打った間は、その 1 文字で次の選択肢を探す
+                    let mut chars = query.chars();
+                    let first = chars.next();
+                    let query = if chars.all(|c| Some(c) == first) && query.chars().count() > 1 {
+                        first.map(String::from).unwrap_or_default()
+                    } else {
+                        query
+                    };
+                    // 2 文字目以降を打ったときは、今の選択肢も一致し続けるなら移らない
+                    let start = if query.chars().count() > 1 {
+                        current
+                    } else {
+                        current + 1
+                    };
+                    (0..items.len())
+                        .map(|offset| (start + offset) % items.len())
+                        .find(|&ix| {
+                            items[ix].availability.is_focusable()
+                                && labels[ix].to_lowercase().starts_with(&query)
+                        })
+                } else {
+                    if modifiers.modified() {
+                        return;
                     }
-                    "pageup" => {
-                        let ix = current.saturating_sub(PAGE_SIZE);
-                        (0..=ix)
-                            .rev()
-                            .find(enabled)
-                            .or_else(|| (ix + 1..current).find(enabled))
+                    let focusable = |ix: &usize| items[*ix].availability.is_focusable();
+                    match event.keystroke.key.as_str() {
+                        "down" => step(&items, current, true, 1),
+                        "up" => step(&items, current, false, 1),
+                        "home" => (0..items.len()).find(focusable),
+                        "end" => (0..items.len()).rev().find(focusable),
+                        "pagedown" => step(&items, current, true, PAGE_SIZE),
+                        "pageup" => step(&items, current, false, PAGE_SIZE),
+                        _ => return,
                     }
-                    _ => return,
                 };
                 cx.stop_propagation();
                 if let Some(ix) = target.filter(|&ix| ix != current) {
@@ -247,7 +300,9 @@ pub struct ListboxOption<T> {
 impl<T> ListboxOption<T> {
     /// 値 `value` を持ち、`label` を支援技術に名前として公開する選択肢を作る
     ///
-    /// `label` は表示しないため、子として表示すること。
+    /// `value` はリストボックスの中で一意にすること。同じ値の選択肢が複数あると、最初の選択肢を選ばれているものとする。
+    /// `label` は表示しないため、子として表示すること。子にはテキストや装飾のアイコンなど表示だけの内容を置き、
+    /// フォーカスを受ける要素 (ボタンなど) を置かないこと。
     /// `id` はリストボックスの中で一意にし、描画のたびに同じ値を渡すこと。
     /// [`ListboxOption::track_focus`] を指定しない場合、`id` が変わるか 1 フレームでも描画されないとフォーカスが外れる
     pub fn new(id: impl Into<ElementId>, value: T, label: impl Into<SharedString>) -> Self {
@@ -265,7 +320,7 @@ impl<T> ListboxOption<T> {
     /// 選択肢を無効にするか、無効でも矢印キーで到達できるようにするかを設定する。既定では有効
     ///
     /// 無効な選択肢は、操作されても値を選ぶよう求めず、マウスの左ボタンの押下を親に伝えず、
-    /// 支援技術には disabled として公開される
+    /// 支援技術には disabled として公開される。[`Availability::Disabled`] の選択肢には、矢印キーや文字でも到達できない
     pub fn availability(mut self, availability: Availability) -> Self {
         self.availability = availability;
         self
@@ -273,11 +328,12 @@ impl<T> ListboxOption<T> {
 
     /// 選択肢を無効にする。`false` を渡すと有効に戻す
     ///
-    /// 無効な選択肢は、操作されても値を選ぶよう求めず、Tab や矢印キーでも到達できない。
-    /// フォーカス中に無効になった場合は、フォーカスが外れるまでフォーカスを保つ
+    /// 無効な選択肢は、操作されても値を選ぶよう求めないが、選べないことを確かめられるよう、
+    /// 矢印キーや文字では到達できる ([`Availability::DisabledFocusable`])。
+    /// 到達させない場合は [`ListboxOption::availability`] に [`Availability::Disabled`] を渡す
     pub fn disabled(self, disabled: bool) -> Self {
         self.availability(if disabled {
-            Availability::Disabled
+            Availability::DisabledFocusable
         } else {
             Availability::Enabled
         })
@@ -336,12 +392,32 @@ mod tests {
     use crate::button::Button;
     use crate::test_window::add_test_window;
 
-    /// 選択肢の数。PageUp と PageDown の移動を確かめるため 10 より多くする
-    const COUNT: usize = 15;
+    /// 選択肢のラベル。PageUp と PageDown の移動を確かめるため 10 個より多くする
+    const NAMES: [&str; 15] = [
+        "Apple",
+        "Apricot",
+        "Banana",
+        "Blueberry",
+        "Cherry",
+        "Date",
+        "Elderberry",
+        "Fig",
+        "Grape",
+        "Guava",
+        "Kiwi",
+        "Lemon",
+        "Lime",
+        "Mango",
+        "Melon",
+    ];
+    const COUNT: usize = NAMES.len();
 
     struct ListboxView {
         selected: Option<usize>,
+        /// [`Availability::Disabled`] にする選択肢
         disabled: Vec<usize>,
+        /// [`ListboxOption::disabled`] で無効にする選択肢
+        focusable_disabled: Vec<usize>,
         handles: Vec<FocusHandle>,
         before: FocusHandle,
         changes: Rc<RefCell<Vec<usize>>>,
@@ -356,8 +432,14 @@ mod tests {
                 .aria_label("Month")
                 .on_change(move |value, _, _| changes.borrow_mut().push(*value))
                 .options((0..COUNT).map(|ix| {
-                    ListboxOption::new(ix, ix, format!("Option {ix}"))
-                        .disabled(self.disabled.contains(&ix))
+                    ListboxOption::new(ix, ix, NAMES[ix])
+                        .availability(if self.disabled.contains(&ix) {
+                            Availability::Disabled
+                        } else if self.focusable_disabled.contains(&ix) {
+                            Availability::DisabledFocusable
+                        } else {
+                            Availability::Enabled
+                        })
                         .track_focus(&self.handles[ix])
                         .h(px(20.))
                 }))
@@ -387,6 +469,7 @@ mod tests {
         add_test_window(cx, |_, cx| ListboxView {
             selected,
             disabled,
+            focusable_disabled: Vec::new(),
             handles: (0..COUNT).map(|_| cx.focus_handle()).collect(),
             before: cx.focus_handle(),
             changes: Rc::default(),
@@ -508,13 +591,13 @@ mod tests {
         assert!(changes(&view, cx).is_empty());
     }
 
+    /// 到達できない選択肢は数えない
     #[gpui::test]
     fn page_up_と_page_down_で_10_個ずつ移る(cx: &mut TestAppContext) {
-        let (view, cx) = setup(cx, None, vec![10]);
+        let (view, cx) = setup(cx, None, vec![1, 2]);
         focus(&view, cx, 0);
-        // 10 個先が無効なら、その先の有効な選択肢へ移る
         for (key, expected) in [
-            ("pagedown", 11),
+            ("pagedown", 12),
             ("pagedown", 14),
             ("pageup", 4),
             ("pageup", 0),
@@ -546,5 +629,157 @@ mod tests {
             view.read_with(cx, |view, _| *view.parent_presses.borrow()),
             0
         );
+    }
+
+    #[gpui::test]
+    fn disabled_の選択肢は矢印キーで到達できるが選べない(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = setup(cx, None, vec![]);
+        view.update(cx, |view, cx| {
+            view.focusable_disabled = vec![1];
+            cx.notify();
+        });
+        focus(&view, cx, 0);
+        press_key(cx, "down");
+        assert_eq!(focused(&view, cx), Some(1));
+        press_key(cx, "enter");
+        press_key(cx, "space");
+        assert!(changes(&view, cx).is_empty());
+    }
+
+    #[gpui::test]
+    fn 文字を打つとラベルが先頭一致する選択肢へ移る(cx: &mut TestAppContext) {
+        let (view, cx) = setup(cx, None, vec![]);
+        focus(&view, cx, 0);
+        // 打つ文字列、打った後にフォーカスのある選択肢、打つ前に時間を進めるか
+        for (text, expected, wait) in [
+            // 同じ文字を続けると、その文字で始まる次の選択肢へ移る
+            ("b", 2, false),
+            ("b", 3, false),
+            ("b", 2, false),
+            // 続けて打った文字列で探す。大文字と小文字は区別しない
+            ("l", 11, true),
+            ("i", 12, false),
+            ("shift-m", 13, true),
+            ("e", 14, false),
+            // 一致しなければ移らない
+            ("z", 14, true),
+        ] {
+            if wait {
+                cx.executor().advance_clock(TYPEAHEAD_TIMEOUT * 2);
+            }
+            cx.simulate_keystrokes(text);
+            assert_eq!(focused(&view, cx), Some(expected), "{text}");
+        }
+        assert!(changes(&view, cx).is_empty());
+    }
+
+    struct TwoListboxView {
+        before: FocusHandle,
+        changes: Rc<RefCell<Vec<&'static str>>>,
+    }
+
+    impl Render for TwoListboxView {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            let listbox = |id: &'static str| {
+                let changes = self.changes.clone();
+                Listbox::new(id, None::<usize>)
+                    .on_change(move |_, _, _| changes.borrow_mut().push(id))
+                    .options((0..2).map(|ix| ListboxOption::new(ix, ix, NAMES[ix]).h(px(20.))))
+            };
+            div()
+                .size_full()
+                .child(Button::new("before").track_focus(&self.before).h(px(20.)))
+                .child(listbox("month"))
+                .child(listbox("year"))
+        }
+    }
+
+    /// 選択肢の id はリストボックスの中でだけ一意にすればよく、フォーカスはリストボックスごとに分かれる
+    #[gpui::test]
+    fn 同じ選択肢の_id_を持つ_2_つのリストボックスはフォーカスを分ける(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = add_test_window(cx, |_, cx| TwoListboxView {
+            before: cx.focus_handle(),
+            changes: Rc::default(),
+        });
+        let before = view.read_with(cx, |view, _| view.before.clone());
+        cx.update(|window, cx| window.focus(&before, cx));
+        cx.run_until_parked();
+        press_key(cx, "tab");
+        press_key(cx, "tab");
+        press_key(cx, "enter");
+        press_key(cx, "shift-tab");
+        press_key(cx, "enter");
+        let changes = view.read_with(cx, |view, _| view.changes.borrow().clone());
+        assert_eq!(changes, ["year", "month"]);
+    }
+
+    struct ScrolledView {
+        before: FocusHandle,
+        after: FocusHandle,
+        scroll: gpui::ScrollHandle,
+        handles: Vec<FocusHandle>,
+    }
+
+    impl Render for ScrolledView {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .child(Button::new("before").track_focus(&self.before).h(px(20.)))
+                .child(
+                    crate::scroll_area::ScrollArea::new("area")
+                        .tab_stop(false)
+                        .track_scroll(&self.scroll)
+                        .h(px(60.))
+                        .child(
+                            Listbox::new("listbox", Some(10usize)).options((0..COUNT).map(|ix| {
+                                ListboxOption::new(ix, ix, NAMES[ix])
+                                    .track_focus(&self.handles[ix])
+                                    .h(px(20.))
+                            })),
+                        ),
+                )
+                .child(Button::new("after").track_focus(&self.after).h(px(20.)))
+        }
+    }
+
+    /// 高さ 60px の領域に 20px の選択肢を並べる。選択肢 `ix` が見えるのは、位置が -(20 × ix - 40) から -(20 × ix) の間
+    #[gpui::test]
+    fn tab_stop_を外した領域で包むとフォーカスを移した選択肢までスクロールする(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = add_test_window(cx, |_, cx| ScrolledView {
+            before: cx.focus_handle(),
+            after: cx.focus_handle(),
+            scroll: gpui::ScrollHandle::new(),
+            handles: (0..COUNT).map(|_| cx.focus_handle()).collect(),
+        });
+        let (before, after, scroll, handles) = view.read_with(cx, |view, _| {
+            (
+                view.before.clone(),
+                view.after.clone(),
+                view.scroll.clone(),
+                view.handles.clone(),
+            )
+        });
+        cx.update(|window, cx| window.focus(&before, cx));
+        cx.run_until_parked();
+        let visible = |cx: &mut VisualTestContext, ix: usize| {
+            cx.run_until_parked();
+            let y = f32::from(scroll.offset().y);
+            let top = 20. * ix as f32;
+            (-top..=-(top - 40.)).contains(&y)
+        };
+        // 領域には止まらず、選ばれている選択肢へ入る
+        press_key(cx, "tab");
+        assert!(cx.update(|window, _| handles[10].is_focused(window)));
+        assert!(visible(cx, 10), "{:?}", scroll.offset());
+        press_key(cx, "end");
+        assert!(visible(cx, 14), "{:?}", scroll.offset());
+        press_key(cx, "tab");
+        assert!(cx.update(|window, _| after.is_focused(window)));
     }
 }

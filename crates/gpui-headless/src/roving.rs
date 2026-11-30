@@ -56,3 +56,19 @@ pub(crate) fn neighbor(items: &[RovingItem], forward: bool, window: &Window) -> 
         })
         .find(|&ix| items[ix].availability.is_focusable())
 }
+
+/// `from` の項目から `forward` の向きに、フォーカスできる項目を `count` 個まで進んだ位置を返す。
+/// 端では止まり、1 つも進めなければ `None`
+pub(crate) fn step(
+    items: &[RovingItem],
+    from: usize,
+    forward: bool,
+    count: usize,
+) -> Option<usize> {
+    let focusable = |ix: &usize| items[*ix].availability.is_focusable();
+    if forward {
+        (from + 1..items.len()).filter(focusable).take(count).last()
+    } else {
+        (0..from).rev().filter(focusable).take(count).last()
+    }
+}
