@@ -8,6 +8,7 @@
 ## crate 固有の規約
 
 - `gpui` 以外に依存を持たない
+  - 例外として `web-time` に依存する。gpui の `BackgroundExecutor::now` が返す時刻と同じ型で経過時間を比べるため。版は gpui の依存 (zed のワークスペースの `web-time`) に揃える
 
 ## 実装方針
 
