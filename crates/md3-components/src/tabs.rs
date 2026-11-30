@@ -201,7 +201,7 @@ impl<T: PartialEq + 'static> RenderOnce for TabRow<T> {
             .filter(|_| !scrollable)
             .map(|width| width - dp(supplement::tabs::HORIZONTAL_TEXT_PADDING) * 2.0);
         let edge = dp(supplement::tabs::SCROLLABLE_TAB_ROW_EDGE_PADDING);
-        // スクロールする並びのスクロールの位置、最後に中央へ寄せたタブとそのときのタブの位置・幅と並びの幅、
+        // スクロールする並びのスクロールの位置、最後に中央へ寄せたタブとそのときのタブの位置・幅、並びの幅、内容の幅、
         // 最後に見えるようにしたフォーカスのあるタブ、前の描画で並べたタブの数
         let (scroll, centered, revealed, laid_out) =
             window.with_element_namespace(self.id.clone(), |window| {
@@ -211,7 +211,7 @@ impl<T: PartialEq + 'static> RenderOnce for TabRow<T> {
                         .read(cx)
                         .clone(),
                     window.use_keyed_state("centered", cx, |_, _| {
-                        None::<(usize, Pixels, Pixels, Pixels)>
+                        None::<(usize, Pixels, Pixels, Pixels, Pixels)>
                     }),
                     window.use_keyed_state("revealed", cx, |_, _| None::<usize>),
                     window.use_keyed_state("laid-out", cx, |_, _| None::<usize>),
@@ -469,6 +469,10 @@ impl<T: PartialEq + 'static> RenderOnce for TabRow<T> {
             .bg(theme.color(container));
         outer.style().refine(&self.style);
         let selected_index = indicator.map(|(index, _)| index);
+        if scrollable && selected_index.is_none() && centered.read(cx).is_some() {
+            // 選び直したときに中央へ寄せるよう、寄せたタブを忘れる
+            centered.update(cx, |centered, _| *centered = None);
+        }
         if scrollable && let Some(index) = selected_index {
             let visible = scroll.bounds().size.width;
             match tab_bounds
@@ -477,13 +481,12 @@ impl<T: PartialEq + 'static> RenderOnce for TabRow<T> {
             {
                 // 選ばれたタブを並びの中央に置くようスクロールする (`calculateTabOffset`)。
                 // 両端では中央まで寄せられないため、スクロールできる範囲に収める。
-                // 選択を変えずにタブの位置や幅、並びの幅が変わったときも寄せ直す
+                // 選択を変えずにタブの位置や幅、並びや内容の幅が変わったときも寄せ直す
                 Some((bounds, (left, width))) => {
-                    let placement = Some((index, left, width, visible));
+                    let total = bounds.last().map_or(px(0.), |&(left, width)| left + width) + edge;
+                    let placement = Some((index, left, width, visible, total));
                     if *centered.read(cx) != placement {
                         centered.update(cx, |centered, _| *centered = placement);
-                        let total =
-                            bounds.last().map_or(px(0.), |&(left, width)| left + width) + edge;
                         let offset = (left - (visible - width) / 2.0)
                             .clamp(px(0.), (total - visible).max(px(0.)));
                         scroll.set_offset(point(-offset, scroll.offset().y));
@@ -1335,6 +1338,46 @@ mod tests {
     }
 
     #[gpui::test]
+    fn スクロールする並びは選択と同時に末尾のタブだけ広がっても中央に寄せる(
+        cx: &mut TestAppContext,
+    ) {
+        const WIDE_LAST: [&str; 10] = [
+            "T0",
+            "T1",
+            "T2",
+            "T3",
+            "T4",
+            "T5",
+            "T6",
+            "T7",
+            "T8",
+            "The last label that is much longer than the others",
+        ];
+        let (view, cx) = add_scroll_row(
+            cx,
+            ScrollRowView {
+                selected: 0,
+                labels: &SHORT,
+                follow: true,
+            },
+            true,
+        );
+        settle(cx);
+        // 末尾が広がると、右から 2 番目のタブもスクロールできる範囲の端で止まらず中央に置ける
+        view.update(cx, |view, cx| {
+            view.labels = &WIDE_LAST;
+            view.selected = 8;
+            cx.notify();
+        });
+        settle(cx);
+        assert_eq!(
+            indicator(cx),
+            [(200. - 45., 90.)],
+            "選ばれたタブを並びの中央に置く"
+        );
+    }
+
+    #[gpui::test]
     fn スクロールする並びは横の入力だけでスクロールする(
         cx: &mut TestAppContext,
     ) {
@@ -1418,11 +1461,7 @@ mod tests {
         let [(left, width)] = indicator(cx)[..] else {
             panic!("インジケーターは 1 つ")
         };
-        // 書体の無い環境 (nix のビルド) では文字の幅が 0 になり、タブの幅が変わらない
-        if width == 90. {
-            eprintln!("skipped: no font is available to measure labels");
-            return;
-        }
+        assert!(width > 90., "長いラベルのタブは最小の幅より広い: {width}");
         assert!(
             (left + width / 2. - 200.).abs() <= 1.,
             "選ばれたタブを並びの中央に置く: {left}, {width}"
