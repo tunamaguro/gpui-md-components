@@ -90,6 +90,7 @@ pub struct DockedDatePicker {
     today: Option<Date>,
     year_range: RangeInclusive<i32>,
     enabled: Option<EnabledFn>,
+    caret_blink: bool,
     theme: Option<SharedTheme>,
     style: StyleRefinement,
 }
@@ -110,9 +111,19 @@ impl DockedDatePicker {
             today: None,
             year_range: DEFAULT_YEAR_RANGE,
             enabled: None,
+            caret_blink: true,
             theme: None,
             style: StyleRefinement::default(),
         }
+    }
+
+    /// `blink` が true なら入力欄のカーソルを点滅させる。既定では true
+    ///
+    /// 点滅の仕方は [`gpui_headless::text_field::TextField::caret_blink`] と同じ。
+    /// OS のカーソルの点滅の設定を反映するには、その設定を `blink` に渡す
+    pub fn caret_blink(mut self, blink: bool) -> Self {
+        self.caret_blink = blink;
+        self
     }
 
     /// 日付を選ぶ操作をされたときに `handler` を呼ぶ。複数回呼んだ場合は最後に渡した `handler` だけを呼ぶ
@@ -287,6 +298,7 @@ impl RenderOnce for DockedDatePicker {
                 autofocus: false,
                 trailing: Some(trigger.into_any_element()),
                 bottom_padding: false,
+                caret_blink: self.caret_blink,
                 theme: theme.clone(),
             },
             window,

@@ -69,6 +69,7 @@ pub struct TimeInput {
     on_change: Option<ChangeHandler>,
     on_validity_change: Option<ValidityHandler>,
     style: StyleRefinement,
+    caret_blink: bool,
     theme: Option<SharedTheme>,
 }
 
@@ -85,6 +86,7 @@ impl TimeInput {
             on_change: None,
             on_validity_change: None,
             style: StyleRefinement::default(),
+            caret_blink: true,
             theme: None,
         }
     }
@@ -92,6 +94,15 @@ impl TimeInput {
     /// 時の表し方を `format` にする
     pub fn format(mut self, format: HourFormat) -> Self {
         self.format = format;
+        self
+    }
+
+    /// `blink` が true なら入力欄のカーソルを点滅させる。既定では true
+    ///
+    /// 点滅の仕方は [`gpui_headless::text_field::TextField::caret_blink`] と同じ。
+    /// OS のカーソルの点滅の設定を反映するには、その設定を `blink` に渡す
+    pub fn caret_blink(mut self, blink: bool) -> Self {
+        self.caret_blink = blink;
         self
     }
 
@@ -216,6 +227,7 @@ impl RenderOnce for TimeInput {
             window.defer(cx, move |window, cx| on_validity_change(true, window, cx));
         }
 
+        let caret_blink = self.caret_blink;
         let field = |kind: Field, window: &mut Window, cx: &mut App| {
             let field_id = ElementId::from((
                 self.id.clone(),
@@ -258,6 +270,7 @@ impl RenderOnce for TimeInput {
 
             let mut input = HeadlessTextField::new((field_id.clone(), "input"), text)
                 .track_focus(&focus_handle.clone().tab_index(0))
+                .caret_blink(caret_blink)
                 .caret_color(theme.color(ColorRole::Primary))
                 .error((!valid).then(|| error.into()))
                 .aria_label(label)
