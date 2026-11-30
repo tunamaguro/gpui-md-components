@@ -43,19 +43,19 @@ type DismissHandler = Box<dyn Fn(&DismissReason, &mut Window, &mut App)>;
 /// 上から、アイコン、見出し、本文 ([`Dialog::supporting_text`] と子の内容)、ボタンを並べる。
 /// 幅は内容に合わせて 280dp から 560dp にし、ウィンドウに収まらない本文は縦にスクロールする
 ///
-/// - 本文の中の要素にキーボードでフォーカスが移ると、その要素が見えるよう本文をスクロールする。
+/// - 本文の中の要素にフォーカスが移ると (押してフォーカスした場合も)、その要素が見えるよう本文をスクロールする。
 ///   対象は `gpui_headless::scroll_area::ScrollArea` の表示範囲に収める要素 (`scroll_into_view_on_focus` を置いた要素) で、
 ///   本文との間に `gpui::deferred` で遅らせて描く要素が無いもの
 /// - 本文が収まらない間は、本文の領域が Tab で到達できる要素になり、フォーカス中は上下の矢印キー・Page Up・Page Down・
-///   Home・End でスクロールする。キーボードでフォーカスした間は、領域の内側にフォーカスリングを描く。
-///   支援技術には、見出しか [`Dialog::aria_label`] を名前とする `scroll view` として公開される
+///   Home・End でスクロールする。キーボードでフォーカスした間は、領域の内側にフォーカスリングを描く
 /// - 開いたとき、[`Dialog::initial_focus`] の要素か、ダイアログの中で Tab で到達できる最初の要素にフォーカスを移す。
-///   Tab の順は、確定するボタン、閉じるボタンの順になる
+///   Tab の順は、(本文が収まらない間は本文の領域、) 本文の中の要素、確定するボタン、閉じるボタンの順になる
 /// - Tab と Shift+Tab は、ダイアログの中だけを巡る
 /// - Escape と幕のクリックで、[`Dialog::on_dismiss`] のハンドラを呼ぶ
 /// - 閉じたとき、開く前にフォーカスのあった要素へフォーカスを戻す
 ///
-/// 支援技術には modal の `dialog` か `alertdialog` として公開される。名前は見出しか [`Dialog::aria_label`] で与えること
+/// 支援技術には modal の `dialog` か `alertdialog` として公開される。名前は見出しか [`Dialog::aria_label`] で与えること。
+/// 本文があれば、本文の領域は収まるかどうかにかかわらず、ダイアログと同じ名前の `scroll view` として公開される
 #[derive(IntoElement)]
 pub struct Dialog {
     id: ElementId,
