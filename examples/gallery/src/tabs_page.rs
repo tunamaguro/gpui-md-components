@@ -2,13 +2,15 @@
 
 use crate::scroll_page::ScrollPage;
 use gpui::{
-    Context, FocusHandle, IntoElement, ParentElement as _, Refineable as _, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    Context, FocusHandle, InteractiveElement as _, IntoElement, ParentElement as _,
+    Refineable as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
+    div, px,
 };
 use md3_components::{Tab, TabPanel, TabRow, TabRowLayout, TabRowVariant};
 use md3_theme::md3_color::ColorRole;
+use md3_theme::md3_tokens::focus_ring;
 use md3_theme::md3_tokens::typography::TypeScale;
-use md3_theme::{Theme, ThemeExt as _};
+use md3_theme::{Theme, ThemeExt as _, dp};
 
 /// 旅行の画面を切り替える Primary の並びのラベル
 const TRIPS: [&str; 3] = ["Flights", "Hotels", "Explore"];
@@ -65,12 +67,17 @@ impl TabsPage {
 impl Render for TabsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.md3_theme().clone();
+        let ring_color = theme.color(focus_ring::COLOR);
         // パネルの中にフォーカスできる要素が無いため、パネル自身を Tab で到達できるようにする
         let panel = |id: &'static str, name: &'static str, focus_handle: &FocusHandle| {
             TabPanel::new(id)
                 .aria_label(name)
                 .track_focus(focus_handle)
                 .p_4()
+                // Tab でパネルへ移ったときに位置が分かるよう、キーボードのフォーカスでリングを描く
+                .border(dp(focus_ring::WIDTH))
+                .border_color(gpui::transparent_black())
+                .focus_visible(|style| style.border_color(ring_color))
                 .child(label(&theme, id, format!("{name} content")))
         };
 

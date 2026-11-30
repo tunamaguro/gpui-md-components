@@ -101,18 +101,25 @@ impl Render for AppBarPage {
                         .child(
                             div()
                                 .flex_none()
-                                .relative()
                                 .h(px(280.0))
                                 .flex()
                                 .flex_col()
                                 .overflow_hidden()
-                                // リストは独自にスクロールするため、フォーカスを受けたら例の箱ごとページの表示範囲に収める
-                                .child(scroll_into_view_on_focus(&self.content_focus))
                                 .child(
                                     bar("scrolled", "Scroll the list")
                                         .scrolled(self.content_scroll.offset().y < px(0.0)),
                                 )
-                                .child(content),
+                                .child(
+                                    // リストは独自にスクロールするため、フォーカスを受けたらリストの表示範囲をページの表示範囲に収める
+                                    div()
+                                        .relative()
+                                        .flex_1()
+                                        .min_h_0()
+                                        .flex()
+                                        .flex_col()
+                                        .child(scroll_into_view_on_focus(&self.content_focus))
+                                        .child(content),
+                                ),
                         )
                         .child(
                             // gpui は重なったスクロール領域をすべて動かすため、ページまで動かないように止める

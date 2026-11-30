@@ -429,7 +429,8 @@ impl<T> StatefulInteractiveElement for Tab<T> {}
 ///
 /// 支援技術には role `tabpanel` として公開される。名前は `aria_label` で、選ばれたタブと同じ名前を与えること。
 /// パネル自身はフォーカスを持たない。パネルの中に Tab で到達できる要素が無い場合と、最初の内容がフォーカスできない場合は、
-/// `tab_stop(true)` にしたフォーカスを [`TabPanel::track_focus`] で渡し、Tab でパネルに到達できるようにすること。
+/// `tab_stop(true)` にしたフォーカスを `track_focus` で渡し、Tab でパネルに到達できるようにすること。
+/// `track_focus` で渡したフォーカスを受けると、パネルを囲む [`ScrollArea`](crate::scroll_area::ScrollArea) の表示範囲に収める。
 /// 見た目は [`Styled`] と [`InteractiveElement`] で呼び出し側が付ける
 #[derive(IntoElement)]
 pub struct TabPanel {
@@ -446,15 +447,6 @@ impl TabPanel {
             inner: div().id(id),
             focus_handle: None,
         }
-    }
-
-    /// `focus_handle` をこのパネルのフォーカスとして使う
-    ///
-    /// Tab で到達できるかは `focus_handle` の設定に従う。
-    /// パネルがフォーカスを受けると、パネルを囲む [`ScrollArea`](crate::scroll_area::ScrollArea) の表示範囲に収める
-    pub fn track_focus(mut self, focus_handle: &FocusHandle) -> Self {
-        self.focus_handle = Some(focus_handle.clone());
-        self
     }
 }
 
@@ -485,6 +477,12 @@ impl ParentElement for TabPanel {
 impl InteractiveElement for TabPanel {
     fn interactivity(&mut self) -> &mut Interactivity {
         self.inner.interactivity()
+    }
+
+    // 表示を求める要素を render で置くため、渡されたフォーカスを持っておく
+    fn track_focus(mut self, focus_handle: &FocusHandle) -> Self {
+        self.focus_handle = Some(focus_handle.clone());
+        self
     }
 }
 
