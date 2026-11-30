@@ -1638,7 +1638,7 @@ mod tests {
 
     /// 動きを減らす設定では周期の中ほど (875 ms) で止め、1 本目の線と伸び始めた 2 本目の線を波打たせて描く
     #[gpui::test]
-    fn 不確定の直線は_2_本の線を描き終端の点を描かない(
+    fn 不確定の直線は_2_本の線を波長_20_で波打たせ終端の点を描かない(
         cx: &mut TestAppContext,
     ) {
         cx.update(|cx| cx.set_reduce_motion(true));
@@ -1648,6 +1648,32 @@ mod tests {
             vec![4.0, 4.0, 4.0, 4.0],
             "2 本の線の両端の丸い端だけを描くこと"
         );
+        // 丸い端は線の端の波の位置に置く。高さ 10、太さ 4 の線を、流さずに波長 20 で波打たせる
+        let fractions = linear_indeterminate_lines(supplement::LINEAR_INDETERMINATE_DURATION / 2);
+        let layout = linear_layout(240.0, 10.0, 4.0, 4.0, 4.0, &fractions);
+        let mut expected: Vec<f32> = layout
+            .lines
+            .iter()
+            .flat_map(|&(tail, head)| [tail, head])
+            .map(|x| 5.0 + wave(x, 6.0, 20.0) - 2.0)
+            .collect();
+        let mut tops = cx.update(|window, cx| {
+            let scale = window.scale_factor();
+            let color: gpui::Background = cx.md3_theme().color(ColorRole::Primary).into();
+            window
+                .painted_quads()
+                .into_iter()
+                .filter(|quad| quad.background == color)
+                .map(|quad| quad.bounds.origin.y.0 / scale)
+                .collect::<Vec<_>>()
+        });
+        expected.sort_by(f32::total_cmp);
+        tops.sort_by(f32::total_cmp);
+        assert_eq!(tops.len(), expected.len());
+        for (top, expected) in tops.iter().zip(&expected) {
+            // 描画は画素に揃えるため半画素までずれる
+            assert!((top - expected).abs() <= 0.5, "{tops:?} {expected:?}");
+        }
     }
 
     #[gpui::test]
