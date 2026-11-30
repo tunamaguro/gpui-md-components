@@ -17,14 +17,15 @@ use crate::{
 ///
 /// 開いているかどうかは呼び出し側が持ち、[`Popover::new`] に毎回渡す。部品自身は状態を変えず、
 /// 閉じることを [`Popover::on_expanded_change`] で求める。
-/// アンカーの子に置き、アンカーの範囲を占める。アンカーには `relative` などで位置の基準を持たせること。
+/// アンカーの子に置き、アンカーの範囲を占める。アンカーには `relative` などで位置の基準を持たせ、
+/// 開閉するボタンもアンカーの中に置くこと。アンカーの外のボタンを押すと、閉じるよう求めた後にボタンの処理が動く。
 /// 開いている間は、アンカーの下に左端をそろえて手前に描き、収まらなければアンカーの上やウィンドウの中へ寄せる。
 /// ウィンドウより大きければ縦にスクロールする
 ///
 /// - 開いたとき、[`Popover::initial_focus`] の要素にフォーカスを移す。指定しなければダイアログにフォーカスを移す
 /// - 修飾キーなしの Escape で閉じるよう求める
 /// - Tab と Shift+Tab でダイアログの外へフォーカスが出るときは、閉じるよう求める。
-///   Tab では [`Popover::trigger_focus`] のボタンの次の要素へ、Shift+Tab ではボタンへフォーカスを移す
+///   Tab では開閉するボタンの次の要素 (ボタンが最後ならウィンドウの最初の要素) へ、Shift+Tab ではボタンへフォーカスを移す
 /// - ダイアログとアンカーの外でマウスのボタンを押すと、閉じるよう求める
 /// - 閉じたとき、フォーカスがダイアログの中にあれば、ボタンへ戻す
 ///
@@ -38,7 +39,7 @@ pub struct Popover {
     inner: Stateful<Div>,
     expanded: bool,
     on_expanded_change: Option<ExpandedChangeHandler>,
-    trigger_focus: Option<FocusHandle>,
+    trigger_focus: FocusHandle,
     initial_focus: Option<FocusHandle>,
     window_margin: Size<Pixels>,
     paint_margin: Edges<Pixels>,
@@ -47,15 +48,17 @@ pub struct Popover {
 impl Popover {
     /// `expanded` なら開いた状態で表示するダイアログを作る
     ///
-    /// `id` は同じ親の中で一意にし、描画のたびに同じ値を渡すこと
-    pub fn new(id: impl Into<ElementId>, expanded: bool) -> Self {
+    /// `trigger_focus` はダイアログを開閉するボタンのフォーカス。閉じたときと Shift+Tab で出るときはこのボタンへ、
+    /// Tab で出るときはこのボタンの次の要素へフォーカスを移す。
+    /// `id` は id を持つ最も近い祖先の中で一意にし、描画のたびに同じ値を渡すこと
+    pub fn new(id: impl Into<ElementId>, expanded: bool, trigger_focus: &FocusHandle) -> Self {
         let id = id.into();
         Self {
             id: id.clone(),
             inner: div().id(id),
             expanded,
             on_expanded_change: None,
-            trigger_focus: None,
+            trigger_focus: trigger_focus.clone(),
             initial_focus: None,
             window_margin: Size::default(),
             paint_margin: Edges::default(),
@@ -71,15 +74,6 @@ impl Popover {
         handler: impl Fn(&bool, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.on_expanded_change = Some(Rc::new(handler));
-        self
-    }
-
-    /// ダイアログを開閉するボタンのフォーカスを `focus_handle` にする
-    ///
-    /// 閉じたときと Shift+Tab で出るときはこのボタンへ、Tab で出るときはこのボタンの次の要素へフォーカスを移す。
-    /// 指定しない場合、閉じてもフォーカスを移さない
-    pub fn trigger_focus(mut self, focus_handle: &FocusHandle) -> Self {
-        self.trigger_focus = Some(focus_handle.clone());
         self
     }
 
@@ -108,13 +102,7 @@ impl Popover {
 impl RenderOnce for Popover {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let state = popup::use_state(self.id.clone(), window, cx);
-        // ボタンのフォーカスを指定しない場合は、閉じたときに移す先として描かれない要素のフォーカスを使う
-        let trigger_focus = self.trigger_focus.unwrap_or_else(|| {
-            window
-                .use_keyed_state((self.id.clone(), "trigger"), cx, |_, cx| cx.focus_handle())
-                .read(cx)
-                .clone()
-        });
+        let trigger_focus = self.trigger_focus;
         let on_expanded_change = self.on_expanded_change;
         let popup = self.expanded.then(|| {
             let popup_focus = state.read(cx).popup_focus.clone();
@@ -136,7 +124,16 @@ impl RenderOnce for Popover {
                     // 出るときはボタンを基準に移し、ボタンの前後の要素へ進める
                     window.focus(&trigger_focus, cx);
                     if forward {
-                        window.focus_next(cx);
+                        // ボタンがウィンドウの最後の要素なら、ボタンの次はまだダイアログの中になるため、外へ出るまで進める。
+                        // ほかに要素が無ければボタンへ戻って止まる
+                        loop {
+                            window.focus_next(cx);
+                            if !popup_focus.contains_focused(window, cx)
+                                || trigger_focus.is_focused(window)
+                            {
+                                break;
+                            }
+                        }
                     }
                     if let Some(close) = &close {
                         close(&false, window, cx);
@@ -212,6 +209,7 @@ mod tests {
 
     use super::*;
     use crate::{button::Button, test_window::add_test_window};
+    use gpui::prelude::FluentBuilder;
 
     struct PopoverView {
         expanded: bool,
@@ -220,6 +218,8 @@ mod tests {
         first: FocusHandle,
         second: FocusHandle,
         after: FocusHandle,
+        /// `false` ならアンカーの後のボタンを描かず、開閉するボタンをダイアログの外の最後の要素にする
+        show_after: bool,
         /// ダイアログの中の最初のボタンを最後に描いた範囲
         first_bounds: Rc<Cell<Bounds<Pixels>>>,
         trigger_node: Option<accesskit::Node>,
@@ -257,9 +257,8 @@ mod tests {
                         .h(px(40.))
                         .child(trigger)
                         .child(
-                            Popover::new("popover", self.expanded)
+                            Popover::new("popover", self.expanded, &self.trigger)
                                 .aria_label("Choose date")
-                                .trigger_focus(&self.trigger)
                                 .initial_focus(&self.second)
                                 .on_expanded_change(move |expanded, _, cx| {
                                     requests.borrow_mut().push(*expanded);
@@ -284,7 +283,9 @@ mod tests {
                                 .child(Button::new("second").track_focus(&self.second).h(px(20.))),
                         ),
                 )
-                .child(Button::new("after").track_focus(&self.after).h(px(20.)))
+                .when(self.show_after, |this| {
+                    this.child(Button::new("after").track_focus(&self.after).h(px(20.)))
+                })
         }
     }
 
@@ -296,6 +297,7 @@ mod tests {
             first: cx.focus_handle(),
             second: cx.focus_handle(),
             after: cx.focus_handle(),
+            show_after: true,
             first_bounds: Rc::default(),
             trigger_node: None,
         })
@@ -398,6 +400,21 @@ mod tests {
         assert!(expanded(&view, cx));
         // 最初の要素からの Shift+Tab はボタンへ
         press_key(cx, "shift-tab");
+        assert!(!expanded(&view, cx));
+        assert_eq!(focused(&view, cx), Some("trigger"));
+    }
+
+    #[gpui::test]
+    fn ボタンが最後の要素なら_tab_で出るとダイアログを飛ばして巡る(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = setup(cx);
+        view.update(cx, |view, cx| {
+            view.show_after = false;
+            cx.notify();
+        });
+        open(&view, cx);
+        press_key(cx, "tab");
         assert!(!expanded(&view, cx));
         assert_eq!(focused(&view, cx), Some("trigger"));
     }

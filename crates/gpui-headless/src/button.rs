@@ -97,6 +97,8 @@ impl Button {
 
     /// このボタンがダイアログ ([`crate::popover::Popover`] など) を開閉することと、
     /// そのダイアログが開いているかを `expanded` で支援技術に公開する
+    ///
+    /// メニューを開くボタン ([`crate::menu::Menu::attach`]) には使わないこと。開くものの種類が食い違って公開される
     pub fn dialog_trigger(mut self, expanded: bool) -> Self {
         self.dialog_expanded = Some(expanded);
         self
