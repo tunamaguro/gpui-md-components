@@ -1087,6 +1087,17 @@ mod tests {
     }
 
     #[test]
+    fn 段階はキーライン_幅_間隔が同じときだけ同じ入力から作ったとみなす() {
+        let keylines = multi_browse(360.0, 186.0, 8.0, 10, 40.0, 56.0);
+        let strategy = Strategy::new(keylines.clone(), 360.0, 8.0, 0.0, 0.0);
+        assert!(strategy.is_built_from(&keylines, 360.0, 8.0));
+        assert!(!strategy.is_built_from(&keylines, 361.0, 8.0));
+        assert!(!strategy.is_built_from(&keylines, 360.0, 4.0));
+        let other = multi_browse(360.0, 150.0, 8.0, 10, 40.0, 56.0);
+        assert!(!strategy.is_built_from(&other, 360.0, 8.0));
+    }
+
+    #[test]
     fn 幅_360_で大きさ_186_を目安にすると大中小を並べる() {
         let list = multi_browse(360.0, 186.0, 8.0, 10, 40.0, 56.0);
         let sizes = sizes(&list);
