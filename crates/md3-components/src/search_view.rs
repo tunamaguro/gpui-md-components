@@ -14,7 +14,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, Bounds, ElementId, InteractiveElement, IntoElement, MouseButton,
+    AnyElement, App, Bounds, ElementId, FocusHandle, InteractiveElement, IntoElement, MouseButton,
     ParentElement, Pixels, Refineable, RenderOnce, SharedString, StatefulInteractiveElement,
     StyleRefinement, Styled, Window, canvas, div, prelude::FluentBuilder,
 };
@@ -50,6 +50,7 @@ pub enum SearchViewVariant {
 
 type ChangeHandler = Rc<dyn Fn(&SharedString, &mut Window, &mut App)>;
 type ExpandedChangeHandler = Rc<dyn Fn(&bool, &mut Window, &mut App)>;
+type TrailingBuilder = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
 
 /// 検索バーと、開くと検索の候補や結果を表示する検索の画面
 /// (Compose の `SearchBar` と `ExpandedFullScreenSearchBar`・`ExpandedDockedSearchBar`)
@@ -95,6 +96,8 @@ pub struct SearchView {
     on_change: Option<ChangeHandler>,
     on_search: Option<ChangeHandler>,
     on_expanded_change: Option<ExpandedChangeHandler>,
+    trailing: Option<TrailingBuilder>,
+    focus_handles: Option<(FocusHandle, FocusHandle)>,
     children: Vec<AnyElement>,
     style: StyleRefinement,
     theme: Option<SharedTheme>,
@@ -122,10 +125,33 @@ impl SearchView {
             on_change: None,
             on_search: None,
             on_expanded_change: None,
+            trailing: None,
+            focus_handles: None,
             children: Vec::new(),
             style: StyleRefinement::default(),
             theme: None,
         }
+    }
+
+    /// 検索バーと、開いている間の見出しの入力欄の末尾に置く要素 (アバターや消すボタンなど) を `build` で作る
+    ///
+    /// `build` は描画のたびに、要素を置く場所ごとに呼ぶ。開いている間も検索バーを描くため、
+    /// 開いている間は検索バーと見出しの 2 回呼ぶ。要素は最小 48dp の枠の中央に置く
+    pub fn trailing(
+        mut self,
+        build: impl Fn(&mut Window, &mut App) -> AnyElement + 'static,
+    ) -> Self {
+        self.trailing = Some(Rc::new(build));
+        self
+    }
+
+    /// `bar` を検索バーの入力欄の、`header` を開いている間の見出しの入力欄のフォーカスとして使う
+    ///
+    /// 呼び出し側からフォーカスの移動や判定ができる。開いている間は検索バーも描くため、2 つに別のフォーカスを渡すこと。
+    /// 指定しない場合は部品が内部でフォーカスを持つ
+    pub fn track_focus(mut self, bar: &FocusHandle, header: &FocusHandle) -> Self {
+        self.focus_handles = Some((bar.clone(), header.clone()));
+        self
     }
 
     /// 開いた検索の画面の形を設定する。既定は [`SearchViewVariant::FullScreen`]
@@ -200,12 +226,21 @@ impl RenderOnce for SearchView {
         };
 
         // 検索バーと見出しの入力欄は同時に描くため、フォーカスを分ける
-        let view_focus = util::keyed_focus_handle(&(self.id.clone(), "view").into(), window, cx);
+        let view_focus = match &self.focus_handles {
+            Some((_, header)) => header.clone(),
+            None => util::keyed_focus_handle(&(self.id.clone(), "view").into(), window, cx),
+        };
         let mut bar = SearchBar::new(
             (self.id.clone(), "bar"),
             self.value.clone(),
             self.label.clone(),
         )
+        .when_some(self.focus_handles.as_ref(), |this, (bar, _)| {
+            this.track_focus(bar)
+        })
+        .when_some(self.trailing.as_ref(), |this, build| {
+            this.child(build(window, cx))
+        })
         .theme(theme.clone())
         .w_full();
         if let Some(placeholder) = &self.placeholder {
@@ -294,6 +329,9 @@ impl RenderOnce for SearchView {
                 self.label.clone(),
             )
             .track_focus(&view_focus)
+            .when_some(self.trailing.as_ref(), |this, build| {
+                this.child(build(window, cx))
+            })
             .theme(theme.clone())
             .w_full()
             .flex_none();
@@ -395,7 +433,11 @@ impl RenderOnce for SearchView {
                 .items_center()
                 .h(dp(tokens::FULL_SCREEN_HEADER_CONTAINER_HEIGHT))
                 .pl(dp(BACK_BUTTON_SPACE))
-                .pr(dp(TEXT_END_SPACE))
+                .pr(dp(if self.trailing.is_some() {
+                    crate::search_bar::TRAILING_SPACE
+                } else {
+                    TEXT_END_SPACE
+                }))
                 .text_color(theme.color(tokens::HEADER_LEADING_ICON_COLOR))
                 .child(back)
                 .child(
@@ -406,7 +448,23 @@ impl RenderOnce for SearchView {
                         .cursor_text()
                         .children(placeholder)
                         .child(input),
-                );
+                )
+                .when_some(self.trailing.as_ref(), |this, build| {
+                    // 検索バーの末尾の要素と同じ枠と余白で置く
+                    this.child(
+                        div()
+                            .id("trailing")
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .justify_center()
+                            .min_w(dp(crate::search_bar::TRAILING_MIN_SIZE))
+                            .min_h(dp(crate::search_bar::TRAILING_MIN_SIZE))
+                            .ml(dp(crate::search_bar::TRAILING_SPACE))
+                            .text_color(theme.color(tokens::HEADER_TRAILING_ICON_COLOR))
+                            .child(build(window, cx)),
+                    )
+                });
             header.text_style().refine(&text_style);
             dialog = dialog
                 .scrim(div().size_full())
@@ -465,6 +523,10 @@ mod tests {
         top: f32,
         /// 赤く塗った子の高さ
         content_height: f32,
+        /// 末尾に緑に塗った 24 の箱を置くか
+        trailing: bool,
+        /// 検索バーと見出しの入力欄に渡すフォーカス
+        focus_handles: Option<(FocusHandle, FocusHandle)>,
     }
 
     impl Render for SearchViewView {
@@ -487,6 +549,14 @@ mod tests {
                                 }))
                             })
                             .when(self.grow, |this| this.flex_1())
+                            .when(self.trailing, |this| {
+                                this.trailing(|_, _| {
+                                    div().size(px(24.)).bg(gpui::green()).into_any_element()
+                                })
+                            })
+                            .when_some(self.focus_handles.as_ref(), |this, (bar, header)| {
+                                this.track_focus(bar, header)
+                            })
                             .variant(self.variant)
                             .on_search(move |value, _, _| searches.borrow_mut().push(value.clone()))
                             .on_expanded_change(cx.listener(|this, expanded: &bool, _, cx| {
@@ -516,6 +586,8 @@ mod tests {
                 variant: SearchViewVariant::FullScreen,
                 top: 100.,
                 content_height: 50.,
+                trailing: false,
+                focus_handles: None,
             };
             f(&mut view);
             view
@@ -665,6 +737,75 @@ mod tests {
         cx.simulate_keystrokes("down");
         assert_eq!(state(&view, cx), (String::new(), true));
         assert!(content(cx).is_some(), "開いて子を描くこと");
+    }
+
+    /// 緑に塗った末尾の箱の (x, y)
+    fn trailing_boxes(cx: &mut VisualTestContext) -> Vec<(f32, f32)> {
+        cx.update(|window, _| {
+            let scale = window.scale_factor();
+            let color: gpui::Background = gpui::green().into();
+            window
+                .painted_quads()
+                .into_iter()
+                .filter(|quad| quad.background == color)
+                .map(|quad| {
+                    (
+                        quad.bounds.origin.x.0 / scale,
+                        quad.bounds.origin.y.0 / scale,
+                    )
+                })
+                .collect()
+        })
+    }
+
+    #[gpui::test]
+    fn 末尾の要素を検索バーと開いた見出しの末尾に置く(
+        cx: &mut TestAppContext,
+    ) {
+        for variant in [SearchViewVariant::FullScreen, SearchViewVariant::Docked] {
+            let (view, cx) = setup(cx, |view| {
+                view.trailing = true;
+                view.variant = variant;
+            });
+            // 幅 360 の検索バーの右端から 4 の余白と、48 の枠の中央に置く
+            assert_eq!(trailing_boxes(cx), vec![(100. + 360. - 4. - 36., 116.)]);
+            view.update(cx, |view, cx| {
+                view.expanded = true;
+                cx.notify();
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| window.simulate_next_frame(cx));
+            cx.run_until_parked();
+            let boxes = trailing_boxes(cx);
+            assert_eq!(boxes.len(), 2, "{variant:?}: {boxes:?}");
+            if variant == SearchViewVariant::FullScreen {
+                // ウィンドウの幅 1920 の見出し (高さ 72) の右端に置く
+                assert!(boxes.contains(&(1920. - 4. - 36., 24.)), "{boxes:?}");
+            } else {
+                // 検索バーの位置に重ねた見出しの末尾に置く
+                assert_eq!(boxes[0], boxes[1], "{boxes:?}");
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn 渡したフォーカスを検索バーと見出しの入力欄に使う(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = setup(cx, |_| {});
+        let (bar, header) = cx.update(|_, cx| (cx.focus_handle(), cx.focus_handle()));
+        view.update(cx, |view, cx| {
+            view.focus_handles = Some((bar.clone(), header.clone()));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.focus(&bar, cx));
+        cx.simulate_input("a");
+        assert_eq!(state(&view, cx), ("a".into(), true));
+        cx.run_until_parked();
+        assert!(cx.update(|window, _| header.is_focused(window)));
+        cx.simulate_input("b");
+        assert_eq!(state(&view, cx), ("ab".into(), true));
     }
 
     #[gpui::test]
