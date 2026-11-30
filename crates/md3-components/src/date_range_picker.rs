@@ -34,13 +34,13 @@ use md3_theme::md3_tokens::shape::ShapeKey;
 use md3_theme::md3_tokens::{Dp, focus_ring, state, supplement};
 use md3_theme::{SharedTheme, ThemeExt, dp};
 
+use crate::DatePickerDisplayMode;
 use crate::date_picker::{
     CELL_SIZE, DEFAULT_YEAR_RANGE, DateInputField, HEADER_END_PADDING, HORIZONTAL_PADDING,
-    INPUT_HORIZONTAL_PADDING, INPUT_TOP_PADDING, MODE_TOGGLE_PADDING, MONTH_NAMES,
-    ModeChangeHandler, WEEKDAY_NAMES, date_input_field, long_date, short_date, validate_input,
+    INPUT_HORIZONTAL_PADDING, INPUT_TOP_PADDING, MONTH_NAMES, ModeChangeHandler, WEEKDAY_NAMES,
+    date_input_field, long_date, mode_toggle, short_date, validate_input,
 };
 use crate::shape::Shaped;
-use crate::{DatePickerDisplayMode, IconButton, IconButtonVariant};
 
 /// タイトルと見出しの左の余白 (Compose の `DateRangePickerTitlePadding`、`DateRangePickerHeadlinePadding`)
 const HEADER_START_PADDING: Dp = Dp(64.0);
@@ -73,7 +73,8 @@ type EnabledFn = Rc<dyn Fn(&Date) -> bool>;
 /// [`DatePickerDisplayMode::Input`] では、タイトルを Enter dates にし、区切り線の下に始まりと終わりの日付を
 /// MM/DD/YYYY の形で入れる 2 つの欄を並べる。8 桁そろった日付が選べない日付か年の範囲の外であるか、
 /// 始まりが終わりより後になると、欄の下に誤りを示し、[`DateRangePicker::on_change`] にはその側を `None` にした範囲を渡す。
-/// 誤りは欄の文字が変わったときだけ確かめ、もう一方の欄を直しても示し続ける。
+/// 誤りは欄の文字か選ばれている日付が変わったときだけ確かめ、もう一方の欄を直しても示し続ける。
+/// [`DateRangePicker::enabled`] や [`DateRangePicker::year_range`] を後から変えても、入れ直すまで誤りの表示は変わらない。
 /// 終わりだけを入れた範囲も渡し、保つ (カレンダーの表示では、始まりの無い終わりは無いものとして扱う)。
 /// 表示し始めたとき、始まりの欄にフォーカスを移す。
 /// [`DateRangePicker::on_display_mode_change`] を設定すると、見出しの右に表示を切り替えるボタンを置く
@@ -266,100 +267,75 @@ impl RenderOnce for DateRangePicker {
             .child(div().flex().items_center().child(headline).when_some(
                 self.on_display_mode_change,
                 |this, handler| {
-                    let (icon, label, target) = if input_mode {
-                        (
-                            md3_icons::DATE_RANGE,
-                            "Switch to calendar input mode",
-                            DatePickerDisplayMode::Picker,
-                        )
-                    } else {
-                        (
-                            md3_icons::EDIT,
-                            "Switch to text input mode",
-                            DatePickerDisplayMode::Input,
-                        )
-                    };
-                    this.child(
-                        div()
-                            .flex_none()
-                            .mr(dp(MODE_TOGGLE_PADDING))
-                            .mb(dp(MODE_TOGGLE_PADDING))
-                            .child(
-                                IconButton::new((self.id.clone(), "mode-toggle"), icon, label)
-                                    .variant(IconButtonVariant::Standard)
-                                    .on_click(move |_, window, cx| handler(&target, window, cx))
-                                    .theme(theme.clone()),
-                            ),
-                    )
+                    this.child(mode_toggle(
+                        (self.id.clone(), "mode-toggle").into(),
+                        input_mode,
+                        handler,
+                        theme.clone(),
+                    ))
                 },
             ));
 
         // 始まりと終わりの日付を入れる欄。どちらも、もう一方より前後が逆になる日付を誤りとする
-        let input =
-            input_mode.then(|| {
-                let years = first_year..=last_year;
-                let field =
-                    |end: bool, window: &mut Window, cx: &mut App| {
-                        let (label, selected, other) = if end {
-                            ("End date", selection.end, selection.start)
-                        } else {
-                            ("Start date", selection.start, selection.end)
-                        };
-                        let enabled = self.enabled.clone();
-                        let validate_years = years.clone();
-                        let on_change = self.on_change.clone();
-                        date_input_field(
-                    DateInputField {
-                        id: (self.id.clone(), if end { "end-input" } else { "start-input" })
-                            .into(),
-                        label: label.into(),
-                        selected,
-                        years: years.clone(),
-                        validate: Rc::new(move |digits| {
-                            let date = validate_input(digits, &validate_years, enabled.as_ref())?;
-                            match other {
-                                Some(other) if (end && date < other) || (!end && date > other) => {
-                                    Err("Invalid date range input".to_owned())
-                                }
-                                _ => Ok(date),
-                            }
-                        }),
-                        on_change: on_change.map(|on_change| {
-                            Rc::new(move |date: &Option<Date>, window: &mut Window, cx: &mut App| {
-                                let range = if end {
-                                    DateRange {
-                                        start: selection.start,
-                                        end: *date,
-                                    }
-                                } else {
-                                    DateRange {
-                                        start: *date,
-                                        end: selection.end,
-                                    }
-                                };
-                                on_change(&range, window, cx)
-                            })
-                                as crate::date_picker::ChangeHandler
-                        }),
-                        autofocus: !end,
-                        trailing: None,
-                        bottom_padding: true,
-                        theme: theme.clone(),
-                    },
-                    window,
-                    cx,
-                )
-                .flex_1()
-                .min_w_0()
-                    };
-                div()
-                    .flex()
-                    .gap(dp(INPUT_FIELD_SPACING))
-                    .px(dp(INPUT_HORIZONTAL_PADDING))
-                    .pt(dp(INPUT_TOP_PADDING))
-                    .child(field(false, window, cx))
-                    .child(field(true, window, cx))
+        let years = first_year..=last_year;
+        let field = |end: bool, window: &mut Window, cx: &mut App| {
+            let (id, label, selected, other) = if end {
+                ("end-input", "End date", selection.end, selection.start)
+            } else {
+                ("start-input", "Start date", selection.start, selection.end)
+            };
+            let enabled = self.enabled.clone();
+            let validate_years = years.clone();
+            let validate = Rc::new(move |digits: &str| {
+                let date = validate_input(digits, &validate_years, enabled.as_ref())?;
+                match other {
+                    Some(other) if (end && date < other) || (!end && date > other) => {
+                        Err("Invalid date range input".to_owned())
+                    }
+                    _ => Ok(date),
+                }
             });
+            let on_change = self.on_change.clone().map(|on_change| {
+                Rc::new(
+                    move |date: &Option<Date>, window: &mut Window, cx: &mut App| {
+                        let range = if end {
+                            DateRange {
+                                start: selection.start,
+                                end: *date,
+                            }
+                        } else {
+                            DateRange {
+                                start: *date,
+                                end: selection.end,
+                            }
+                        };
+                        on_change(&range, window, cx)
+                    },
+                ) as crate::date_picker::ChangeHandler
+            });
+            let field = DateInputField {
+                id: (self.id.clone(), id).into(),
+                label: label.into(),
+                selected,
+                years: years.clone(),
+                validate,
+                on_change,
+                autofocus: !end,
+                trailing: None,
+                bottom_padding: true,
+                theme: theme.clone(),
+            };
+            date_input_field(field, window, cx).flex_1().min_w_0()
+        };
+        let input = input_mode.then(|| {
+            div()
+                .flex()
+                .gap(dp(INPUT_FIELD_SPACING))
+                .px(dp(INPUT_HORIZONTAL_PADDING))
+                .pt(dp(INPUT_TOP_PADDING))
+                .child(field(false, window, cx))
+                .child(field(true, window, cx))
+        });
 
         // 曜日の見出し
         let mut weekday_font = theme.text_style(tokens::WEEKDAYS_LABEL_TEXT_FONT);

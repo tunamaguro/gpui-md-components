@@ -187,6 +187,38 @@ struct InputState {
     error: Option<String>,
 }
 
+/// 文字の入力とカレンダーの表示を切り替えるボタン。`input_mode` なら今は文字の入力の表示で、カレンダーへ切り替える
+pub(crate) fn mode_toggle(
+    id: ElementId,
+    input_mode: bool,
+    handler: ModeChangeHandler,
+    theme: SharedTheme,
+) -> Div {
+    let (icon, label, target) = if input_mode {
+        (
+            md3_icons::DATE_RANGE,
+            "Switch to calendar input mode",
+            DatePickerDisplayMode::Picker,
+        )
+    } else {
+        (
+            md3_icons::EDIT,
+            "Switch to text input mode",
+            DatePickerDisplayMode::Input,
+        )
+    };
+    div()
+        .flex_none()
+        .mr(dp(MODE_TOGGLE_PADDING))
+        .mb(dp(MODE_TOGGLE_PADDING))
+        .child(
+            IconButton::new(id, icon, label)
+                .variant(IconButtonVariant::Standard)
+                .on_click(move |_, window, cx| handler(&target, window, cx))
+                .theme(theme),
+        )
+}
+
 /// [`date_input_field`] に渡す値
 pub(crate) struct DateInputField {
     /// 欄と、欄の数字などの状態の id
@@ -502,7 +534,9 @@ pub(crate) fn styled_calendar(
 ///   区切りだけを消す編集は受け付けない。8 桁そろうと日付として確かめ、選べる日付ならその日付を、
 ///   そろっていないか選べない日付なら `None` を [`DatePicker::on_change`] で求める。
 ///   選べない日付なら欄の下に理由を示す。欄の文字は、[`DatePicker::new`] に渡す日付が欄の日付と違う日付に
-///   変わったときに、その日付にそろえる
+///   変わったときに、その日付にそろえる。
+///   誤りは欄の文字か選ばれている日付が変わったときだけ確かめ、[`DatePicker::enabled`] や [`DatePicker::year_range`] を
+///   後から変えても、入れ直すまで誤りの表示は変わらない
 /// - [`DatePickerDisplayMode::Input`] の内容を表示し始めたとき、日付を入れる欄にフォーカスを移す
 ///
 /// 支援技術には、日付の格子が表示している月 (November 2026 のような名前) の role `grid` として公開される。
@@ -709,31 +743,12 @@ impl RenderOnce for DatePicker {
             .child(div().flex().items_center().child(headline).when_some(
                 self.on_display_mode_change,
                 |this, handler| {
-                    let (icon, label, target) = if input_mode {
-                        (
-                            md3_icons::DATE_RANGE,
-                            "Switch to calendar input mode",
-                            DatePickerDisplayMode::Picker,
-                        )
-                    } else {
-                        (
-                            md3_icons::EDIT,
-                            "Switch to text input mode",
-                            DatePickerDisplayMode::Input,
-                        )
-                    };
-                    this.child(
-                        div()
-                            .flex_none()
-                            .mr(dp(MODE_TOGGLE_PADDING))
-                            .mb(dp(MODE_TOGGLE_PADDING))
-                            .child(
-                                IconButton::new((self.id.clone(), "mode-toggle"), icon, label)
-                                    .variant(IconButtonVariant::Standard)
-                                    .on_click(move |_, window, cx| handler(&target, window, cx))
-                                    .theme(theme.clone()),
-                            ),
-                    )
+                    this.child(mode_toggle(
+                        (self.id.clone(), "mode-toggle").into(),
+                        input_mode,
+                        handler,
+                        theme.clone(),
+                    ))
                 },
             ));
         let divider = || {
