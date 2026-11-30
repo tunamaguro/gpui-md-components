@@ -177,6 +177,7 @@ pub struct TextField {
     on_change: Option<ChangeHandler>,
     on_submit: Option<SubmitHandler>,
     placeholder: Option<SharedString>,
+    has_popup: Option<accesskit::HasPopup>,
     error: Option<SharedString>,
     read_only: bool,
     availability: Availability,
@@ -203,6 +204,7 @@ impl TextField {
             on_change: None,
             on_submit: None,
             placeholder: None,
+            has_popup: None,
             error: None,
             read_only: false,
             availability: Availability::Enabled,
@@ -267,6 +269,14 @@ impl TextField {
     /// 支援技術に、入力する内容の例やヒントとして `placeholder` を公開する。部品は描かない
     pub fn placeholder(mut self, placeholder: impl Into<SharedString>) -> Self {
         self.placeholder = Some(placeholder.into());
+        self
+    }
+
+    /// 支援技術に、入力欄を操作すると `popup` の種類のポップアップを開くことを公開する。`None` を渡すと公開しない。既定では公開しない
+    ///
+    /// 開く処理は呼び出し側が持つ。固定版の AccessKit は Windows にだけ渡し、Linux (AT-SPI) と macOS には渡さない
+    pub fn has_popup(mut self, popup: Option<accesskit::HasPopup>) -> Self {
+        self.has_popup = popup;
         self
     }
 
@@ -729,7 +739,11 @@ impl RenderOnce for TextField {
             .a11y_info({
                 let placeholder = self.placeholder.clone();
                 let error = self.error.clone();
+                let has_popup = self.has_popup;
                 move |node: &mut accesskit::Node| {
+                    if let Some(popup) = has_popup {
+                        node.set_has_popup(popup);
+                    }
                     if disabled {
                         node.set_disabled();
                     } else if !editable {
@@ -1791,6 +1805,7 @@ mod tests {
         edit_state: Option<Entity<EditState>>,
         /// 文字列の横の揃え
         align: TextAlign,
+        has_popup: Option<accesskit::HasPopup>,
         error: Option<SharedString>,
         caret_blink: bool,
     }
@@ -1828,6 +1843,7 @@ mod tests {
                 .read_only(self.read_only)
                 .availability(self.availability)
                 .placeholder("Your name")
+                .has_popup(self.has_popup)
                 .caret_color(CARET_COLOR())
                 .caret_blink(self.caret_blink)
                 .selection_color(SELECTION_COLOR())
@@ -1896,6 +1912,7 @@ mod tests {
             parent_presses: Rc::default(),
             edit_state: None,
             align: TextAlign::Left,
+            has_popup: None,
             error: None,
             caret_blink: true,
         })
@@ -2696,6 +2713,19 @@ mod tests {
         assert_eq!(node.placeholder(), Some("Your name"));
         assert!(!node.is_read_only());
         assert!(!node.is_disabled());
+    }
+
+    #[gpui::test]
+    fn 開くポップアップの種類を公開する(cx: &mut TestAppContext) {
+        let (view, cx) = setup(cx, "ab");
+        assert_eq!(node(&view, cx).has_popup(), None);
+        update(&view, cx, |view| {
+            view.has_popup = Some(accesskit::HasPopup::Dialog)
+        });
+        assert_eq!(
+            node(&view, cx).has_popup(),
+            Some(accesskit::HasPopup::Dialog)
+        );
     }
 
     #[gpui::test]

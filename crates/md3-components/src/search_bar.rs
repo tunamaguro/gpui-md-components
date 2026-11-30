@@ -12,7 +12,7 @@
 use gpui::{
     AnyElement, App, CursorStyle, ElementId, FocusHandle, InteractiveElement, IntoElement,
     MouseButton, ParentElement, Refineable, RenderOnce, SharedString, StatefulInteractiveElement,
-    StyleRefinement, Styled, Window, div, prelude::FluentBuilder, svg,
+    StyleRefinement, Styled, Window, accesskit, div, prelude::FluentBuilder, svg,
 };
 use gpui_headless::text_field::{TextEdit, TextField as HeadlessTextField};
 use md3_icons::StyledIcon;
@@ -78,6 +78,7 @@ pub struct SearchBar {
     focus_handle: Option<FocusHandle>,
     style: StyleRefinement,
     caret_blink: bool,
+    has_popup: Option<accesskit::HasPopup>,
     theme: Option<SharedTheme>,
 }
 
@@ -104,6 +105,7 @@ impl SearchBar {
             focus_handle: None,
             style: StyleRefinement::default(),
             caret_blink: true,
+            has_popup: None,
             theme: None,
         }
     }
@@ -179,6 +181,12 @@ impl SearchBar {
         self
     }
 
+    /// 支援技術に、入力欄を操作すると `popup` の種類のポップアップを開くことを公開する
+    pub(crate) fn has_popup(mut self, popup: accesskit::HasPopup) -> Self {
+        self.has_popup = Some(popup);
+        self
+    }
+
     /// アプリ全体のテーマ ([`ThemeExt::md3_theme`]) の代わりに `theme` で描く
     pub fn theme(mut self, theme: SharedTheme) -> Self {
         self.theme = Some(theme);
@@ -218,6 +226,7 @@ impl RenderOnce for SearchBar {
             )
             .aria_label(self.label)
             .w_full();
+        input = input.has_popup(self.has_popup);
         if let Some(placeholder) = &self.placeholder {
             input = input.placeholder(placeholder.clone());
         }

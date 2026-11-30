@@ -16,7 +16,7 @@ use std::rc::Rc;
 use gpui::{
     AnyElement, App, Bounds, ElementId, FocusHandle, InteractiveElement, IntoElement, MouseButton,
     ParentElement, Pixels, Refineable, RenderOnce, SharedString, StatefulInteractiveElement,
-    StyleRefinement, Styled, Window, canvas, div, prelude::FluentBuilder,
+    StyleRefinement, Styled, Window, accesskit, canvas, div, prelude::FluentBuilder,
 };
 use gpui_headless::dialog::Dialog as HeadlessDialog;
 use gpui_headless::text_field::TextField as HeadlessTextField;
@@ -81,7 +81,8 @@ type TrailingBuilder = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
 /// 箱に付けた文字のスタイルは、開いている間の検索の画面にも及ぶ
 ///
 /// 支援技術には、開いている間はダイアログが `label` を名前とする modal の `dialog` として、
-/// 入力欄が `label` を名前とする role `textbox` として公開される。
+/// 入力欄が `label` を名前とする role `textbox` として公開される。[`SearchView::on_expanded_change`] があれば、検索バーの入力欄はダイアログを開くことも公開する
+/// (固定版の AccessKit は Windows にだけ渡し、Linux (AT-SPI) と macOS には渡さない)。
 /// ウィンドウのルートを [`crate::root`] で包むと、開いている間はダイアログ以外を支援技術から隠す。
 /// ただし、一覧のように子を遅れてレイアウトする要素や、キャッシュされたビューの中に置くと、隠すかどうかの判定に含まれない。
 /// ほかの部品がウィンドウの手前に描く要素 (開いているメニューなど) は隠れないため、開く前に閉じること。
@@ -257,6 +258,10 @@ impl RenderOnce for SearchView {
             this.child(build(window, cx))
         })
         .caret_blink(self.caret_blink)
+        // 押すと検索の画面のダイアログを開くよう求める
+        .when(self.on_expanded_change.is_some(), |this| {
+            this.has_popup(accesskit::HasPopup::Dialog)
+        })
         .theme(theme.clone())
         .w_full();
         if let Some(placeholder) = &self.placeholder {
