@@ -184,8 +184,9 @@ impl TextField {
 
     /// `error` なら、入力欄をエラーの色で表示する
     ///
-    /// 支援技術には invalid として公開し、説明の先頭に Invalid input を加える (Compose の `defaultErrorSemantics`)。
-    /// 理由は [`TextField::supporting_text`] で伝えること
+    /// 支援技術には invalid として公開し、[`TextField::supporting_text`] の文を誤りの説明にする。
+    /// 補足の文が無ければ Invalid input を説明にする (Compose の `defaultErrorSemantics`)。
+    /// Linux の支援技術には invalid の状態が届かず、説明だけが伝わる
     pub fn error(mut self, error: bool) -> Self {
         self.error = error;
         self
@@ -274,11 +275,15 @@ impl RenderOnce for TextField {
         if let Some(placeholder) = &self.placeholder {
             input = input.placeholder(placeholder.clone());
         }
-        if let Some(text) = &self.supporting_text {
-            input = input.aria_description(text.clone());
-        }
         if self.error {
-            input = input.error(Some("Invalid input".into()));
+            // 補足の文は誤りの説明に含まれるため、別の説明として重ねない
+            let message = self
+                .supporting_text
+                .clone()
+                .unwrap_or("Invalid input".into());
+            input = input.error(Some(message));
+        } else if let Some(text) = &self.supporting_text {
+            input = input.aria_description(text.clone());
         }
         if let Some(on_change) = self.on_change {
             input = input.on_change(on_change);
