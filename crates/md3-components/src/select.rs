@@ -233,6 +233,7 @@ impl<T: PartialEq + 'static> RenderOnce for Select<T> {
             // 開いている間は向きを反転する (`ExposedDropdownMenuDefaults.TrailingIcon`)
             trailing_icon: Some(md3_icons::ARROW_DROP_DOWN.into()),
             flip_trailing_icon: self.expanded,
+            trailing_element: None,
             prefix: None,
             suffix: None,
             supporting_text: self.supporting_text.clone(),

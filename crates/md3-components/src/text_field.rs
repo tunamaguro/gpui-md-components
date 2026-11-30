@@ -9,6 +9,8 @@
 //! MD3 のテキストフィールド
 
 #[cfg(feature = "date-picker")]
+use gpui::AnyElement;
+#[cfg(feature = "date-picker")]
 use gpui::FocusHandle;
 use gpui::{
     App, CursorStyle, ElementId, InteractiveElement, IntoElement, MouseButton, ParentElement,
@@ -66,6 +68,8 @@ pub struct TextField {
     placeholder: Option<SharedString>,
     leading_icon: Option<StyledIcon>,
     trailing_icon: Option<StyledIcon>,
+    #[cfg(feature = "date-picker")]
+    trailing_element: Option<AnyElement>,
     prefix: Option<SharedString>,
     suffix: Option<SharedString>,
     supporting_text: Option<SharedString>,
@@ -94,6 +98,8 @@ impl TextField {
             placeholder: None,
             leading_icon: None,
             trailing_icon: None,
+            #[cfg(feature = "date-picker")]
+            trailing_element: None,
             prefix: None,
             suffix: None,
             supporting_text: None,
@@ -142,6 +148,13 @@ impl TextField {
     /// 入力欄の先頭に `icon` を表示する
     pub fn leading_icon(mut self, icon: impl Into<StyledIcon>) -> Self {
         self.leading_icon = Some(icon.into());
+        self
+    }
+
+    /// 末尾のアイコンの代わりに、アイコンの箱の位置に `element` (操作できるアイコンボタンなど) を置く
+    #[cfg(feature = "date-picker")]
+    pub(crate) fn trailing_element(mut self, element: impl IntoElement) -> Self {
+        self.trailing_element = Some(element.into_any_element());
         self
     }
 
@@ -232,6 +245,10 @@ impl RenderOnce for TextField {
             leading_icon: self.leading_icon,
             trailing_icon: self.trailing_icon,
             flip_trailing_icon: false,
+            #[cfg(feature = "date-picker")]
+            trailing_element: self.trailing_element,
+            #[cfg(not(feature = "date-picker"))]
+            trailing_element: None,
             prefix: self.prefix,
             suffix: self.suffix,
             supporting_text: self.supporting_text.clone(),
