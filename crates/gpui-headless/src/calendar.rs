@@ -620,7 +620,7 @@ impl StatefulInteractiveElement for Calendar {}
 /// 日付のセルに、格子のセルとしての役割・状態と、フォーカス・選択の操作を付ける
 ///
 /// `column` は 0 始まりの列の位置。`focus` は範囲の中の日付のフォーカスと、Tab で到達させるかで、
-/// `None` ならセルはフォーカスを受けない。`select` は日付を選ぶ処理で、`None` か、選べない日付
+/// `None` ならフォーカスの設定を付けない。`select` は日付を選ぶ処理で、`None` か、選べない日付
 /// (`state.enabled` が false) ならクリックと支援技術からのクリック操作を付けない
 fn day_cell(
     cell: Stateful<Div>,
@@ -740,6 +740,7 @@ mod tests {
         );
 
         let node = day_node(cx, false, false, false);
+        assert_eq!(node.is_selected(), Some(false));
         assert!(node.is_disabled());
         assert!(!node.supports_action(accesskit::Action::Click));
         assert!(
