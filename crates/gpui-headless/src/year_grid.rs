@@ -52,6 +52,9 @@ pub struct YearCell {
 ///   呼び出し側が格子自身に付けた左ボタンの `on_mouse_down` も呼ばない
 /// - [`YearGrid::scroll`] を渡した場合、フォーカスのある年・表示領域の高さ・表示領域の上端から測ったその年の行の上端と下端
 ///   (スクロールを適用する前の位置) のどれかが変わったときに、その年の行を表示範囲に入れる。
+///   このとき、フォーカスを受けた年を囲む [`crate::scroll_area::ScrollArea`] には表示を求めない。
+///   年の中から [`crate::scroll_area::request_reveal`] で求めた範囲は、格子のスクロールで動かした後の位置にし、
+///   格子の表示領域で切り取ってから、囲む [`crate::scroll_area::ScrollArea`] へ伝える。
 ///   渡さない場合は、フォーカスを受けた年を囲む [`crate::scroll_area::ScrollArea`] の表示範囲に収める
 ///
 /// 支援技術には role `grid` として公開され、行は role `row`、年は role `gridcell` で、
