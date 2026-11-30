@@ -390,7 +390,9 @@ impl<T: PartialEq + 'static> RenderOnce for Select<T> {
             window_margin: listbox.window_margin,
             paint_margin: margin,
             popup,
-            open_target: target(open_focus).map(&focus_target),
+            open_target: target(open_focus)
+                .map(&focus_target)
+                .map(|(focus_handle, bounds)| (focus_handle, Some(bounds))),
         };
         let value = selected_ix.map(|ix| labels[ix].clone());
         self.inner

@@ -18,8 +18,11 @@ pub(crate) const PRIORITY: usize = tooltip::PRIORITY - 1;
 
 pub(crate) type ExpandedChangeHandler = Rc<dyn Fn(&bool, &mut Window, &mut App)>;
 
+/// 最後に描いたときの範囲
+pub(crate) type SharedBounds = Rc<Cell<Bounds<Pixels>>>;
+
 /// 項目のフォーカスと、最後に描いたときの範囲
-pub(crate) type FocusTarget = (FocusHandle, Rc<Cell<Bounds<Pixels>>>);
+pub(crate) type FocusTarget = (FocusHandle, SharedBounds);
 
 /// 開いたときにフォーカスを移す項目
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -143,8 +146,9 @@ pub(crate) struct Anchor {
     pub(crate) paint_margin: Edges<Pixels>,
     /// [`container`] で作った、開いている間のポップアップ
     pub(crate) popup: Option<AnyElement>,
-    /// 開いたときにフォーカスを移す項目。`None` ならポップアップにフォーカスを移す
-    pub(crate) open_target: Option<FocusTarget>,
+    /// 開いたときにフォーカスを移す項目と、見える位置までスクロールするための項目の範囲。
+    /// `None` ならポップアップにフォーカスを移す
+    pub(crate) open_target: Option<(FocusHandle, Option<SharedBounds>)>,
 }
 
 impl IntoElement for Anchor {
@@ -240,10 +244,7 @@ impl Element for Anchor {
             (state.popup_focus.clone(), state.scroll_handle.clone())
         };
         if self.expanded && !was_expanded {
-            let (focus_handle, bounds) = match self.open_target.take() {
-                Some((focus_handle, bounds)) => (focus_handle, Some(bounds)),
-                None => (popup_focus, None),
-            };
+            let (focus_handle, bounds) = self.open_target.take().unwrap_or((popup_focus, None));
             let margin = self.paint_margin;
             // 描画中のフォーカスの移動は再描画されないため、描き終えてから移す。項目の範囲も描き終えると決まる
             window.defer(cx, move |window, cx| {

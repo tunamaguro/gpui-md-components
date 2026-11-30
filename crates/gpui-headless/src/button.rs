@@ -29,6 +29,7 @@ pub struct Button {
     availability: Availability,
     tab_stop: bool,
     pub(crate) menu: Option<Menu>,
+    dialog_expanded: Option<bool>,
 }
 
 impl Button {
@@ -46,6 +47,7 @@ impl Button {
             availability: Availability::Enabled,
             tab_stop: true,
             menu: None,
+            dialog_expanded: None,
         }
     }
 
@@ -93,6 +95,15 @@ impl Button {
         self
     }
 
+    /// このボタンがダイアログ ([`crate::popover::Popover`] など) を開閉することと、
+    /// そのダイアログが開いているかを `expanded` で支援技術に公開する
+    ///
+    /// メニューを開くボタン ([`crate::menu::Menu::attach`]) には使わないこと。開くものの種類が食い違って公開される
+    pub fn dialog_trigger(mut self, expanded: bool) -> Self {
+        self.dialog_expanded = Some(expanded);
+        self
+    }
+
     /// `focus_handle` をこのボタンのフォーカスとして使う
     ///
     /// 呼び出し側から `focus_handle` でフォーカスの移動や判定ができる。
@@ -123,6 +134,7 @@ impl RenderOnce for Button {
         let disabled = self.availability.is_disabled();
         let on_click = self.on_click.filter(|_| !disabled);
         let has_menu = self.menu.is_some();
+        let dialog_expanded = self.dialog_expanded;
         let id = self.id;
         self.inner
             .role(accesskit::Role::Button)
@@ -156,6 +168,10 @@ impl RenderOnce for Button {
                 }
                 if has_menu {
                     node.set_has_popup(accesskit::HasPopup::Menu);
+                }
+                if let Some(expanded) = dialog_expanded {
+                    node.set_has_popup(accesskit::HasPopup::Dialog);
+                    node.set_expanded(expanded);
                 }
             })
     }
