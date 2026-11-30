@@ -23,7 +23,7 @@ use std::rc::Rc;
 use gpui::{
     App, ElementId, InteractiveElement, IntoElement, ParentElement, Refineable, RenderOnce,
     StatefulInteractiveElement, StyleRefinement, Styled, Window, accesskit, div,
-    prelude::FluentBuilder,
+    prelude::FluentBuilder, relative,
 };
 use gpui_headless::calendar::Date;
 use gpui_headless::range_calendar::{DateRange, RangeCalendar};
@@ -401,6 +401,32 @@ impl RenderOnce for DateRangePicker {
             }
         })
         .grid(move |date, grid| grid.aria_label(month_name(date)))
+        .week(move |week, row| {
+            // 範囲の帯は、日付の容器と同じ高さで、範囲の両端では日付の中央まで塗り、同じ月の次の週へ続く側は行の端まで、
+            // 月の最初と最後の日付では列の端まで塗る。列は等しい幅のため、位置は行の幅に対する割合だけで決まる。
+            // 日付のフォーカスリングは列の外にはみ出すため、帯は日付より先に行に描く
+            let band = week.band.map(|band| {
+                let column = |position: f32| relative(position / 7.);
+                let left = if band.from_start {
+                    band.first as f32 + 0.5
+                } else {
+                    band.first as f32
+                };
+                let right = if band.to_end {
+                    band.last as f32 + 0.5
+                } else {
+                    band.last as f32 + 1.
+                };
+                div()
+                    .absolute()
+                    .top((dp(CELL_SIZE) - dp(tokens::DATE_STATE_LAYER_HEIGHT)) / 2.)
+                    .left(column(left))
+                    .right(column(7. - right))
+                    .h(dp(tokens::DATE_STATE_LAYER_HEIGHT))
+                    .bg(band_color)
+            });
+            row.relative().children(band)
+        })
         .blank(|blank| blank.flex_1().min_w_0().h(dp(CELL_SIZE)))
         .day({
             let theme = theme.clone();
@@ -466,23 +492,8 @@ impl RenderOnce for DateRangePicker {
                     day.date.month(),
                     day.date.day()
                 );
-                // 範囲の帯は、日付の容器と同じ高さで、範囲の両端では日付の中央まで塗り、それ以外は列の幅いっぱいに塗る。
-                // 月の最初と最後の日付では列の端で止まる (Compose の `drawRangeBackground`)
-                let band = (day.in_range && !(day.start && day.end)).then(|| {
-                    div()
-                        .absolute()
-                        .top((dp(CELL_SIZE) - dp(tokens::DATE_STATE_LAYER_HEIGHT)) / 2.)
-                        .h(dp(tokens::DATE_STATE_LAYER_HEIGHT))
-                        .map(|band| match (day.start, day.end) {
-                            (true, _) => band.left_1_2().right_0(),
-                            (_, true) => band.left_0().right_1_2(),
-                            _ => band.left_0().right_0(),
-                        })
-                        .bg(band_color)
-                });
                 let mut cell =
                     cell.group(group.clone())
-                        .relative()
                         .flex()
                         .flex_1()
                         .min_w_0()
@@ -490,7 +501,6 @@ impl RenderOnce for DateRangePicker {
                         .justify_center()
                         .h(dp(CELL_SIZE))
                         .aria_label(label.join(", "))
-                        .children(band)
                         .child(
                             div()
                                 .relative()
