@@ -9,8 +9,8 @@ use gpui::{
     InspectorElementId, InteractiveElement, Interactivity, IntoElement, KeyBinding, LayoutId,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, ParentElement, Pixels,
     Point, RenderOnce, ShapedLine, SharedString, Stateful, StatefulInteractiveElement, Style,
-    StyleRefinement, Styled, Task, TextAlign, UTF16Selection, UnderlineStyle, Window, accesskit,
-    actions, div, fill, point, prelude::FluentBuilder, px, relative, size,
+    StyleRefinement, Styled, Subscription, Task, TextAlign, UTF16Selection, UnderlineStyle, Window,
+    accesskit, actions, div, fill, point, prelude::FluentBuilder, px, relative, size,
 };
 
 use crate::{Availability, InteractionSource, accessibility::A11yInfoExt};
@@ -429,10 +429,19 @@ impl RenderOnce for TextField {
         let caret_visible = {
             let now = cx.background_executor().now();
             let blink =
-                window.use_keyed_state((self.id.clone(), "caret-blink"), cx, |_, _| CaretBlink {
-                    epoch: now,
-                    snapshot: None,
-                    timer: None,
+                window.use_keyed_state((self.id.clone(), "caret-blink"), cx, |window, cx| {
+                    CaretBlink {
+                        epoch: now,
+                        snapshot: None,
+                        timer: None,
+                        _activation: cx.observe_window_activation(
+                            window,
+                            |blink: &mut CaretBlink, _, cx| {
+                                blink.snapshot = None;
+                                cx.notify();
+                            },
+                        ),
+                    }
                 });
             let active = window.is_window_active();
             let snapshot = (model.text.clone(), model.selection.clone(), focused, active);
@@ -441,6 +450,7 @@ impl RenderOnce for TextField {
                 if blink.snapshot.as_ref() != Some(&snapshot) {
                     blink.snapshot = Some(snapshot);
                     blink.epoch = now;
+                    blink.timer = None;
                 }
                 let elapsed = now.saturating_duration_since(blink.epoch);
                 // 点滅させない設定のとき、カーソルを描かないとき、最後の操作から時間が経ったときは点滅させない
@@ -458,12 +468,26 @@ impl RenderOnce for TextField {
                 let phase = elapsed.as_nanos() / interval;
                 let remaining =
                     Duration::from_nanos((interval - elapsed.as_nanos() % interval) as u64);
-                // 前の描画で予約した処理は捨て、次に表示を切り替える時刻に描き直す。
+                // 次に表示を切り替える時刻に描き直す。同じ段階の間に描き直しても予約は保つ
+                // (Web では Task を捨てても登録済みの setTimeout が発火する)。
                 // keyed state への通知は、その状態を使ったビューだけを描き直す
-                blink.timer = Some(cx.spawn(async move |this, cx| {
-                    cx.background_executor().timer(remaining).await;
-                    this.update(cx, |_, cx| cx.notify()).ok();
-                }));
+                if blink
+                    .timer
+                    .as_ref()
+                    .is_none_or(|(timer_phase, _)| *timer_phase != phase)
+                {
+                    let task = cx.spawn(async move |this, cx| {
+                        cx.background_executor().timer(remaining).await;
+                        // タイマーは切り替えの時刻より少し早く発火することがある (Web の setTimeout は ms 未満を
+                        // 切り捨てる)。同じ段階のまま描いても予約し直せるよう、通知の前に予約を外す
+                        this.update(cx, |blink: &mut CaretBlink, cx| {
+                            blink.timer = None;
+                            cx.notify();
+                        })
+                        .ok();
+                    });
+                    blink.timer = Some((phase, task));
+                }
                 phase.is_multiple_of(2)
             })
         };
@@ -1064,8 +1088,10 @@ struct CaretBlink {
     epoch: web_time::Instant,
     /// 点滅を始めたときの文字列・選択・フォーカス・ウィンドウが前面にあるか。変わったら点滅を始め直す
     snapshot: Option<(String, Range<usize>, bool, bool)>,
-    /// 次に表示を切り替える時刻に描き直す処理
-    timer: Option<Task<()>>,
+    /// 次に表示を切り替える時刻に描き直す処理と、その時刻までの表示の段階 (点滅を始めてから何回切り替えたか)
+    timer: Option<(u128, Task<()>)>,
+    /// ウィンドウが前面にあるかの変化を受け取る購読。前面に無い間に描かれなくても、変化を点滅に反映する
+    _activation: Subscription,
 }
 
 /// 描画をまたいで保つ、編集の状態
@@ -2770,6 +2796,25 @@ mod tests {
         cx.executor().advance_clock(CARET_BLINK_INTERVAL);
         cx.run_until_parked();
         assert!(caret_shown(cx));
+    }
+
+    #[gpui::test]
+    fn ウィンドウが前面を離れて戻ると点滅を始め直す(cx: &mut TestAppContext) {
+        let (_, cx) = setup(cx, "");
+        focus(cx);
+        let caret_shown = |cx: &mut VisualTestContext| !filled(cx, CARET_COLOR()).is_empty();
+        cx.executor().advance_clock(CARET_BLINK_TIMEOUT);
+        cx.run_until_parked();
+        assert!(caret_shown(cx));
+        cx.deactivate_window();
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        cx.executor().advance_clock(CARET_BLINK_INTERVAL);
+        cx.run_until_parked();
+        assert!(
+            !caret_shown(cx),
+            "前面に戻った後、半周期が経つとカーソルを隠すこと"
+        );
     }
 
     #[gpui::test]

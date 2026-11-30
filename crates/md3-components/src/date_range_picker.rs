@@ -107,6 +107,7 @@ pub struct DateRangePicker {
     display_mode: DatePickerDisplayMode,
     on_display_mode_change: Option<ModeChangeHandler>,
     style: StyleRefinement,
+    caret_blink: bool,
     theme: Option<SharedTheme>,
 }
 
@@ -126,6 +127,7 @@ impl DateRangePicker {
             display_mode: DatePickerDisplayMode::default(),
             on_display_mode_change: None,
             style: StyleRefinement::default(),
+            caret_blink: true,
             theme: None,
         }
     }
@@ -148,6 +150,15 @@ impl DateRangePicker {
     /// `enabled` が `false` を返す日付を選べなくする。既定では [`DateRangePicker::year_range`] の中のすべての日付を選べる
     pub fn enabled(mut self, enabled: impl Fn(&Date) -> bool + 'static) -> Self {
         self.enabled = Some(Rc::new(enabled));
+        self
+    }
+
+    /// `blink` が true なら入力欄のカーソルを点滅させる。既定では true
+    ///
+    /// 点滅の仕方は [`gpui_headless::text_field::TextField::caret_blink`] と同じ。
+    /// OS のカーソルの点滅の設定を反映するには、その設定を `blink` に渡す
+    pub fn caret_blink(mut self, blink: bool) -> Self {
+        self.caret_blink = blink;
         self
     }
 
@@ -325,6 +336,7 @@ impl RenderOnce for DateRangePicker {
                 autofocus: !end,
                 trailing: None,
                 bottom_padding: true,
+                caret_blink: self.caret_blink,
                 theme: theme.clone(),
             };
             date_input_field(field, window, cx).flex_1().min_w_0()
