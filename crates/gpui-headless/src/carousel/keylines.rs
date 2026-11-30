@@ -763,6 +763,18 @@ impl Strategy {
         }
     }
 
+    /// `default`・`available_space`・`item_spacing` から作った段階か。前後の余白は比べない
+    pub(crate) fn is_built_from(
+        &self,
+        default: &KeylineList,
+        available_space: f32,
+        item_spacing: f32,
+    ) -> bool {
+        self.default == *default
+            && self.available_space == available_space
+            && self.item_spacing == item_spacing
+    }
+
     /// キーラインがあり、項目の大きさが 0 でないか
     pub(crate) fn is_valid(&self) -> bool {
         !self.default.0.is_empty() && self.available_space != 0.0 && self.item_size() != 0.0
@@ -1072,6 +1084,17 @@ mod tests {
 
     fn sizes(list: &KeylineList) -> Vec<f32> {
         list.keylines().iter().map(|k| k.size).collect()
+    }
+
+    #[test]
+    fn 段階はキーライン_幅_間隔が同じときだけ同じ入力から作ったとみなす() {
+        let keylines = multi_browse(360.0, 186.0, 8.0, 10, 40.0, 56.0);
+        let strategy = Strategy::new(keylines.clone(), 360.0, 8.0, 0.0, 0.0);
+        assert!(strategy.is_built_from(&keylines, 360.0, 8.0));
+        assert!(!strategy.is_built_from(&keylines, 361.0, 8.0));
+        assert!(!strategy.is_built_from(&keylines, 360.0, 4.0));
+        let other = multi_browse(360.0, 150.0, 8.0, 10, 40.0, 56.0);
+        assert!(!strategy.is_built_from(&other, 360.0, 8.0));
     }
 
     #[test]

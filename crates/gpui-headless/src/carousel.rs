@@ -14,7 +14,6 @@ use gpui::{
     relative, size,
 };
 
-use crate::accessibility::A11yInfoExt;
 use keylines::{KeylineList, Strategy};
 
 type KeylinesFn = dyn Fn(f32, f32) -> KeylineList;
@@ -58,7 +57,7 @@ pub struct CarouselItem {
 /// 項目の大きさと位置を決めた結果
 #[derive(Clone)]
 struct Layout {
-    strategy: Strategy,
+    strategy: Rc<Strategy>,
     count: usize,
 }
 
@@ -383,6 +382,7 @@ impl RenderOnce for Carousel {
             }
         };
 
+        let count = self.item_count;
         let track = Track {
             state: state.clone(),
             offset: target,
@@ -414,6 +414,8 @@ impl RenderOnce for Carousel {
             .on_scroll(on_scroll)
             .overflow_hidden()
             .child(track)
+            // 固定版の AccessKit は、項目の総数を祖先 (カルーセル) のノードから探す
+            .aria_size_of_set(count)
     }
 }
 
@@ -475,7 +477,16 @@ impl Element for Track {
     ) -> Self::PrepaintState {
         let width = f32::from(bounds.size.width);
         let spacing = f32::from(self.item_spacing);
-        let strategy = Strategy::new((self.keylines)(width, spacing), width, spacing, 0.0, 0.0);
+        let keylines = (self.keylines)(width, spacing);
+        // 段階を作るのは重いため、キーライン・幅・間隔が前の描画と同じなら前の段階を使う。前後の余白は常に 0
+        let strategy = self.state.update(cx, |state, _| {
+            state
+                .layout
+                .as_ref()
+                .map(|layout| layout.strategy.clone())
+                .filter(|strategy| strategy.is_built_from(&keylines, width, spacing))
+                .unwrap_or_else(|| Rc::new(Strategy::new(keylines, width, spacing, 0.0, 0.0)))
+        });
         if !strategy.is_valid() || self.item_count == 0 {
             self.state.update(cx, |state, _| state.layout = None);
             return Vec::new();
@@ -539,7 +550,7 @@ impl Element for Track {
                     active: index == active,
                     focus_visible: index == active && self.focus_visible,
                 };
-                let mut element = self.render_item(info, window, cx);
+                let mut element = self.render_item(info, window, cx).into_any_element();
                 let available = size(
                     AvailableSpace::Definite(px(item_width)),
                     AvailableSpace::Definite(bounds.size.height),
@@ -578,9 +589,8 @@ impl Element for Track {
 }
 
 impl Track {
-    fn render_item(&self, info: CarouselItem, window: &mut Window, cx: &mut App) -> AnyElement {
+    fn render_item(&self, info: CarouselItem, window: &mut Window, cx: &mut App) -> impl Element {
         let index = info.index;
-        let count = self.item_count;
         let state = self.state.clone();
         let focus = self.focus.clone();
         let element = div()
@@ -619,11 +629,8 @@ impl Track {
             None => element,
         };
         element
-            .a11y_info(move |node: &mut accesskit::Node| {
-                node.set_position_in_set(index + 1);
-                node.set_size_of_set(count);
-            })
-            .into_any_element()
+            // AccessKit は位置を 0 始まりで受け取る
+            .aria_position_in_set(index)
     }
 }
 
@@ -632,7 +639,8 @@ mod tests {
     use std::{cell::RefCell, collections::BTreeMap};
 
     use gpui::{
-        Context, Modifiers, Render, ScrollDelta, TestAppContext, VisualTestContext, canvas,
+        AppContext as _, Context, Modifiers, Render, ScrollDelta, TestAppContext,
+        VisualTestContext, canvas,
     };
 
     use super::*;
@@ -851,7 +859,7 @@ mod tests {
             0.0,
         );
         let layout = Layout {
-            strategy,
+            strategy: Rc::new(strategy),
             count: 10,
         };
         // 項目 1 へ動いている途中の 95 から 60 進めると、項目 1 の止まる位置より手前でも先へ進める
@@ -876,7 +884,7 @@ mod tests {
             0.0,
         );
         let layout = Layout {
-            strategy,
+            strategy: Rc::new(strategy),
             count: 10,
         };
         assert_eq!(layout.snap_offset(7), layout.snap_offset(8));
@@ -1021,5 +1029,73 @@ mod tests {
             .read_with(cx, |view, _| view.node.borrow().clone())
             .expect("描画済みであること");
         assert_eq!(node.role(), accesskit::Role::Group);
+        assert_eq!(
+            node.size_of_set(),
+            Some(10),
+            "項目の総数はカルーセルのノードに書くこと"
+        );
+    }
+
+    /// 項目 `index` (10 個のうち) の要素が支援技術に書き出すノード
+    fn item_node(cx: &mut TestAppContext, index: usize, on_click: bool) -> accesskit::Node {
+        let window = cx.add_empty_window();
+        window.update(|window, cx| {
+            let focus = cx.focus_handle();
+            let state = cx.new(|_| State {
+                focus: focus.clone(),
+                target: 0.0,
+                animate: false,
+                presented: 0.0,
+                snapped: Some(0),
+                active: 0,
+                layout: None,
+                gesture_start: None,
+                settle: None,
+            });
+            let on_click: Option<Rc<ClickFn>> = on_click.then(|| {
+                let handler: Rc<ClickFn> = Rc::new(|_, _, _| {});
+                handler
+            });
+            let track = Track {
+                state,
+                offset: 0.0,
+                item_count: 10,
+                item_spacing: px(8.),
+                keylines: Rc::new(|_, _| KeylineList::default()),
+                item: None,
+                on_click,
+                focus,
+                focus_visible: false,
+            };
+            let info = CarouselItem {
+                index,
+                size: size(px(100.), px(200.)),
+                min_size: px(40.),
+                max_size: px(186.),
+                active: false,
+                focus_visible: false,
+            };
+            let element = track.render_item(info, window, cx);
+            let mut node = accesskit::Node::new(element.a11y_role().expect("role を持つこと"));
+            element.write_a11y_info(&mut node);
+            node
+        })
+    }
+
+    #[gpui::test]
+    fn 項目は位置と支援技術からの操作を公開する(cx: &mut TestAppContext) {
+        let node = item_node(cx, 2, true);
+        assert_eq!(node.role(), accesskit::Role::Group);
+        // AccessKit は 0 始まりの位置を受け取り、プラットフォームへ渡すときに 1 を足す
+        assert_eq!(node.position_in_set(), Some(2));
+        assert!(node.supports_action(accesskit::Action::Focus));
+        assert!(node.supports_action(accesskit::Action::Click));
+        let node = item_node(cx, 0, false);
+        assert_eq!(node.position_in_set(), Some(0));
+        assert!(node.supports_action(accesskit::Action::Focus));
+        assert!(
+            !node.supports_action(accesskit::Action::Click),
+            "押したときのハンドラが無ければクリック操作を公開しないこと"
+        );
     }
 }
