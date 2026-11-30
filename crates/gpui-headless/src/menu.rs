@@ -300,6 +300,7 @@ impl Menu {
             trigger_focus: trigger_focus.clone(),
             window_margin: self.window_margin,
             paint_margin: self.paint_margin,
+            above_gap: None,
             popup: menu,
             open_target: edge(open_focus == OpenFocus::Last)
                 .map(|(focus_handle, bounds)| (focus_handle, Some(bounds))),

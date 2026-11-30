@@ -389,6 +389,7 @@ impl<T: PartialEq + 'static> RenderOnce for Select<T> {
             trigger_focus: focus_handle.clone(),
             window_margin: listbox.window_margin,
             paint_margin: margin,
+            above_gap: None,
             popup,
             open_target: target(open_focus)
                 .map(&focus_target)

@@ -144,6 +144,8 @@ pub(crate) struct Anchor {
     pub(crate) trigger_focus: FocusHandle,
     pub(crate) window_margin: Size<Pixels>,
     pub(crate) paint_margin: Edges<Pixels>,
+    /// `Some` なら [`position_above`] にこの間隔を渡して置き、`None` なら [`position`] で置く
+    pub(crate) above_gap: Option<Pixels>,
     /// [`container`] で作った、開いている間のポップアップ
     pub(crate) popup: Option<AnyElement>,
     /// 開いたときにフォーカスを移す項目と、見える位置までスクロールするための項目の範囲。
@@ -206,15 +208,25 @@ impl Element for Anchor {
             cx,
         );
         let margin = self.paint_margin;
-        let origin = position(
-            bounds,
-            size(
-                popup_size.width - margin.left - margin.right,
-                popup_size.height - margin.top - margin.bottom,
-            ),
-            window.viewport_size(),
-            self.window_margin,
+        let content_size = size(
+            popup_size.width - margin.left - margin.right,
+            popup_size.height - margin.top - margin.bottom,
         );
+        let origin = match self.above_gap {
+            Some(gap) => position_above(
+                bounds,
+                content_size,
+                window.viewport_size(),
+                self.window_margin,
+                gap,
+            ),
+            None => position(
+                bounds,
+                content_size,
+                window.viewport_size(),
+                self.window_margin,
+            ),
+        };
         window.defer_draw(
             popup,
             point(origin.x - margin.left, origin.y - margin.top),
@@ -334,6 +346,43 @@ pub(crate) fn position(
     point(x, y)
 }
 
+/// `trigger` の範囲の要素に対し、大きさ `popup` のポップアップを、`gap` を空けて上に左右中央をそろえて置く左上の位置を返す
+///
+/// 上に余白の内側まで収まらなければ下に置く。左右と上下は余白の内側に寄せ、余白を除いた空きより大きければ中央に置く
+pub(crate) fn position_above(
+    trigger: Bounds<Pixels>,
+    popup: Size<Pixels>,
+    viewport: Size<Pixels>,
+    margin: Size<Pixels>,
+    gap: Pixels,
+) -> Point<Pixels> {
+    let fit = |start: Pixels, size: Pixels, space: Pixels, margin: Pixels| {
+        if size >= space - margin * 2. {
+            (space - size) / 2.
+        } else {
+            start.max(margin).min(space - margin - size)
+        }
+    };
+    let x = fit(
+        trigger.center().x - popup.width / 2.,
+        popup.width,
+        viewport.width,
+        margin.width,
+    );
+    let above = trigger.top() - gap - popup.height;
+    let y = fit(
+        if above >= margin.height {
+            above
+        } else {
+            trigger.bottom() + gap
+        },
+        popup.height,
+        viewport.height,
+        margin.height,
+    );
+    point(x, y)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -364,6 +413,32 @@ mod tests {
         for (trigger, (x, y)) in cases {
             assert_eq!(
                 position(trigger, popup, viewport, margin),
+                point(px(x), px(y)),
+                "{trigger:?}"
+            );
+        }
+    }
+
+    /// 500x400 のウィンドウ、左右と上下 8 の余白、間隔 4、100x84 のポップアップ
+    #[test]
+    fn 上に置く位置は左右中央をそろえ収まらなければ下に置く() {
+        let viewport = size(px(500.), px(400.));
+        let margin = size(px(8.), px(8.));
+        let popup = size(px(100.), px(84.));
+        let cases = [
+            // 上に間隔を空け、左右中央をそろえる
+            (bounds(200., 200., 40., 40.), (170., 112.)),
+            // 上に余白まで収まらなければ下に置く
+            (bounds(200., 60., 40., 40.), (170., 104.)),
+            // 左右は余白の内側に寄せる
+            (bounds(0., 200., 40., 40.), (8., 112.)),
+            (bounds(470., 200., 30., 40.), (392., 112.)),
+            // 下にも収まらなければ、下の余白の内側に寄せる
+            (bounds(200., 60., 40., 300.), (170., 308.)),
+        ];
+        for (trigger, (x, y)) in cases {
+            assert_eq!(
+                position_above(trigger, popup, viewport, margin, px(4.)),
                 point(px(x), px(y)),
                 "{trigger:?}"
             );

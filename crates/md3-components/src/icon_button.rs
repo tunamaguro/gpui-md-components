@@ -447,7 +447,6 @@ pub struct IconButton {
     #[cfg(feature = "menu")]
     menu: Option<Menu>,
     /// 開閉するダイアログが開いているか
-    #[cfg(feature = "date-picker")]
     dialog_expanded: Option<bool>,
     theme: Option<SharedTheme>,
 }
@@ -485,14 +484,12 @@ impl IconButton {
             tooltip: None,
             #[cfg(feature = "menu")]
             menu: None,
-            #[cfg(feature = "date-picker")]
             dialog_expanded: None,
             theme: None,
         }
     }
 
     /// このアイコンボタンがダイアログを開閉することと、そのダイアログが開いているかを `expanded` で支援技術に公開する
-    #[cfg(feature = "date-picker")]
     pub(crate) fn dialog_trigger(mut self, expanded: bool) -> Self {
         self.dialog_expanded = Some(expanded);
         self
@@ -717,7 +714,6 @@ impl RenderOnce for IconButton {
             .disabled(disabled)
             .aria_label(self.label.clone())
             .when_some(self.on_click, |this, on_click| this.on_click(on_click));
-        #[cfg(feature = "date-picker")]
         let button = match self.dialog_expanded {
             Some(expanded) => button.dialog_trigger(expanded),
             None => button,

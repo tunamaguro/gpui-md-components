@@ -4,15 +4,21 @@ use gpui::{
     Context, IntoElement, ParentElement as _, Refineable as _, Render, SharedString, Styled as _,
     Window, div, prelude::*,
 };
-use md3_components::{IconButton, IconButtonVariant, IconToggleButton, Tooltip, TooltipVariant};
+use md3_components::{
+    IconButton, IconButtonVariant, IconToggleButton, RichTooltip, Tooltip, TooltipVariant,
+};
 use md3_theme::md3_color::ColorRole;
 use md3_theme::md3_tokens::typography::TypeScale;
 use md3_theme::{Theme, ThemeExt as _};
 
-/// ツールチップを付けたアイコンボタンを並べるページ。toggle の状態を持つ
+/// ツールチップを付けたアイコンボタンを並べるページ。toggle の状態と、アクションを持つツールチップの状態を持つ
 #[derive(Default)]
 pub struct TooltipPage {
     favorite: bool,
+    /// アクションを持つツールチップが開いているか
+    backup_expanded: bool,
+    /// アクションが押された回数
+    backups: usize,
 }
 
 impl Render for TooltipPage {
@@ -95,6 +101,39 @@ impl Render for TooltipPage {
                                 .variant(TooltipVariant::Rich { title: None }),
                         ),
                     ),
+            )
+            .child(label(&theme, "rich-action", "Rich with action"))
+            .child(
+                row()
+                    .child(
+                        RichTooltip::new(
+                            "backup",
+                            self.backup_expanded,
+                            "About backup",
+                            "Your photos are backed up when connected to Wi-Fi. \
+                             Back up now to save recent photos over mobile data.",
+                        )
+                        .title("Backup")
+                        .action(
+                            "Back up now",
+                            cx.listener(|this, _: &gpui::ClickEvent, _, cx| {
+                                this.backups += 1;
+                                this.backup_expanded = false;
+                                cx.notify();
+                            }),
+                        )
+                        .on_expanded_change(cx.listener(
+                            |this, expanded: &bool, _, cx| {
+                                this.backup_expanded = *expanded;
+                                cx.notify();
+                            },
+                        )),
+                    )
+                    .child(label(
+                        &theme,
+                        "backups",
+                        format!("Backed up {} times", self.backups),
+                    )),
             )
     }
 }

@@ -33,3 +33,7 @@ pub const HEIGHT_TO_SUBHEAD_FIRST_LINE: Dp = Dp(28.0);
 pub const HEIGHT_FROM_SUBHEAD_TO_TEXT_FIRST_LINE: Dp = Dp(24.0);
 /// Rich で見出しを持つときの、本文の下の余白。`TextBottomPadding`
 pub const TEXT_BOTTOM_PADDING: Dp = Dp(16.0);
+/// Rich のアクションの行の最小の高さ。`ActionLabelMinHeight`
+pub const ACTION_LABEL_MIN_HEIGHT: Dp = Dp(36.0);
+/// Rich のアクションの行の下の余白。`ActionLabelBottomPadding`
+pub const ACTION_LABEL_BOTTOM_PADDING: Dp = Dp(8.0);
