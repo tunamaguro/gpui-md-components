@@ -153,14 +153,17 @@ impl<T: PartialEq + 'static> RenderOnce for Listbox<T> {
                     return;
                 };
                 let modifiers = event.keystroke.modifiers;
-                // 入力される文字が無いキー (key_char が無い) でも、キーの名前が 1 文字なら、その文字を打ったものとする。
-                // gpui の Web 版は ASCII 以外の文字 (é など) を key_char に入れず、key にだけ入れるため
+                // Web 版では、入力される文字が無いキー (key_char が無い) でも、キーの名前が 1 文字なら、その文字を打ったものとする。
+                // gpui の Web 版は ASCII 以外の文字 (é など) を key_char に入れず、key にだけ入れるため。
+                // デスクトップ版では、合成の途中のキー (Compose の後の ' など) も key_char 無しで届くため使わない
                 let key = &event.keystroke.key;
                 let typed = event
                     .keystroke
                     .key_char
                     .as_ref()
-                    .or_else(|| (key.chars().count() == 1).then_some(key))
+                    .or_else(|| {
+                        (cfg!(target_family = "wasm") && key.chars().count() == 1).then_some(key)
+                    })
                     .filter(|_| !(modifiers.control || modifiers.alt || modifiers.platform))
                     .filter(|text| {
                         !text.trim().is_empty() && text.chars().all(|c| !c.is_control())
@@ -742,6 +745,7 @@ mod tests {
     }
 
     /// gpui の Web 版は ASCII 以外の文字を key_char に入れず、key にだけ入れる
+    #[cfg(target_family = "wasm")]
     #[gpui::test]
     fn 入力される文字が無いキーでもキーの名前の_1_文字で探す(
         cx: &mut TestAppContext,
