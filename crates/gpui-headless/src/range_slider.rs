@@ -132,7 +132,8 @@ impl RangeSlider {
     /// 段階があるとき、範囲の両端以外の段階の値を、[`RangeSlider::track_inset`] の内側の範囲の左右から
     /// さらに `inset` だけ内側の範囲に等間隔に置く。既定は 0
     ///
-    /// 押した位置に近いつまみと値は、この位置で求める
+    /// 押した位置に近いつまみと値は、この位置で求める。動かすつまみの値は、範囲の両端の値もこの内側の範囲の端にあるものとして比べ、
+    /// 相手のつまみの値はそのつまみの位置で比べる
     pub fn step_inset(mut self, inset: Pixels) -> Self {
         self.step_inset = inset;
         self

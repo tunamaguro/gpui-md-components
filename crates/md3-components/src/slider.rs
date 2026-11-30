@@ -657,12 +657,9 @@ fn track(
             };
             let value_gap = if centered { value_gap } else { end_gap };
             let has_start_indicator = centered || value_start.is_some();
-            // 最小の値にあるつまみは左端に描くため、最初の目盛りを残すと、目盛りを押したときに選ぶ値と見た目が食い違う。
-            // headless の Slider はつまみのある端の値をつまみの位置で比べるため、最初の目盛りを描かない
-            let thumb_at_start = !centered && value_start.is_none() && fraction == 0.0;
-            for index in (0..=steps).filter(|&index| {
-                steps > 0 && !((has_start_indicator || thumb_at_start) && index == 0)
-            }) {
+            for index in
+                (0..=steps).filter(|&index| steps > 0 && !(has_start_indicator && index == 0))
+            {
                 let x = corner + (width - corner * 2.0) * (index as f32 / (steps + 1) as f32);
                 if (x - value_end).abs() <= value_gap
                     || (centered && (x - center).abs() <= center_gap)
