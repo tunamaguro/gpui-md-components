@@ -19,9 +19,9 @@ use std::rc::Rc;
 
 use gpui::{
     AnimationExt, AnyElement, App, ElementId, FocusHandle, Hsla, InteractiveElement, Interactivity,
-    IntoElement, ParentElement, Pixels, Refineable, RenderOnce, ScrollHandle, SharedString,
-    SpringAnimation, StatefulInteractiveElement, StyleRefinement, Styled, Window, canvas, div,
-    point, prelude::FluentBuilder, px, relative, size, svg,
+    IntoElement, MouseButton, ParentElement, Pixels, Refineable, RenderOnce, ScrollHandle,
+    SharedString, SpringAnimation, StatefulInteractiveElement, StyleRefinement, Styled, Window,
+    canvas, div, point, prelude::FluentBuilder, px, relative, size, svg,
 };
 use gpui_headless::tabs::{Tab as HeadlessTab, TabList, TabPanel as HeadlessTabPanel};
 
@@ -59,7 +59,7 @@ pub enum TabRowLayout {
     /// 並びの幅に収まらなければ横方向のスクロールの入力でスクロールし、縦方向のスクロールの入力では動かない。最初の表示と選ばれたタブが変わったときに、
     /// そのタブをできるだけ並びの中央に置くよう、DefaultSpatial のバネでスクロールする (モーション低減の設定ではすぐに移る)。
     /// 動いている間にスクロールの入力などで位置が変わると、その動きを止める。選択を変えずにタブや並びの幅が変わったときは、すぐに中央へ寄せ直す。
-    /// キーボードの操作でフォーカスが別のタブに移ると、そのタブが見えるようすぐにスクロールする。
+    /// タブの押下以外でフォーカスが別のタブに移ると、そのタブが見えるようすぐにスクロールする。
     /// ただし、選択が変わると同時にそのタブへフォーカスが移ったときは、中央へ寄せる動きだけで見せる
     Scrollable,
 }
@@ -209,8 +209,9 @@ impl<T: PartialEq + 'static> RenderOnce for TabRow<T> {
         let edge = dp(supplement::tabs::SCROLLABLE_TAB_ROW_EDGE_PADDING);
         // スクロールする並びのスクロールの位置、最後に中央へ寄せたタブとそのときのタブの位置・幅、並びの幅、内容の幅、
         // 最後に見えるようにしたフォーカスのあるタブ、前の描画で並べたタブの数、
-        // 中央へ寄せる動き (何回目か、始まりと目標のスクロールの量) と、その動きで最後に設定したスクロールの量
-        let (scroll, centered, revealed, laid_out, centering, applied) = window
+        // 中央へ寄せる動き (何回目か、始まりと目標のスクロールの量) と、その動きで最後に設定したスクロールの量、
+        // 前の描画の後にタブが押されたか
+        let (scroll, centered, revealed, laid_out, centering, applied, pressed) = window
             .with_element_namespace(self.id.clone(), |window| {
                 (
                     window
@@ -229,8 +230,14 @@ impl<T: PartialEq + 'static> RenderOnce for TabRow<T> {
                         })
                         .read(cx)
                         .clone(),
+                    window
+                        .use_keyed_state("pressed", cx, |_, _| Rc::new(Cell::new(false)))
+                        .read(cx)
+                        .clone(),
                 )
             });
+        // 押下で移ったフォーカスは見せる動きの対象にしないため、この描画までに押されたかを読んで戻す
+        let focused_by_press = pressed.replace(false);
         // 前の描画でレイアウトしたタブの、内容の左端からの位置と幅。スクロールする箱の先頭の子は端の余白で、
         // タブは 2 番目の子から並ぶ。タブの数が変わった直後は、前の描画の子とタブが対応しないため使わない
         let laid_out_bounds = {
@@ -419,6 +426,10 @@ impl<T: PartialEq + 'static> RenderOnce for TabRow<T> {
                     });
 
                 let headless = HeadlessTab::new(tab.id, tab.value)
+                    .on_mouse_down(MouseButton::Left, {
+                        let pressed = pressed.clone();
+                        move |_, _, _| pressed.set(true)
+                    })
                     .track_focus(&focus_handle)
                     .aria_label(tab.label)
                     .group(GROUP)
@@ -505,7 +516,15 @@ impl<T: PartialEq + 'static> RenderOnce for TabRow<T> {
                         centered.update(cx, |centered, _| *centered = placement);
                         let offset = (left - (visible - width) / 2.0)
                             .clamp(px(0.), (total - visible).max(px(0.)));
-                        if previous == Some(index) {
+                        // 寄せる動きの途中 (最後に設定した量が目標に届かず、ほかの入力で位置が変わっていない間) は、
+                        // 今の位置から新しい目標へ動き直す
+                        let moving = (*centering.read(cx)).is_some_and(|(_, _, to)| {
+                            applied.get().is_some_and(|applied| {
+                                applied != to
+                                    && ((applied + scroll.offset().x) / px(1.)).abs() <= 0.5
+                            })
+                        });
+                        if previous == Some(index) && !moving {
                             scroll.set_offset(point(-offset, scroll.offset().y));
                         } else {
                             // 選択が変わったら、今のスクロールの位置から DefaultSpatial のバネで動かす (`animateScrollTo`)
@@ -532,7 +551,7 @@ impl<T: PartialEq + 'static> RenderOnce for TabRow<T> {
             // 押下で移ったフォーカスは見せず、選択の変化で寄せる動きに任せる (押下でフォーカスが移り、離すと選ぶため)。
             // フォーカスのあるタブを中央へ寄せ始めたときも、寄せる動きで見えるようにする
             if let Some(index) = focused_index
-                && window.last_input_was_keyboard()
+                && !focused_by_press
                 && !(centering_started && focused_index == selected_index)
             {
                 scroll.scroll_to_item(index + 1);
@@ -1377,6 +1396,17 @@ mod tests {
         );
         settle(cx);
         assert_eq!(indicator(cx), [(52., 90.)]);
+        // 押下の後にマウスを動かしてから、キーボードで画面外のタブへフォーカスを移すと見せる
+        cx.simulate_mouse_up(
+            point(px(350.), px(20.)),
+            gpui::MouseButton::Left,
+            Modifiers::none(),
+        );
+        cx.simulate_mouse_move(point(px(360.), px(20.)), None, Modifiers::none());
+        cx.simulate_keystrokes("end");
+        settle(cx);
+        // 末尾のタブが見えるまでスクロールし、先頭のタブのインジケーターは表示範囲の外に出る
+        assert_eq!(indicator(cx), []);
     }
 
     #[gpui::test]
