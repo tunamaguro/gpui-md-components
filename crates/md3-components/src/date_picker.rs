@@ -761,6 +761,8 @@ impl RenderOnce for DatePicker {
             })
             .read(cx)
             .clone();
+        // 年のフォーカスリングがセルの外へ張り出す幅
+        let ring_outset = dp(focus_ring::OUTWARD_OFFSET) + dp(focus_ring::WIDTH);
         let month_text = format!("{} {}", MONTH_NAMES[usize::from(month) - 1], year);
         let content_color = theme.color(ColorRole::OnSurfaceVariant);
         let menu_button = Button::new((self.id.clone(), "year-menu"))
@@ -782,15 +784,16 @@ impl RenderOnce for DatePicker {
             .on_click({
                 let year_mode = year_mode.clone();
                 let year_scroll = year_scroll.clone();
-                move |_, _, cx| {
+                move |_, window, cx| {
                     let opening = !*year_mode.read(cx);
                     if opening {
                         // 表示している年の 1 行上から見せる (Compose の `initialFirstVisibleItemIndex`)。
-                        // 行の位置はこの描画で決まるため、行の高さと間隔から求める
+                        // 行の位置はこの描画で決まるため、行の高さ・上下の余白・行の間隔から求める。
+                        // レイアウトはそれぞれの長さを別々にデバイスのピクセルへ丸めるため、同じように丸めてから足す
                         let row = (year - first_year) as usize / YEARS_IN_ROW;
-                        let pitch = dp(tokens::SELECTION_YEAR_CONTAINER_HEIGHT)
-                            + dp(YEARS_VERTICAL_PADDING);
-                        // 行は上下にリングの張り出しを含むが、その分だけ行の間隔を減らすため、行の間隔は同じ
+                        let pitch = window.pixel_snap(dp(tokens::SELECTION_YEAR_CONTAINER_HEIGHT))
+                            + window.pixel_snap(ring_outset) * 2.
+                            + window.pixel_snap(dp(YEARS_VERTICAL_PADDING) - ring_outset * 2.);
                         year_scroll.set_offset(gpui::point(
                             gpui::px(0.),
                             -pitch * row.saturating_sub(1) as f32,
@@ -876,8 +879,6 @@ impl RenderOnce for DatePicker {
         // 年の一覧。選んだ年の、表示している月と同じ月を表示して、日付の表示に戻す
         let mut year_font = theme.text_style(tokens::SELECTION_YEAR_LABEL_TEXT_FONT);
         year_font.color = None;
-        // 年のフォーカスリングがセルの外へ張り出す幅
-        let ring_outset = dp(focus_ring::OUTWARD_OFFSET) + dp(focus_ring::WIDTH);
         let years = YearGrid::new(
             (self.id.clone(), "years"),
             first_year..=last_year,
