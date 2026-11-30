@@ -43,7 +43,7 @@ use md3_theme::{SharedTheme, ThemeExt, dp, easing};
 /// 線の太さは大きさによらず 4dp。[`Styled`] で指定したスタイルはインジケーターの箱に付き、既定の大きさより優先する
 ///
 /// - 直線 ([`ProgressIndicatorVariant::Linear`]) の既定の大きさは 240×10dp で、高さは波の振れ幅を含む。
-///   波は高さから線の太さを引いた分だけ上下に振れる
+///   波の中心は高さの中央で、波は中心から上下に (高さ - 線の太さ) / 2 ずつ振れる
 /// - 円 ([`ProgressIndicatorVariant::Circular`]) の既定の大きさは 48×48dp で、幅と高さを同じにすること。
 ///   12 時の位置から時計回りに進み、波は線路の円から内側へ振れる。波の数は円周を 15dp で割って丸めた数 (5 以上)
 ///
@@ -255,7 +255,9 @@ impl RenderOnce for WavyProgressIndicator {
         let offset = if reduce_motion || amplitude == 0.0 {
             0.0
         } else {
-            (elapsed.as_secs_f32() / wavy::WAVE_PERIOD.as_secs_f32()).fract()
+            // 長く表示し続けても刻みが粗くならないよう、整数のナノ秒で周期の剰余を取ってから f32 にする
+            let period = wavy::WAVE_PERIOD.as_nanos();
+            (elapsed.as_nanos() % period) as f32 / period as f32
         };
         let frame = WaveFrame {
             fractions,
