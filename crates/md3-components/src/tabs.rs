@@ -1135,6 +1135,8 @@ mod tests {
         labels: &'static [&'static str],
         /// 選ぶよう求められたタブを選ぶか
         follow: bool,
+        /// スクロールしない並びにするか
+        fixed: bool,
     }
 
     impl Render for ScrollRowView {
@@ -1142,7 +1144,11 @@ mod tests {
             div().w(px(400.)).child(
                 TabRow::new("row", self.selected)
                     .variant(TabRowVariant::Secondary)
-                    .layout(TabRowLayout::Scrollable)
+                    .layout(if self.fixed {
+                        TabRowLayout::Fixed
+                    } else {
+                        TabRowLayout::Scrollable
+                    })
                     .aria_label("Tabs")
                     .on_change(cx.listener(|this, value: &usize, _, cx| {
                         if this.follow {
@@ -1203,6 +1209,7 @@ mod tests {
                 selected: Some(5),
                 labels: &SHORT,
                 follow: true,
+                fixed: false,
             },
             true,
         );
@@ -1235,6 +1242,7 @@ mod tests {
                 selected: Some(1),
                 labels: &SHORT,
                 follow: true,
+                fixed: false,
             }
         });
         assert_eq!(indicator(cx), [(52. + 90., 90.)]);
@@ -1252,6 +1260,7 @@ mod tests {
                 selected: Some(0),
                 labels: &SHORT,
                 follow: false,
+                fixed: false,
             },
             true,
         );
@@ -1303,6 +1312,7 @@ mod tests {
                 selected: Some(0),
                 labels: &LABELS,
                 follow: true,
+                fixed: false,
             },
             true,
         );
@@ -1347,6 +1357,7 @@ mod tests {
                 selected: Some(5),
                 labels: &SHORT,
                 follow: true,
+                fixed: false,
             },
             true,
         );
@@ -1360,9 +1371,11 @@ mod tests {
         });
         settle(cx);
         assert_eq!(indicator(cx), [(355., 90.)]);
-        for selected in [None, Some(5)] {
+        // スクロールしない並びで選択を外してから、スクロールする並びに戻して選び直す
+        for (selected, fixed) in [(None, true), (Some(5), false)] {
             view.update(cx, |view, cx| {
                 view.selected = selected;
+                view.fixed = fixed;
                 cx.notify();
             });
             settle(cx);
@@ -1392,6 +1405,7 @@ mod tests {
                 selected: Some(0),
                 labels: &SHORT,
                 follow: true,
+                fixed: false,
             },
             true,
         );
@@ -1420,6 +1434,7 @@ mod tests {
                 selected: Some(0),
                 labels: &SHORT,
                 follow: true,
+                fixed: false,
             },
             true,
         );
@@ -1481,6 +1496,7 @@ mod tests {
                 selected: Some(0),
                 labels: &SHORT,
                 follow: true,
+                fixed: false,
             },
             true,
         );
