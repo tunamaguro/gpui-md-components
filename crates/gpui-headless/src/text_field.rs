@@ -1763,6 +1763,7 @@ mod tests {
         /// 文字列の横の揃え
         align: TextAlign,
         error: Option<SharedString>,
+        caret_blink: bool,
     }
 
     impl Render for FieldView {
@@ -1799,6 +1800,7 @@ mod tests {
                 .availability(self.availability)
                 .placeholder("Your name")
                 .caret_color(CARET_COLOR())
+                .caret_blink(self.caret_blink)
                 .selection_color(SELECTION_COLOR())
                 .track_focus(&self.focus)
                 .aria_label("Name")
@@ -1866,6 +1868,7 @@ mod tests {
             edit_state: None,
             align: TextAlign::Left,
             error: None,
+            caret_blink: true,
         })
     }
 
@@ -2736,6 +2739,20 @@ mod tests {
         cx.executor().advance_clock(CARET_BLINK_INTERVAL);
         cx.run_until_parked();
         assert!(caret_shown(cx));
+    }
+
+    #[gpui::test]
+    fn caret_blink_に_false_を渡すとカーソルを点滅させない(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = setup(cx, "");
+        update(&view, cx, |view| view.caret_blink = false);
+        focus(cx);
+        for _ in 0..3 {
+            cx.executor().advance_clock(CARET_BLINK_INTERVAL);
+            cx.run_until_parked();
+            assert!(!filled(cx, CARET_COLOR()).is_empty());
+        }
     }
 
     #[gpui::test]
