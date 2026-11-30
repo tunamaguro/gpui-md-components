@@ -370,7 +370,8 @@ impl Look {
                 let this = this.when(focus_visible, |this| {
                     this.bg(state_layer(state::FOCUS_STATE_LAYER_OPACITY))
                 });
-                // gpui は group_hover を自身のスタイルの後に重ねるが、キー入力からマウスを動かすまでは当てない。hover とフォーカスのうち後に起きた方の層になる
+                // gpui は group_hover を自身のスタイルの後に重ねるが、キー入力の後はマウスを動かすまで当てない。
+                // hover 中に Tab でフォーカスするとフォーカスの層に、その後マウスを動かすと hover の層になる
                 this.group_hover(GROUP, |style| {
                     style.bg(state_layer(state::HOVER_STATE_LAYER_OPACITY))
                 })
@@ -1201,12 +1202,18 @@ mod tests {
     }
 
     #[gpui::test]
-    fn 状態レイヤーは_hover_とフォーカスのうち後に起きた方を描く(
+    fn 状態レイヤーは_tab_の後はフォーカスの層を_マウスを動かした後は_hover_の層を描く(
         cx: &mut TestAppContext,
     ) {
         let cx = add_view(cx, || {
-            IconButton::new("icon-button", md3_icons::ADD, "Add")
-                .variant(IconButtonVariant::Filled)
+            // 原点のマウスの位置で hover にならないよう、ボタンを原点から離す
+            div()
+                .pl(px(100.))
+                .pt(px(100.))
+                .child(
+                    IconButton::new("icon-button", md3_icons::ADD, "Add")
+                        .variant(IconButtonVariant::Filled),
+                )
                 .into_any_element()
         });
         // activate の後の最初のマウス移動で位置が原点に戻らないよう、先に済ませる
@@ -1227,22 +1234,37 @@ mod tests {
         };
         let hover = |cx: &mut VisualTestContext| painted(cx, state::HOVER_STATE_LAYER_OPACITY);
         let focus = |cx: &mut VisualTestContext| painted(cx, state::FOCUS_STATE_LAYER_OPACITY);
+        let ring = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                let color = cx.md3_theme().color(focus_ring::COLOR);
+                window
+                    .painted_quads()
+                    .iter()
+                    .any(|quad| quad.border_color == color && quad.border_widths.top.0 > 0.0)
+            })
+        };
         let move_to = |cx: &mut VisualTestContext, x: f32| {
-            cx.simulate_mouse_move(point(px(x), px(20.)), None, Modifiers::none());
+            cx.simulate_mouse_move(point(px(x), px(120.)), None, Modifiers::none());
             cx.run_until_parked();
         };
 
-        move_to(cx, 20.);
+        assert!(!hover(cx) && !focus(cx), "乗る前はどちらの層も描かないこと");
+        move_to(cx, 120.);
         assert!(hover(cx) && !focus(cx), "hover の層を描くこと");
         cx.simulate_keystrokes("tab");
         cx.run_until_parked();
         assert!(
-            focus(cx) && !hover(cx),
-            "hover の後にフォーカスするとフォーカスの層を描くこと"
+            focus(cx) && !hover(cx) && ring(cx),
+            "hover 中に Tab でフォーカスするとフォーカスの層を描くこと"
+        );
+        move_to(cx, 122.);
+        assert!(
+            hover(cx) && !focus(cx) && ring(cx),
+            "ボタンの中でマウスを動かすと hover の層に戻り、リングは描き続けること"
         );
         move_to(cx, 300.);
-        assert!(focus(cx), "ポインタが離れてもフォーカスの層を描くこと");
-        move_to(cx, 20.);
+        assert!(focus(cx), "ポインタが離れるとフォーカスの層を描くこと");
+        move_to(cx, 120.);
         assert!(
             hover(cx) && !focus(cx),
             "フォーカスの後に hover すると hover の層を描くこと"
