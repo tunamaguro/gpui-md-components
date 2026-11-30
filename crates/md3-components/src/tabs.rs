@@ -201,8 +201,8 @@ impl<T: PartialEq + 'static> RenderOnce for TabRow<T> {
             .filter(|_| !scrollable)
             .map(|width| width - dp(supplement::tabs::HORIZONTAL_TEXT_PADDING) * 2.0);
         let edge = dp(supplement::tabs::SCROLLABLE_TAB_ROW_EDGE_PADDING);
-        // スクロールする並びのスクロールの位置、最後に中央へ寄せたタブ、最後に見えるようにしたフォーカスのあるタブ、
-        // 前の描画で並べたタブの数
+        // スクロールする並びのスクロールの位置、最後に中央へ寄せたタブとそのときのタブの位置・幅、並びの幅、内容の幅、
+        // 最後に見えるようにしたフォーカスのあるタブ、前の描画で並べたタブの数
         let (scroll, centered, revealed, laid_out) =
             window.with_element_namespace(self.id.clone(), |window| {
                 (
@@ -210,7 +210,9 @@ impl<T: PartialEq + 'static> RenderOnce for TabRow<T> {
                         .use_keyed_state("scroll", cx, |_, _| ScrollHandle::new())
                         .read(cx)
                         .clone(),
-                    window.use_keyed_state("centered", cx, |_, _| None::<usize>),
+                    window.use_keyed_state("centered", cx, |_, _| {
+                        None::<(usize, Pixels, Pixels, Pixels, Pixels)>
+                    }),
                     window.use_keyed_state("revealed", cx, |_, _| None::<usize>),
                     window.use_keyed_state("laid-out", cx, |_, _| None::<usize>),
                 )
@@ -467,17 +469,24 @@ impl<T: PartialEq + 'static> RenderOnce for TabRow<T> {
             .bg(theme.color(container));
         outer.style().refine(&self.style);
         let selected_index = indicator.map(|(index, _)| index);
-        if scrollable && *centered.read(cx) != selected_index {
-            match &tab_bounds {
+        if selected_index.is_none() && centered.read(cx).is_some() {
+            // 選び直したときに中央へ寄せるよう、寄せたタブを忘れる。スクロールしない並びで外したときも忘れる
+            centered.update(cx, |centered, _| *centered = None);
+        }
+        if scrollable && let Some(index) = selected_index {
+            let visible = scroll.bounds().size.width;
+            match tab_bounds
+                .as_ref()
+                .and_then(|bounds| Some((bounds, *bounds.get(index)?)))
+            {
                 // 選ばれたタブを並びの中央に置くようスクロールする (`calculateTabOffset`)。
-                // 両端では中央まで寄せられないため、スクロールできる範囲に収める
-                Some(bounds) => {
-                    centered.update(cx, |centered, _| *centered = selected_index);
-                    if let Some(&(left, width)) = selected_index.and_then(|index| bounds.get(index))
-                    {
-                        let visible = scroll.bounds().size.width;
-                        let total =
-                            bounds.last().map_or(px(0.), |&(left, width)| left + width) + edge;
+                // 両端では中央まで寄せられないため、スクロールできる範囲に収める。
+                // 選択を変えずにタブの位置や幅、並びや内容の幅が変わったときも寄せ直す
+                Some((bounds, (left, width))) => {
+                    let total = bounds.last().map_or(px(0.), |&(left, width)| left + width) + edge;
+                    let placement = Some((index, left, width, visible, total));
+                    if *centered.read(cx) != placement {
+                        centered.update(cx, |centered, _| *centered = placement);
                         let offset = (left - (visible - width) / 2.0)
                             .clamp(px(0.), (total - visible).max(px(0.)));
                         scroll.set_offset(point(-offset, scroll.offset().y));
@@ -485,7 +494,7 @@ impl<T: PartialEq + 'static> RenderOnce for TabRow<T> {
                 }
                 // 位置を知るまでは、選ばれたタブが見えるようにだけスクロールする
                 None => {
-                    if let Some(index) = selected_index {
+                    if centered.read(cx).map(|(centered, ..)| centered) != Some(index) {
                         scroll.scroll_to_item(index + 1);
                     }
                 }
@@ -1122,22 +1131,28 @@ mod tests {
 
     /// 幅 400 の親に置いた、Secondary のスクロールする並び
     struct ScrollRowView {
-        selected: usize,
+        selected: Option<usize>,
         labels: &'static [&'static str],
         /// 選ぶよう求められたタブを選ぶか
         follow: bool,
+        /// スクロールしない並びにするか
+        fixed: bool,
     }
 
     impl Render for ScrollRowView {
         fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             div().w(px(400.)).child(
-                TabRow::new("row", Some(self.selected))
+                TabRow::new("row", self.selected)
                     .variant(TabRowVariant::Secondary)
-                    .layout(TabRowLayout::Scrollable)
+                    .layout(if self.fixed {
+                        TabRowLayout::Fixed
+                    } else {
+                        TabRowLayout::Scrollable
+                    })
                     .aria_label("Tabs")
                     .on_change(cx.listener(|this, value: &usize, _, cx| {
                         if this.follow {
-                            this.selected = *value;
+                            this.selected = Some(*value);
                             cx.notify();
                         }
                     }))
@@ -1166,9 +1181,10 @@ mod tests {
         (view, cx)
     }
 
-    /// 次のフレームを描く。タブを測る描画、測った位置でスクロールする描画、スクロールした位置で描く描画が続く
+    /// 次のフレームを描く。タブの位置を知らない描画ではタブを測り、次の描画で測った位置へスクロールして描く。
+    /// スクロールした位置は同じ描画に反映されるため、スクロールの位置を変えた後も 2 回で落ち着く
     fn settle(cx: &mut VisualTestContext) {
-        for _ in 0..3 {
+        for _ in 0..2 {
             cx.update(|window, cx| window.simulate_next_frame(cx));
             cx.run_until_parked();
         }
@@ -1190,9 +1206,10 @@ mod tests {
         let (view, cx) = add_scroll_row(
             cx,
             ScrollRowView {
-                selected: 5,
+                selected: Some(5),
                 labels: &SHORT,
                 follow: true,
+                fixed: false,
             },
             true,
         );
@@ -1206,7 +1223,7 @@ mod tests {
             (9, 52. + 810. - 604.),
         ] {
             view.update(cx, |view, cx| {
-                view.selected = selected;
+                view.selected = Some(selected);
                 cx.notify();
             });
             settle(cx);
@@ -1222,9 +1239,10 @@ mod tests {
         let (_, cx) = cx.add_window_view(|window, cx| {
             cx.init_md3_theme(window);
             ScrollRowView {
-                selected: 1,
+                selected: Some(1),
                 labels: &SHORT,
                 follow: true,
+                fixed: false,
             }
         });
         assert_eq!(indicator(cx), [(52. + 90., 90.)]);
@@ -1239,9 +1257,10 @@ mod tests {
         let (_, cx) = add_scroll_row(
             cx,
             ScrollRowView {
-                selected: 0,
+                selected: Some(0),
                 labels: &SHORT,
                 follow: false,
+                fixed: false,
             },
             true,
         );
@@ -1290,9 +1309,10 @@ mod tests {
         let (view, cx) = add_scroll_row(
             cx,
             ScrollRowView {
-                selected: 0,
+                selected: Some(0),
                 labels: &LABELS,
                 follow: true,
+                fixed: false,
             },
             true,
         );
@@ -1313,7 +1333,7 @@ mod tests {
         }
         assert_eq!(indicator(cx), [(52., 90.)]);
         view.update(cx, |view, cx| {
-            view.selected = 1;
+            view.selected = Some(1);
             cx.notify();
         });
         settle(cx);
@@ -1328,15 +1348,93 @@ mod tests {
     }
 
     #[gpui::test]
+    fn スクロールする並びは選択を外して同じタブを選び直すと中央に寄せる(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = add_scroll_row(
+            cx,
+            ScrollRowView {
+                selected: Some(5),
+                labels: &SHORT,
+                follow: true,
+                fixed: false,
+            },
+            true,
+        );
+        settle(cx);
+        assert_eq!(indicator(cx), [(155., 90.)]);
+        // 横の入力で中央からずらしてから、選択を外して選び直す
+        cx.simulate_event(gpui::ScrollEvent {
+            position: point(px(200.), px(20.)),
+            delta: gpui::ScrollDelta::Pixels(point(px(200.), px(0.))),
+            ..Default::default()
+        });
+        settle(cx);
+        assert_eq!(indicator(cx), [(355., 90.)]);
+        // スクロールしない並びで選択を外してから、スクロールする並びに戻して選び直す
+        for (selected, fixed) in [(None, true), (Some(5), false)] {
+            view.update(cx, |view, cx| {
+                view.selected = selected;
+                view.fixed = fixed;
+                cx.notify();
+            });
+            settle(cx);
+        }
+        assert_eq!(indicator(cx), [(155., 90.)], "選び直したタブを中央に置く");
+    }
+
+    #[gpui::test]
+    fn スクロールする並びは選択と同時に末尾のタブだけ広がっても中央に寄せる(
+        cx: &mut TestAppContext,
+    ) {
+        const WIDE_LAST: [&str; 10] = [
+            "T0",
+            "T1",
+            "T2",
+            "T3",
+            "T4",
+            "T5",
+            "T6",
+            "T7",
+            "T8",
+            "The last label that is much longer than the others",
+        ];
+        let (view, cx) = add_scroll_row(
+            cx,
+            ScrollRowView {
+                selected: Some(0),
+                labels: &SHORT,
+                follow: true,
+                fixed: false,
+            },
+            true,
+        );
+        settle(cx);
+        // 末尾が広がると、右から 2 番目のタブもスクロールできる範囲の端で止まらず中央に置ける
+        view.update(cx, |view, cx| {
+            view.labels = &WIDE_LAST;
+            view.selected = Some(8);
+            cx.notify();
+        });
+        settle(cx);
+        assert_eq!(
+            indicator(cx),
+            [(200. - 45., 90.)],
+            "選ばれたタブを並びの中央に置く"
+        );
+    }
+
+    #[gpui::test]
     fn スクロールする並びは横の入力だけでスクロールする(
         cx: &mut TestAppContext,
     ) {
         let (_, cx) = add_scroll_row(
             cx,
             ScrollRowView {
-                selected: 0,
+                selected: Some(0),
                 labels: &SHORT,
                 follow: true,
+                fixed: false,
             },
             true,
         );
@@ -1354,5 +1452,68 @@ mod tests {
         assert_eq!(indicator(cx), [(52., 90.)], "縦のホイールでは動かない");
         wheel(cx, -100., 0.);
         assert_eq!(indicator(cx), [(-48., 90.)], "横の入力で動く");
+        // 通常のマウスホイールは行の単位で届く
+        let lines = |cx: &mut VisualTestContext, x: f32, y: f32| {
+            cx.simulate_event(gpui::ScrollEvent {
+                position: point(px(200.), px(20.)),
+                delta: gpui::ScrollDelta::Lines(point(x, y)),
+                ..Default::default()
+            });
+            settle(cx);
+        };
+        lines(cx, 0., 3.);
+        assert_eq!(
+            indicator(cx),
+            [(-48., 90.)],
+            "行の単位の縦のホイールでは動かない"
+        );
+        lines(cx, 1., 0.);
+        let [(left, _)] = indicator(cx)[..] else {
+            panic!("インジケーターは 1 つ")
+        };
+        assert!(left > -48., "行の単位の横の入力で動く: {left}");
+    }
+
+    #[gpui::test]
+    fn スクロールする並びは選択と同時にタブの幅が変わっても新しい幅で中央に寄せる(
+        cx: &mut TestAppContext,
+    ) {
+        const LONG: [&str; 10] = [
+            "Label 0 that is long",
+            "Label 1 that is long",
+            "Label 2 that is long",
+            "Label 3 that is long",
+            "Label 4 that is long",
+            "Label 5 that is long",
+            "Label 6 that is long",
+            "Label 7 that is long",
+            "Label 8 that is long",
+            "Label 9 that is long",
+        ];
+        let (view, cx) = add_scroll_row(
+            cx,
+            ScrollRowView {
+                selected: Some(0),
+                labels: &SHORT,
+                follow: true,
+                fixed: false,
+            },
+            true,
+        );
+        settle(cx);
+        view.update(cx, |view, cx| {
+            view.labels = &LONG;
+            view.selected = Some(5);
+            cx.notify();
+        });
+        settle(cx);
+        let [(left, width)] = indicator(cx)[..] else {
+            panic!("インジケーターは 1 つ")
+        };
+        assert!(width > 90., "長いラベルのタブは最小の幅より広い: {width}");
+        assert!(
+            (left + width / 2. - 200.).abs() <= 1.,
+            "選ばれたタブを並びの中央に置く: {left}, {width}"
+        );
     }
 }
