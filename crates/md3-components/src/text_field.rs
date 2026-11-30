@@ -184,7 +184,10 @@ impl TextField {
 
     /// `error` なら、入力欄をエラーの色で表示する
     ///
-    /// エラーであることは支援技術に公開しない。理由は [`TextField::supporting_text`] で伝えること
+    /// a11y のノードを invalid にし、[`TextField::supporting_text`] の文を誤りの説明にする。
+    /// 補足の文が無いか空白だけなら Invalid input を説明にする (Compose の `defaultErrorSemantics`)。
+    /// 固定版の AccessKit はどの OS の支援技術にも invalid の状態を渡さず、説明だけが伝わるため、
+    /// エラーのときは何が誤っているか分かる文を補足の文に渡すこと
     pub fn error(mut self, error: bool) -> Self {
         self.error = error;
         self
@@ -273,7 +276,15 @@ impl RenderOnce for TextField {
         if let Some(placeholder) = &self.placeholder {
             input = input.placeholder(placeholder.clone());
         }
-        if let Some(text) = &self.supporting_text {
+        if self.error {
+            // 補足の文は誤りの説明に含まれるため、別の説明として重ねない
+            let message = self
+                .supporting_text
+                .clone()
+                .filter(|text| !text.trim().is_empty())
+                .unwrap_or("Invalid input".into());
+            input = input.error(Some(message));
+        } else if let Some(text) = &self.supporting_text {
             input = input.aria_description(text.clone());
         }
         if let Some(on_change) = self.on_change {
