@@ -13,6 +13,7 @@ Cargo.toml で固定している gpui (zed@37faef81) で確かめた内容。gpu
 - ポップアップの大きさを親の幅に縛らずに決めるには `AnyElement::layout_as_root(size(AvailableSpace::MaxContent, AvailableSpace::MaxContent), window, cx)` を使う
 - `defer_draw` は描く順を変えるだけで入力を遮らない。背後のボタンを押させないには `block_mouse_except_scroll()` を付ける
 - `defer_draw` で描いた要素は、a11y ツリーではウィンドウの直下に入る
+- `defer_draw` で遅れて描く要素の中の prepaint から、`window.request_animation_frame()` や `cx.refresh_windows()` で描き直しを求めても、次のフレームが描かれない。prepaint の後の状態に合わせて描き直すのではなく、描画時に直前の prepaint の値 (`ScrollHandle::max_offset` など) で判定する
 - `uniform_list` (項目を測る場合) と `list` (`ListSizingBehavior::Infer` など) は、1 フレームに同じ項目の `request_layout` を何度も呼ぶ。フレームごとに 1 回だけ進めたい状態は `paint` で更新する
 - `Element` を import していると `div().id(..)` が `Element::id` と曖昧になる (E0061)。`InteractiveElement::id(div(), ..)` と書く
 
@@ -33,6 +34,7 @@ Cargo.toml で固定している gpui (zed@37faef81) で確かめた内容。gpu
 - ホイールは、カーソルの下にある `overflow_y_scroll` の領域すべてに届く (伝播は止まらない)。内側だけ動かすには内側に `.on_scroll(|_, _, cx| cx.stop_propagation())` を付ける。`on_scroll_wheel` は deprecated
 - flex の列の中のスクロール領域は、`flex_1()` だけでは内容の高さまで伸びて動かないため `.min_h_0()` を足す。スクロールするページの flex の列に置いた、`overflow_hidden` で高さを固定した箱は 0 まで縮むため `flex_none()` を付ける
 - 書体を指定しない文字列は `.SystemUIFont` を探して起動時に panic する。`theme.text_style(TypeScale::...)` を refine する
+- `Pixels` の `PartialOrd` は `f32::total_cmp` で比べるため、`px(-0.) < px(0.)` が true になる。gpui はスクロールの位置を `-0px` に戻すことがあり、`offset.y < px(0.)` では、スクロールしていなくても「している」と判定する。`offset.y / px(1.) < 0.` のように f32 で比べる
 
 ## テスト (`#[gpui::test]`)
 
