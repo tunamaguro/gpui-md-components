@@ -256,7 +256,7 @@ type ValueChangeHandler = Box<dyn Fn(&BottomSheetValue, &mut Window, &mut App)>;
 ///   クリック・フォーカス中の Enter と Space・支援技術からのクリック操作で、[`StandardBottomSheet::on_value_change`] の
 ///   ハンドラに、もう一方の開き具合を渡す。ハンドラを設定しない場合、ドラッグハンドルは無効のボタンになる
 /// - 子の要素か内容の領域にフォーカスがあるまま一部だけにすると、フォーカスをドラッグハンドルへ移す。
-///   ドラッグハンドルが無ければ、Tab では到達しないシート自身へ移し、キーボードの操作の後ならシートにフォーカスリングを描く。
+///   ドラッグハンドルが無いか、ハンドラが無く無効なら、Tab では到達しないシート自身へ移し、キーボードの操作の後ならシートにフォーカスリングを描く。
 ///   変わった描画の後にフォーカスが別の要素へ移されていれば移さない
 /// - ドラッグハンドルも peek の内容も無いと、一部だけのときのシートは高さ 0 になり、移したフォーカスが見えない。
 ///   開く操作をシートの外に置き、一部だけにするよう状態を変えるときに、呼び出し側がフォーカスをその操作へ移すこと
@@ -387,8 +387,12 @@ impl RenderOnce for StandardBottomSheet {
         let drag_focus = self.drag_handle.as_ref().map(|_| {
             util::keyed_focus_handle(&(self.id.clone(), "drag-handle").into(), window, cx)
         });
-        // 一部だけにして子の要素が消えるとき、フォーカスを移す先
-        let trigger = drag_focus.clone().unwrap_or_else(|| sheet_focus.clone());
+        let interactive = self.on_value_change.is_some();
+        // 一部だけにして子の要素が消えるとき、フォーカスを移す先。無効のドラッグハンドルはフォーカスを受けないため、シートへ移す
+        let trigger = drag_focus
+            .clone()
+            .filter(|_| interactive)
+            .unwrap_or_else(|| sheet_focus.clone());
         let focus_ring = |rounded: bool| {
             div()
                 .absolute()
@@ -425,7 +429,7 @@ impl RenderOnce for StandardBottomSheet {
                 .track_focus(&focus)
                 .aria_label(label)
                 .aria_expanded(expanded)
-                .disabled(self.on_value_change.is_none())
+                .disabled(!interactive)
                 .when_some(self.on_value_change, |this, handler| {
                     this.on_click(move |_, window, cx| handler(&next, window, cx))
                 })
@@ -436,7 +440,7 @@ impl RenderOnce for StandardBottomSheet {
                 .py(dp(DRAG_HANDLE_VERTICAL_PADDING))
                 .relative()
                 .rounded_full()
-                .cursor_pointer()
+                .when(interactive, |this| this.cursor_pointer())
                 // 大きさを変えないよう、フォーカスリングは重ねて描く
                 .when(focus_visible, |this| this.child(focus_ring(true)))
                 .child(
@@ -762,6 +766,8 @@ mod tests {
         background_clicks: usize,
         /// ドラッグハンドルを置くか
         handle: bool,
+        /// 開き具合を変えるハンドラを設定するか
+        interactive: bool,
         /// 子の要素のボタンのフォーカス
         inner: FocusHandle,
     }
@@ -780,11 +786,15 @@ mod tests {
                 .child(
                     StandardBottomSheet::new("standard", self.value, "Details")
                         .when(self.handle, |this| this.drag_handle("Drag handle"))
-                        .on_value_change(cx.listener(|this, value: &BottomSheetValue, _, cx| {
-                            this.requested.push(*value);
-                            this.value = *value;
-                            cx.notify();
-                        }))
+                        .when(self.interactive, |this| {
+                            this.on_value_change(cx.listener(
+                                |this, value: &BottomSheetValue, _, cx| {
+                                    this.requested.push(*value);
+                                    this.value = *value;
+                                    cx.notify();
+                                },
+                            ))
+                        })
                         .peek(div().flex_none().h(px(self.peek)).bg(gpui::red()))
                         .child(div().flex_none().h(px(200.)).bg(gpui::blue()))
                         .child(
@@ -810,6 +820,7 @@ mod tests {
                 width: 600.,
                 background_clicks: 0,
                 handle: true,
+                interactive: true,
                 inner: cx.focus_handle(),
             }
         });
@@ -1040,6 +1051,48 @@ mod tests {
         });
         assert!(
             !rings.is_empty() && rings.iter().all(|ring| *ring == (400. - 50., 50.)),
+            "フォーカスリングをシートに描くこと: {rings:?}"
+        );
+    }
+
+    #[gpui::test]
+    fn ハンドラが無いと_子の要素にフォーカスがあるまま一部だけにしたとき無効のハンドルではなくシートへフォーカスを移す(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = open_standard(cx);
+        view.update(cx, |view, cx| {
+            view.interactive = false;
+            view.value = BottomSheetValue::Expanded;
+            cx.notify();
+        });
+        standard_frame(cx);
+        cx.update(|window, _| window.activate_window());
+        cx.simulate_keystrokes("tab");
+        standard_frame(cx);
+        let inner = view.read_with(cx, |view, _| view.inner.clone());
+        assert!(
+            cx.update(|window, _| inner.is_focused(window)),
+            "無効のハンドルを飛ばして子の要素のボタンにフォーカスすること"
+        );
+        set_value(&view, cx, BottomSheetValue::PartiallyExpanded);
+        let ring = cx.update(|_, cx| cx.md3_theme().color(focus_ring::COLOR));
+        let rings: Vec<(f32, f32)> = cx.update(|window, _| {
+            let scale = window.scale_factor();
+            window
+                .painted_quads()
+                .into_iter()
+                .filter(|quad| quad.border_color == ring)
+                .map(|quad| {
+                    (
+                        quad.bounds.origin.y.0 / scale,
+                        quad.bounds.size.height.0 / scale,
+                    )
+                })
+                .collect()
+        });
+        let height = 50. + HANDLE;
+        assert!(
+            !rings.is_empty() && rings.iter().all(|ring| *ring == (400. - height, height)),
             "フォーカスリングをシートに描くこと: {rings:?}"
         );
     }
