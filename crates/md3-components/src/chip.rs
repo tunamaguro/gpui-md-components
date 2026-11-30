@@ -174,7 +174,8 @@ where
                 .right(-outset)
                 .bottom(-outset)
                 .border(dp(focus_ring::WIDTH))
-                .border_color(theme.color(focus_ring::COLOR));
+                .border_color(theme.color(focus_ring::COLOR))
+                .child(crate::util::reveal_focus_ring());
             this.child(
                 Shaped::new(ring, theme.clone(), assist_chip::CONTAINER_SHAPE).outset(outset),
             )
@@ -904,7 +905,8 @@ impl RenderOnce for InputChip {
                             .size(trailing_size + ring_inset * 2.0)
                             .rounded_full()
                             .border(dp(focus_ring::WIDTH))
-                            .border_color(theme.color(focus_ring::COLOR)),
+                            .border_color(theme.color(focus_ring::COLOR))
+                            .child(crate::util::reveal_focus_ring()),
                     )
                 });
             // Material Web と同じく、ラベルとの間隔と末尾の余白までを押せる範囲にする。

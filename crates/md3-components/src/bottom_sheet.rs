@@ -198,7 +198,8 @@ impl RenderOnce for ModalBottomSheet {
                         .right_0()
                         .bottom_0()
                         .border(dp(focus_ring::WIDTH))
-                        .border_color(theme.color(focus_ring::COLOR)),
+                        .border_color(theme.color(focus_ring::COLOR))
+                        .child(crate::util::reveal_focus_ring()),
                 )
             });
         let mut dialog = dialog
@@ -403,6 +404,7 @@ impl RenderOnce for StandardBottomSheet {
                 .when(rounded, |this| this.rounded_full())
                 .border(dp(focus_ring::WIDTH))
                 .border_color(theme.color(focus_ring::COLOR))
+                .child(crate::util::reveal_focus_ring())
         };
         // 角丸は描画時の大きさで決まるため、背景と影は Shaped で包んだ層に描く
         let container = Shaped::new(

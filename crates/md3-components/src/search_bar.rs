@@ -27,7 +27,7 @@ use crate::util;
 /// 検索バーの既定の幅 (Compose の `SearchBarMinWidth`)
 pub(crate) const DEFAULT_WIDTH: Dp = Dp(360.0);
 /// 末尾の要素を置く枠の最小の大きさ (Compose の `TextFieldImplKt.MinIconSize` の 48dp)
-const TRAILING_MIN_SIZE: Dp = Dp(48.0);
+pub(crate) const TRAILING_MIN_SIZE: Dp = Dp(48.0);
 /// 先頭のアイコンの大きさ (Compose の `Icon` の既定)
 const ICON_SIZE: Dp = Dp(24.0);
 /// 先頭のアイコンの前の余白。Compose の 48dp のアイコンの枠の余白 12dp と、枠をずらす 4dp の和
@@ -35,7 +35,7 @@ const LEADING_SPACE: Dp = Dp(16.0);
 /// 先頭のアイコンと文の間の余白。Compose のアイコンの枠の余白 12dp と、文の前の余白 4dp の和から、枠をずらす 4dp を引いた値
 const ICON_TEXT_SPACE: Dp = Dp(12.0);
 /// 末尾の要素の枠の後ろの余白と、文と枠の間の余白 (Compose の文の後ろの余白と、末尾の枠をずらす 4dp)
-const TRAILING_SPACE: Dp = Dp(4.0);
+pub(crate) const TRAILING_SPACE: Dp = Dp(4.0);
 /// 末尾の要素が無いときの文の後ろの余白 (Compose の `TextFieldDefaults.contentPaddingWithoutLabel` の 16dp)
 const TEXT_END_SPACE: Dp = Dp(16.0);
 
@@ -337,7 +337,8 @@ impl RenderOnce for SearchBar {
                         .right_0()
                         .bottom_0()
                         .border(dp(focus_ring::WIDTH))
-                        .border_color(theme.color(tokens::FOCUS_INDICATOR_COLOR)),
+                        .border_color(theme.color(tokens::FOCUS_INDICATOR_COLOR))
+                        .child(crate::util::reveal_focus_ring()),
                     theme.clone(),
                     tokens::CONTAINER_SHAPE,
                 ))

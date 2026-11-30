@@ -380,7 +380,8 @@ impl ListItem {
                 .absolute()
                 .inset_0()
                 .border(dp(focus_ring::WIDTH))
-                .border_color(theme.color(focus_ring::COLOR));
+                .border_color(theme.color(focus_ring::COLOR))
+                .child(crate::util::reveal_focus_ring());
             Shaped::new(ring, theme.clone(), shape).outset(-dp(focus_ring::INWARD_OFFSET))
         });
 

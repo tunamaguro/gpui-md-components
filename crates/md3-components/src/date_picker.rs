@@ -530,7 +530,8 @@ pub(crate) fn styled_calendar(
                                                 .right(-outset)
                                                 .bottom(-outset)
                                                 .border(dp(focus_ring::WIDTH))
-                                                .border_color(theme.color(focus_ring::COLOR)),
+                                                .border_color(theme.color(focus_ring::COLOR))
+                                                .child(crate::util::reveal_focus_ring()),
                                             theme.clone(),
                                             ShapeKey::CornerFull,
                                         )
@@ -1073,7 +1074,8 @@ impl RenderOnce for DatePicker {
                                     .right(-outset)
                                     .bottom(-outset)
                                     .border(dp(focus_ring::WIDTH))
-                                    .border_color(theme.color(focus_ring::COLOR)),
+                                    .border_color(theme.color(focus_ring::COLOR))
+                                    .child(crate::util::reveal_focus_ring()),
                                 theme.clone(),
                                 ShapeKey::CornerFull,
                             )

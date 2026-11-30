@@ -333,7 +333,8 @@ impl RenderOnce for Card {
                             .right(-outset)
                             .bottom(-outset)
                             .border(dp(focus_ring::WIDTH))
-                            .border_color(theme.color(focus_ring::COLOR));
+                            .border_color(theme.color(focus_ring::COLOR))
+                            .child(crate::util::reveal_focus_ring());
                         this.child(Shaped::new(ring, theme.clone(), tokens.shape).outset(outset))
                     })
                     .when_some(self.aria_label, |this, label| this.aria_label(label))

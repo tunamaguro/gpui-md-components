@@ -18,13 +18,37 @@ const PAGE_RATIO: f32 = 0.875;
 
 /// prepaint 中の [`ScrollArea`] の入れ子。内側ほど後ろに置き、各領域が内容の中から求められた表示の範囲を持つ
 #[derive(Default)]
-struct RevealScopes(Vec<Rc<Cell<Option<Bounds<Pixels>>>>>);
+pub(crate) struct RevealScopes(pub(crate) Vec<Rc<Cell<Option<Bounds<Pixels>>>>>);
 
 impl Global for RevealScopes {}
 
+/// prepaint の中で呼ぶと、この位置を内容に持つ最も内側の [`ScrollArea`] に、`bounds` (ウィンドウの座標) を表示範囲に
+/// 収めるよう求める。囲む [`ScrollArea`] が無い場合と、prepaint の外で呼んだ場合は何もしない
+///
+/// フォーカスのある要素と、その要素の外側に描く見た目 (フォーカスリングなど) の範囲を求めるときに使う。
+/// フォーカスがあるかは呼び出し側が確かめ、フォーカスがある間は描画ごとに求めること。
+/// 応じるのは [`scroll_into_view_on_focus`] と同じく、フォーカスが移った後に最初に求められた描画だけ。
+/// 囲む [`ScrollArea`] を描いた後の同じ描画の中でフォーカスが移った場合は、次の描画で応じる。
+/// 同じフレームに複数回求めた場合は、すべての範囲を含む範囲を収める。
+/// 大きさが 0 の範囲は無視し、求められた範囲が無い間は応じるのを待つ。
+/// 呼ぶ位置と囲む [`ScrollArea`] の間に `gpui::deferred` で遅らせて描く要素がある場合は届かない。
+/// 内容の外にはみ出す範囲は、スクロールできる範囲の端では収めきれない
+pub fn request_reveal(bounds: Bounds<Pixels>, cx: &mut App) {
+    if bounds.is_empty() {
+        return;
+    }
+    if let Some(scope) = cx.default_global::<RevealScopes>().0.last() {
+        scope.set(Some(match scope.get() {
+            Some(requested) => requested.union(&bounds),
+            None => bounds,
+        }));
+    }
+}
+
 /// フォーカスを受けたときに、`focus_handle` の要素を囲む [`ScrollArea`] の表示範囲に収めるよう求める要素
 ///
-/// `focus_handle` の要素の子に置くと、その要素と同じ位置と大きさで、見た目を持たずに置かれる。
+/// `focus_handle` の要素の子に置くと、その要素の枠線の内側に、見た目を持たずに置かれ、その範囲を求める。
+/// 枠線やその外側に描く見た目も収めるには、[`request_reveal`] でその範囲を求めること。
 /// 求める先は、この要素を内容に持つ最も内側の [`ScrollArea`] で、囲む [`ScrollArea`] が無い場合は何もしない。
 /// この要素と囲む [`ScrollArea`] の間に `gpui::deferred` で遅らせて描く要素がある場合は届かない。
 /// [`ScrollArea`] ごと遅らせて描く場合は届く。
@@ -34,10 +58,8 @@ pub fn scroll_into_view_on_focus(focus_handle: &FocusHandle) -> impl IntoElement
     canvas(
         move |bounds, window, cx| {
             // フォーカスがある間は描画ごとに求め、応じるかは領域がフォーカスの移動で決める
-            if focus_handle.is_focused(window)
-                && let Some(scope) = cx.default_global::<RevealScopes>().0.last()
-            {
-                scope.set(Some(bounds));
+            if focus_handle.is_focused(window) {
+                request_reveal(bounds, cx);
             }
         },
         |_, _, _, _| {},
@@ -68,14 +90,15 @@ struct ScrollState {
 /// - Home と End で先頭と末尾まで
 ///
 /// 内容の中で [`scroll_into_view_on_focus`] を置いた要素にフォーカスが移ると、その要素を最初に描いた後の描画で、
-/// その要素が表示範囲に収まるようスクロールする。
+/// その要素が表示範囲に収まるようスクロールする。[`request_reveal`] で求めた範囲も同じく収める。
 /// 要素か表示範囲の大きさが 0 の間は、両方が広がった描画まで待つ。
+/// この領域を描いた後の同じ描画の中でフォーカスが移った場合は、次の描画で収める。
 /// 領域とその要素の間に `gpui::deferred` で遅らせて描く要素がある場合は対象にならない。
 /// 要素が表示範囲より高い場合は、要素の上端を表示範囲の上端に合わせる。
 /// [`ScrollArea`] の中に [`ScrollArea`] を置いた場合は、内側で収めた後の範囲を外側でも収める。
 /// 内側の領域自身がフォーカスを受けた場合は、内側の表示範囲を外側で収める。
 /// ポインターやキーでスクロールした後も、フォーカスが移らない限りはスクロールし直さない。
-/// [`scroll_into_view_on_focus`] を置いていない要素にフォーカスが移っても、スクロールしない
+/// [`scroll_into_view_on_focus`] を置かず [`request_reveal`] も呼ばない要素にフォーカスが移っても、スクロールしない
 ///
 /// 支援技術には role `scroll view` として、縦のスクロールの位置と範囲 (px) とともに公開される。
 /// 支援技術からのスクロールの操作 (AccessKit の ScrollUp・ScrollDown) では、Page Up と Page Down と同じ量だけスクロールする。
@@ -207,6 +230,7 @@ impl RenderOnce for ScrollArea {
         // 内容が収まった後も、フォーカス中はフォーカスを保つ
         let focusable = scrollable || focus_handle.is_focused(window);
         let scope = Rc::new(Cell::new(None));
+        let focus_at_render = window.focused(cx);
         // このフレームで内容を配置したスクロールの位置。leave で位置を変えても、内容の座標が変わるのは次のフレーム
         let laid_out = Rc::new(Cell::new(scroll.offset().y));
 
@@ -241,7 +265,15 @@ impl RenderOnce for ScrollArea {
                     }
                     // フォーカスが移った後、最初に表示を求められた描画でだけ応じる。
                     // 仮想化した一覧の行やキャッシュした子は、移った描画で求めないことがあるため、求められるまで待つ
-                    let focused = window.focused(cx).map(|focus| focus.downgrade());
+                    let focused = window.focused(cx);
+                    // この領域を描いた後に同じ描画の中でフォーカスが移った場合、先に描いた要素は移る前のフォーカスで
+                    // 表示を求めているため、この描画では応じず、次の描画で応じる
+                    if focused != focus_at_render {
+                        scope.take();
+                        window.request_animation_frame();
+                        return;
+                    }
+                    let focused = focused.map(|focus| focus.downgrade());
                     if *state.seen_focus.borrow() != focused {
                         *state.seen_focus.borrow_mut() = focused;
                         state.pending.set(true);
@@ -253,7 +285,9 @@ impl RenderOnce for ScrollArea {
                             && focus_handle.is_focused(window)
                             && !view.is_empty()
                         {
-                            outer.set(Some(view));
+                            outer.set(Some(
+                                outer.get().map_or(view, |requested| requested.union(&view)),
+                            ));
                         }
                         return;
                     };
@@ -282,7 +316,11 @@ impl RenderOnce for ScrollArea {
                     if let Some(outer) = outer
                         && !shown.is_empty()
                     {
-                        outer.set(Some(shown));
+                        outer.set(Some(
+                            outer
+                                .get()
+                                .map_or(shown, |requested| requested.union(&shown)),
+                        ));
                     }
                 },
                 |_, _, _, _| {},
@@ -364,7 +402,7 @@ impl RenderOnce for ScrollArea {
 mod tests {
     use gpui::{
         AppContext as _, Context, Hsla, KeyDownEvent, KeyUpEvent, Keystroke, Render, ScrollDelta,
-        ScrollEvent, TestAppContext, VisualTestContext, point, px,
+        ScrollEvent, TestAppContext, VisualTestContext, point, px, size,
     };
 
     use super::*;
@@ -376,6 +414,24 @@ mod tests {
         outside: FocusHandle,
         area: FocusHandle,
         buttons: Vec<FocusHandle>,
+        /// ビューを描いたときにフォーカスのあったボタンが、ボタン自身の求めより前に追加で求める範囲。
+        /// 引数はボタンの範囲
+        extra: Option<fn(Bounds<Pixels>) -> Bounds<Pixels>>,
+        /// 領域の内容の末尾を描くときに、フォーカスを移すボタンの番号。移した後は `None` に戻す
+        move_focus_to: Option<usize>,
+    }
+
+    /// 描くときにフォーカスを `0` に移す、見た目を持たない要素
+    #[derive(IntoElement)]
+    struct FocusOnRender(Option<FocusHandle>);
+
+    impl RenderOnce for FocusOnRender {
+        fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+            if let Some(focus) = self.0 {
+                window.focus(&focus, cx);
+            }
+            div()
+        }
     }
 
     fn color(index: usize) -> Hsla {
@@ -383,7 +439,11 @@ mod tests {
     }
 
     impl Render for AreaView {
-        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            let move_focus = self
+                .move_focus_to
+                .take()
+                .map(|index| self.buttons[index].clone());
             div()
                 .size_full()
                 .child(
@@ -397,12 +457,30 @@ mod tests {
                         .track_focus(&self.area)
                         .h(px(200.))
                         .children(self.buttons.iter().enumerate().map(|(index, focus)| {
+                            let extra = self.extra;
+                            // md3 のフォーカスリングと同じく、描いたときのフォーカスで求める
+                            let focused = focus.is_focused(window);
                             Button::new(("item", index))
                                 .track_focus(focus)
                                 .flex_none()
                                 .h(px(50.))
                                 .bg(color(index))
-                        })),
+                                .child(
+                                    canvas(
+                                        move |bounds, _, cx| {
+                                            if let Some(extra) = extra
+                                                && focused
+                                            {
+                                                request_reveal(extra(bounds), cx);
+                                            }
+                                        },
+                                        |_, _, _, _| {},
+                                    )
+                                    .absolute()
+                                    .size_full(),
+                                )
+                        }))
+                        .child(FocusOnRender(move_focus)),
                 )
         }
     }
@@ -412,6 +490,8 @@ mod tests {
             outside: cx.focus_handle(),
             area: cx.focus_handle(),
             buttons: (0..10).map(|_| cx.focus_handle()).collect(),
+            extra: None,
+            move_focus_to: None,
         })
     }
 
@@ -477,6 +557,73 @@ mod tests {
             Some(200. - 150.),
             "フォーカスが移らなければスクロールし直さない"
         );
+    }
+
+    #[gpui::test]
+    fn 同じフレームに求めた範囲をすべて含めて表示範囲に収める(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = setup(cx);
+        // ボタンの上に接する高さ 5 の範囲を、ボタン自身より先に求める
+        view.update(cx, |view, cx| {
+            view.extra = Some(|bounds| {
+                Bounds::new(
+                    bounds.origin - point(px(0.), px(5.)),
+                    size(bounds.size.width, px(5.)),
+                )
+            });
+            cx.notify();
+        });
+        let buttons = view.read_with(cx, |view, _| view.buttons.clone());
+        cx.update(|window, cx| window.focus(&buttons[8], cx));
+        next_frame(cx);
+        // 後から求めたボタンの下端 450 を表示範囲の下端 200 に合わせる
+        assert_eq!(top(cx, 8), Some(150.));
+        cx.update(|window, cx| window.focus(&buttons[1], cx));
+        next_frame(cx);
+        // 先に求めた範囲の上端 45 を表示範囲の上端に合わせる
+        assert_eq!(top(cx, 1), Some(5.));
+    }
+
+    #[gpui::test]
+    fn 領域を描いた後の同じ描画で移ったフォーカスには次の描画で応じる(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = setup(cx);
+        view.update(cx, |view, cx| {
+            view.extra = Some(|bounds| bounds);
+            cx.notify();
+        });
+        let buttons = view.read_with(cx, |view, _| view.buttons.clone());
+        cx.update(|window, cx| window.focus(&buttons[1], cx));
+        next_frame(cx);
+        view.update(cx, |view, cx| {
+            view.move_focus_to = Some(8);
+            cx.notify();
+        });
+        next_frame(cx);
+        next_frame(cx);
+        // 移る前のボタン 1 の求めを合わせると、ボタン 8 が表示範囲から外れる
+        assert_eq!(top(cx, 8), Some(150.));
+    }
+
+    #[gpui::test]
+    fn 大きさが_0_の範囲の求めは無視する(cx: &mut TestAppContext) {
+        let (view, cx) = setup(cx);
+        // 内容の先頭に高さ 0 の範囲を求める
+        view.update(cx, |view, cx| {
+            view.extra = Some(|bounds| {
+                Bounds::new(
+                    point(bounds.left(), bounds.top() - bounds.size.height * 8.),
+                    size(bounds.size.width, px(0.)),
+                )
+            });
+            cx.notify();
+        });
+        let buttons = view.read_with(cx, |view, _| view.buttons.clone());
+        cx.update(|window, cx| window.focus(&buttons[8], cx));
+        next_frame(cx);
+        assert_eq!(top(cx, 8), Some(150.));
     }
 
     /// 領域の前のボタンと、高さ 200 の領域に高さ `content` の空白を置いたビュー。空白の後に高さ 100 の内側の領域を置き、
