@@ -454,7 +454,7 @@ fn narrow_inset() -> Pixels {
 }
 
 /// 割合 `fraction` の位置に置いたつまみ。`focus_visible` ならフォーカスリングを描いて細くする。
-/// `pressed` が `None` ならスライダー (group [`GROUP`]) が押されている間も細くし、`Some(true)` なら細くする
+/// `pressed` が `None` ならスライダー (group [`GROUP`]) が押されている間に細くし、`Some(p)` なら `p` が真のときだけ細くする
 #[expect(
     clippy::too_many_arguments,
     reason = "つまみの描き方を決める値をそれぞれ渡す。Slider と RangeSlider からだけ呼ぶ"

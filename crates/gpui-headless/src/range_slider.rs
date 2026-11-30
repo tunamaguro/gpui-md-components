@@ -175,7 +175,9 @@ impl RangeSlider {
 
     /// 各つまみの見た目を `builder` で作る
     ///
-    /// `builder` には、つまみと、そのつまみをポインターで押して動かしている間か (押した描画から離すまで) を渡す。
+    /// `builder` には、つまみと、そのつまみをポインターで押して動かしているかを渡す。押した後の描画から、
+    /// ボタンを離すまでの描画で `true` にする。2 つのつまみの近くで押して動かす向きが決まるまでは押した位置に近い方を、
+    /// 決まった後は動かす方を `true` にする。無効な間は `true` にしない
     /// `builder` が返した要素に、部品が id、role、フォーカス、キー操作を付けて、部品の子として描く。
     /// `builder` は描画のたびに、始まり・終わりの順に 1 回ずつ呼ぶ。設定しない場合、つまみは位置・大きさ・見た目を持たない
     pub fn thumb(mut self, builder: impl Fn(RangeSliderThumb, bool) -> Div + 'static) -> Self {
@@ -230,7 +232,10 @@ impl RenderOnce for RangeSlider {
         let drag =
             window.use_keyed_state((self.id.clone(), "drag"), cx, |_, _| DragState::default());
         let disabled = self.availability.is_disabled();
-        let pressed = drag.read(cx).thumb.filter(|_| pointer.read(cx).dragging);
+        let pressed = drag
+            .read(cx)
+            .thumb
+            .filter(|_| pointer.read(cx).dragging && !disabled);
         let scale = Scale {
             start: *self.range.start(),
             end: *self.range.end(),
@@ -459,8 +464,6 @@ impl RenderOnce for RangeSlider {
                             drag.undecided_from = undecided.then_some(x);
                         });
                         pointer.update(cx, |pointer, _| pointer.dragging = true);
-                        // 押しているつまみを描き直す
-                        window.refresh();
                         window.focus(&focus_of(thumb), cx);
                         if !undecided {
                             request(thumb, value_at(bounds, x, thumb), window, cx);
@@ -586,6 +589,8 @@ mod tests {
         changes: Rc<RefCell<Vec<RangeInclusive<f32>>>>,
         start_focus: FocusHandle,
         end_focus: FocusHandle,
+        /// 最後の描画で、つまみの見た目に渡した押しているか (始まり、終わり)
+        pressed: Rc<Cell<(bool, bool)>>,
     }
 
     impl Render for RangeView {
@@ -597,7 +602,17 @@ mod tests {
                 .step_inset(px(self.step_inset))
                 .disabled(self.disabled)
                 // 見た目を付けても、つまみの操作は部品が付ける
-                .thumb(|_, _| div().absolute().size(px(4.)))
+                .thumb({
+                    let pressed = self.pressed.clone();
+                    move |thumb, is_pressed| {
+                        let (start, end) = pressed.get();
+                        pressed.set(match thumb {
+                            RangeSliderThumb::Start => (is_pressed, end),
+                            RangeSliderThumb::End => (start, is_pressed),
+                        });
+                        div().absolute().size(px(4.))
+                    }
+                })
                 .track_focus(&self.start_focus, &self.end_focus)
                 .aria_labels("Minimum", "Maximum")
                 .on_change(cx.listener(|view, value: &RangeInclusive<f32>, _, cx| {
@@ -624,7 +639,48 @@ mod tests {
             changes: Rc::default(),
             start_focus: cx.focus_handle(),
             end_focus: cx.focus_handle(),
+            pressed: Rc::default(),
         })
+    }
+
+    fn pressed(view: &Entity<RangeView>, cx: &mut VisualTestContext) -> (bool, bool) {
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| view.pressed.get())
+    }
+
+    #[gpui::test]
+    fn つまみの見た目に押して動かしているつまみを伝える(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = setup(cx, 20.0..=80.0, None);
+        assert_eq!(pressed(&view, cx), (false, false));
+        cx.simulate_mouse_down(at(70.0), MouseButton::Left, Modifiers::none());
+        assert_eq!(pressed(&view, cx), (false, true));
+        cx.simulate_mouse_up(at(70.0), MouseButton::Left, Modifiers::none());
+        assert_eq!(pressed(&view, cx), (false, false));
+
+        // 2 つのつまみの近くで押すと、決まるまでは近い方、動かした向きで決まった方を伝える
+        view.update(cx, |view, cx| {
+            view.value = 50.0..=51.0;
+            cx.notify();
+        });
+        cx.simulate_mouse_down(at(50.0), MouseButton::Left, Modifiers::none());
+        assert_eq!(pressed(&view, cx), (true, false));
+        cx.simulate_mouse_move(at(60.0), MouseButton::Left, Modifiers::none());
+        assert_eq!(pressed(&view, cx), (false, true));
+
+        // ボタンを離した状態の移動 (ウィンドウの外で離した場合) で押していない状態に戻す
+        cx.simulate_mouse_move(at(65.0), None, Modifiers::none());
+        assert_eq!(pressed(&view, cx), (false, false));
+
+        // 無効な間は伝えない
+        cx.simulate_mouse_down(at(60.0), MouseButton::Left, Modifiers::none());
+        assert_ne!(pressed(&view, cx), (false, false));
+        view.update(cx, |view, cx| {
+            view.disabled = true;
+            cx.notify();
+        });
+        assert_eq!(pressed(&view, cx), (false, false));
     }
 
     fn changes(view: &Entity<RangeView>, cx: &mut VisualTestContext) -> Vec<RangeInclusive<f32>> {
