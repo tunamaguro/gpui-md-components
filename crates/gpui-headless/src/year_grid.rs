@@ -55,7 +55,7 @@ pub struct YearCell {
 ///
 /// 支援技術には role `grid` として公開され、行は role `row`、年は role `gridcell` で、
 /// 選ばれているかどうかと選べるかどうかを持つ。格子と年の名前は `aria_label` で呼び出し側が与えること。
-/// 今年であることは支援技術に公開しないため、伝えるなら年の名前に含めること。
+/// 今年であることは支援技術に公開せず、[`YearCell::current`] で呼び出し側に渡す。
 /// 見た目は [`Styled`] と [`InteractiveElement`]、[`YearGrid::year`]、[`YearGrid::row`] で呼び出し側が付ける
 #[derive(IntoElement)]
 pub struct YearGrid {
