@@ -40,8 +40,9 @@ struct Typeahead {
 ///   PageUp と PageDown で 10 個前と後の選択肢 (無ければ端の選択肢) へフォーカスを移す。端では止まる。
 ///   [`Availability::Disabled`] の選択肢は飛ばして数える。フォーカスを移しても選ばない
 /// - 文字を打つと、続けて (0.5 秒以内の間隔で) 打った文字列にラベルが先頭一致する選択肢へフォーカスを移す。
-///   大文字と小文字は区別しない。同じ文字を続けて打つと、その文字で始まる次の選択肢へ移る。
-///   フォーカスのある選択肢の次から探し、末尾の次は先頭から探す。Space は文字として扱わない
+///   大文字と小文字は区別しない。同じ文字を続けて打ち、その文字列に一致する選択肢が無ければ、
+///   その文字で始まる次の選択肢へ移る。1 文字目はフォーカスのある選択肢の次から、
+///   2 文字目以降はフォーカスのある選択肢から探し、末尾の次は先頭から探す。Space は文字として扱わない
 /// - 選択肢のクリック・フォーカス中の Enter と Space・支援技術からのクリック操作で、その値を選ぶよう求める。
 ///   選ばれている選択肢でも求める
 /// - フォーカスを移した選択肢は、囲む [`crate::scroll_area::ScrollArea`] の表示範囲に収める。
@@ -63,7 +64,7 @@ pub struct Listbox<T: PartialEq + 'static> {
 impl<T: PartialEq + 'static> Listbox<T> {
     /// `selected` の値を持つ選択肢が選ばれた、選択肢を持たないリストボックスを作る。`None` ならどの選択肢も選ばれていない
     ///
-    /// `id` は同じ親の中で一意にし、描画のたびに同じ値を渡すこと
+    /// `id` は id を持つ最も近い祖先の中で一意にし、描画のたびに同じ値を渡すこと
     pub fn new(id: impl Into<ElementId>, selected: Option<T>) -> Self {
         let id = id.into();
         Self {
@@ -152,10 +153,14 @@ impl<T: PartialEq + 'static> RenderOnce for Listbox<T> {
                     return;
                 };
                 let modifiers = event.keystroke.modifiers;
+                // 入力される文字が無いキー (key_char が無い) でも、キーの名前が 1 文字なら、その文字を打ったものとする。
+                // gpui の Web 版は ASCII 以外の文字 (é など) を key_char に入れず、key にだけ入れるため
+                let key = &event.keystroke.key;
                 let typed = event
                     .keystroke
                     .key_char
                     .as_ref()
+                    .or_else(|| (key.chars().count() == 1).then_some(key))
                     .filter(|_| !(modifiers.control || modifiers.alt || modifiers.platform))
                     .filter(|text| {
                         !text.trim().is_empty() && text.chars().all(|c| !c.is_control())
@@ -173,26 +178,29 @@ impl<T: PartialEq + 'static> RenderOnce for Listbox<T> {
                         typeahead.last = Some(now);
                         typeahead.query.clone()
                     });
-                    // 同じ文字を続けて打った間は、その 1 文字で次の選択肢を探す
+                    let find = |query: &str, start: usize| {
+                        (0..items.len())
+                            .map(|offset| (start + offset) % items.len())
+                            .find(|&ix| {
+                                items[ix].availability.is_focusable()
+                                    && labels[ix].to_lowercase().starts_with(query)
+                            })
+                    };
                     let mut chars = query.chars();
                     let first = chars.next();
-                    let query = if chars.all(|c| Some(c) == first) && query.chars().count() > 1 {
-                        first.map(String::from).unwrap_or_default()
+                    if query.chars().count() == 1 {
+                        find(&query, current + 1)
                     } else {
-                        query
-                    };
-                    // 2 文字目以降を打ったときは、今の選択肢も一致し続けるなら移らない
-                    let start = if query.chars().count() > 1 {
-                        current
-                    } else {
-                        current + 1
-                    };
-                    (0..items.len())
-                        .map(|offset| (start + offset) % items.len())
-                        .find(|&ix| {
-                            items[ix].availability.is_focusable()
-                                && labels[ix].to_lowercase().starts_with(&query)
+                        // 2 文字目以降は、今の選択肢も一致し続けるなら移らない。
+                        // 同じ文字を続けて打ち、文字列に一致する選択肢が無ければ、その 1 文字で次の選択肢を探す
+                        find(&query, current).or_else(|| {
+                            chars
+                                .all(|c| Some(c) == first)
+                                .then(|| first.map(String::from))
+                                .flatten()
+                                .and_then(|first| find(&first, current + 1))
                         })
+                    }
                 } else {
                     if modifiers.modified() {
                         return;
@@ -432,16 +440,15 @@ mod tests {
                 .aria_label("Month")
                 .on_change(move |value, _, _| changes.borrow_mut().push(*value))
                 .options((0..COUNT).map(|ix| {
-                    ListboxOption::new(ix, ix, NAMES[ix])
-                        .availability(if self.disabled.contains(&ix) {
-                            Availability::Disabled
-                        } else if self.focusable_disabled.contains(&ix) {
-                            Availability::DisabledFocusable
-                        } else {
-                            Availability::Enabled
-                        })
+                    let option = ListboxOption::new(ix, ix, NAMES[ix])
+                        .disabled(self.focusable_disabled.contains(&ix))
                         .track_focus(&self.handles[ix])
-                        .h(px(20.))
+                        .h(px(20.));
+                    if self.disabled.contains(&ix) {
+                        option.availability(Availability::Disabled)
+                    } else {
+                        option
+                    }
                 }))
                 .render(window, cx)
                 .into_element();
@@ -673,6 +680,85 @@ mod tests {
             assert_eq!(focused(&view, cx), Some(expected), "{text}");
         }
         assert!(changes(&view, cx).is_empty());
+    }
+
+    struct LabelsView {
+        labels: Vec<&'static str>,
+        handles: Vec<FocusHandle>,
+    }
+
+    impl Render for LabelsView {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            Listbox::new("listbox", None::<usize>).options(self.labels.iter().enumerate().map(
+                |(ix, label)| {
+                    ListboxOption::new(ix, ix, *label)
+                        .track_focus(&self.handles[ix])
+                        .h(px(20.))
+                },
+            ))
+        }
+    }
+
+    /// `labels` の選択肢を並べ、`ix` 番目の選択肢にフォーカスを移す
+    fn setup_labels<'a>(
+        cx: &'a mut TestAppContext,
+        labels: Vec<&'static str>,
+        ix: usize,
+    ) -> (Entity<LabelsView>, &'a mut VisualTestContext) {
+        let (view, cx) = add_test_window(cx, |_, cx| LabelsView {
+            handles: labels.iter().map(|_| cx.focus_handle()).collect(),
+            labels,
+        });
+        let handle = view.read_with(cx, |view, _| view.handles[ix].clone());
+        cx.update(|window, cx| window.focus(&handle, cx));
+        cx.run_until_parked();
+        (view, cx)
+    }
+
+    fn focused_label(
+        view: &Entity<LabelsView>,
+        cx: &mut VisualTestContext,
+    ) -> Option<&'static str> {
+        let (labels, handles) =
+            view.read_with(cx, |view, _| (view.labels.clone(), view.handles.clone()));
+        cx.update(|window, _| {
+            handles
+                .iter()
+                .position(|handle| handle.is_focused(window))
+                .map(|ix| labels[ix])
+        })
+    }
+
+    /// 同じ文字の連続でも、文字列に一致する選択肢があればそちらへ移る
+    #[gpui::test]
+    fn 同じ文字の連続は文字列に一致する選択肢を優先する(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = setup_labels(cx, vec!["1", "10", "11", "12"], 1);
+        cx.simulate_keystrokes("1");
+        assert_eq!(focused_label(&view, cx), Some("11"));
+        cx.simulate_keystrokes("1");
+        assert_eq!(focused_label(&view, cx), Some("11"));
+    }
+
+    /// gpui の Web 版は ASCII 以外の文字を key_char に入れず、key にだけ入れる
+    #[gpui::test]
+    fn 入力される文字が無いキーでもキーの名前の_1_文字で探す(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = setup_labels(cx, vec!["Automne", "Été", "Hiver"], 0);
+        let keystroke = Keystroke {
+            modifiers: Modifiers::none(),
+            key: "é".into(),
+            key_char: None,
+        };
+        cx.simulate_event(KeyDownEvent {
+            keystroke: keystroke.clone(),
+            is_held: false,
+            prefer_character_input: false,
+        });
+        cx.simulate_event(KeyUpEvent { keystroke });
+        assert_eq!(focused_label(&view, cx), Some("Été"));
     }
 
     struct TwoListboxView {

@@ -140,6 +140,7 @@ impl ScrollArea {
 
     /// `false` なら、内容が収まらない間も領域を Tab で到達できる要素にしない。既定は `true`
     ///
+    /// クリックや支援技術からはフォーカスを受け、受けている間はキーでスクロールする。
     /// 内容の中に Tab で到達できる要素があり、その要素へのフォーカスの移動 ([`scroll_into_view_on_focus`]) で
     /// 表示範囲を動かせる場合 (選択肢の一覧など) に、Tab の止まる先を内容の要素だけにするために使う
     pub fn tab_stop(mut self, tab_stop: bool) -> Self {
@@ -203,7 +204,7 @@ impl RenderOnce for ScrollArea {
         // 大きさが 0 の表示範囲では、フォーカスを受けても見えないため Tab で到達させない
         let scrollable = overflows(&scroll);
         // 内容が収まった後も、フォーカス中はフォーカスを保つ
-        let focusable = (scrollable && self.tab_stop) || focus_handle.is_focused(window);
+        let focusable = scrollable || focus_handle.is_focused(window);
         let scope = Rc::new(Cell::new(None));
         // このフレームで内容を配置したスクロールの位置。leave で位置を変えても、内容の座標が変わるのは次のフレーム
         let laid_out = Rc::new(Cell::new(scroll.offset().y));
