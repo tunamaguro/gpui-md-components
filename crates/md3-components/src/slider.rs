@@ -425,12 +425,12 @@ fn snap(value: f32, start: f32, end: f32, steps: usize) -> (f32, f32) {
     let step = (end - start) / (steps + 1) as f32;
     // headless の Slider と Compose の `snapValueToTick` と同じく、段階のちょうど中間は小さい方の段階にする
     let index = (fraction * (steps + 1) as f32 - 0.5).ceil().max(0.0);
-    // headless の Slider の段階で選べる値 (始まりから段階ごとの値と終わり) に合わせる。
+    // headless の Slider の段階で選べる値 (始まりから段階ごとの値と終わり) に、同じ f64 の式で合わせる。
     // 最後の段階は、浮動小数点の誤差で終わりに届かないことがあるため終わりにする
     let value = if index as usize > steps {
         end
     } else {
-        (start + step * index).min(end)
+        ((f64::from(start) + f64::from(step) * f64::from(index)) as f32).min(end)
     };
     (value, index / (steps + 1) as f32)
 }
@@ -1853,6 +1853,43 @@ mod tests {
         });
         cx.simulate_mouse_move(point(px(900.), px(900.)), None, Modifiers::none());
         cx
+    }
+
+    /// 範囲 -1〜1 を 9 つの段階で区切り、区間を受け取った値に更新するビュー
+    struct MovingRangeView {
+        value: RangeInclusive<f32>,
+    }
+
+    impl Render for MovingRangeView {
+        fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div().flex().flex_col().w(px(WIDTH)).child(
+                RangeSlider::new("range", self.value.clone())
+                    .range(-1.0..=1.0)
+                    .steps(9)
+                    .aria_labels("Minimum", "Maximum")
+                    .on_change(cx.listener(|view, value: &RangeInclusive<f32>, _, cx| {
+                        view.value = value.clone();
+                        cx.notify();
+                    })),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn 範囲のスライダーは矢印キーで段階ごとに進む(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            cx.init_md3_theme(window);
+            MovingRangeView { value: 0.0..=1.0 }
+        });
+        cx.update(|window, _| window.activate_window());
+        cx.simulate_keystrokes("tab");
+        // 0.0 と 0.4 は、段階の値の計算の丸めが md3 と headless で食い違うと進めなくなる値
+        for expected in [0.2, 0.4, 0.6] {
+            cx.simulate_keystrokes("right");
+            let start = view.read_with(cx, |view, _| *view.value.start());
+            assert!((start - expected).abs() < 1e-5, "{start} {expected}");
+        }
     }
 
     /// 期待値は Compose の `RangeSlider` の `Track` と `drawTrack` (isRangeSlider)。
