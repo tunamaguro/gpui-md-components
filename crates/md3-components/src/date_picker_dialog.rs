@@ -484,14 +484,15 @@ mod tests {
                 .reduce(f32::min);
             (year, divider)
         };
-        let wheel = |cx: &mut VisualTestContext, delta: f32| {
+        let wheel_xy = |cx: &mut VisualTestContext, x: f32, y: f32| {
             cx.simulate_event(ScrollEvent {
                 position: point(px(400.), px(300.)),
-                delta: ScrollDelta::Pixels(point(px(0.), px(delta))),
+                delta: ScrollDelta::Pixels(point(px(x), px(y))),
                 ..ScrollEvent::default()
             });
             cx.run_until_parked();
         };
+        let wheel = |cx: &mut VisualTestContext, y: f32| wheel_xy(cx, 0., y);
         let (Some(year), Some(divider)) = positions(cx) else {
             panic!("選ばれている年と区切り線を描くこと");
         };
@@ -500,6 +501,13 @@ mod tests {
             positions(cx),
             (Some(year - 30.), Some(divider)),
             "年の一覧だけが動くこと"
+        );
+        // 横向きだけのホイールも、gpui は縦のスクロールに使う
+        wheel_xy(cx, -30., 0.);
+        assert_eq!(
+            positions(cx),
+            (Some(year - 60.), Some(divider)),
+            "横向きのホイールでも年の一覧だけが動くこと"
         );
         // 一覧の下端まで動かした後は、その向きのホイールを内容のスクロールに渡す
         wheel(cx, -100_000.);
