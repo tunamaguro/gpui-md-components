@@ -155,8 +155,13 @@ fn settle_index(
     match snap {
         CarouselSnap::SingleAdvance => step,
         _ => {
+            // 開始項目と同じ位置に止まる項目は、開始項目と同じとみなして先へ進める
             let nearest = layout.nearest(offset);
-            if nearest == start { step } else { nearest }
+            if layout.snap_offset(nearest) == start_offset {
+                step
+            } else {
+                nearest
+            }
         }
     }
 }
@@ -341,7 +346,12 @@ impl RenderOnce for Carousel {
                         return false;
                     }
                     if snap != CarouselSnap::None && state.gesture_start.is_none() {
-                        let start = state.snapped.unwrap_or_else(|| layout.nearest(before));
+                        // 止まる位置へ動いている途中は、行き先ではなく描いている位置の項目から数える。
+                        // 止まった後は、同じ位置に止まる項目が複数あっても止めた項目から数える
+                        let start = state
+                            .snapped
+                            .filter(|_| !state.animate || state.presented == state.target)
+                            .unwrap_or_else(|| layout.nearest(before));
                         state.gesture_start = Some((start, before));
                     }
                     state.target = target;
@@ -880,6 +890,10 @@ mod tests {
                 origin - 10.0
             ),
             6
+        ); // 最寄りの項目が開始項目と同じ位置に止まる場合も、その位置を飛ばす
+        assert_eq!(
+            settle_index(&layout, CarouselSnap::Nearest, 8, origin, origin - 10.0),
+            6
         );
     }
 
@@ -911,6 +925,27 @@ mod tests {
         scroll(cx, -stride * 3.);
         settle(cx);
         assert_eq!(active(&view, cx), Some(2));
+    }
+
+    #[gpui::test]
+    fn 一つずつ進めるときに遠くへ動いている途中で戻すと描いている項目から数える(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = setup(cx, |view| view.snap = CarouselSnap::SingleAdvance);
+        cx.simulate_keystrokes("tab tab right right right");
+        assert_eq!(left(&view, cx, 3), 0.);
+        // バネは実時間で進むため、End の直後はまだ項目 3 の位置を描いている
+        cx.update(|_, cx| cx.set_reduce_motion(false));
+        cx.simulate_keystrokes("end");
+        assert_eq!(active(&view, cx), Some(9));
+        scroll(cx, 10.);
+        assert_eq!(active(&view, cx), Some(3), "描いている位置の項目にすること");
+        settle(cx);
+        assert_eq!(
+            active(&view, cx),
+            Some(2),
+            "行き先ではなく描いている項目の隣に止めること"
+        );
     }
 
     #[gpui::test]

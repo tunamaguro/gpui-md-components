@@ -8,7 +8,7 @@
 //! カルーセルの項目の大きさと位置を決めるキーラインの計算。長さはすべてピクセル
 
 /// 見えない端のキーラインの大きさ (Compose の `CarouselDefaults.AnchorSize`)
-pub const ANCHOR_SIZE: f32 = 10.0;
+pub(crate) const ANCHOR_SIZE: f32 = 10.0;
 /// 中くらいの項目が大きい項目にどこまで近づけるか (Compose の `CarouselDefaults.MediumLargeItemDiffThreshold`)
 const MEDIUM_LARGE_ITEM_DIFF_THRESHOLD: f32 = 0.85;
 /// 中くらいの項目の大きさを変えてよい割合 (Compose の `Arrangement.MediumItemFlexPercentage`)
@@ -273,7 +273,7 @@ impl KeylineList {
     }
 
     /// `unadjusted_offset` より前にある最後のキーライン。無ければ最初のキーライン
-    pub fn keyline_before(&self, unadjusted_offset: f32) -> Keyline {
+    pub(crate) fn keyline_before(&self, unadjusted_offset: f32) -> Keyline {
         self.0
             .iter()
             .rev()
@@ -283,7 +283,7 @@ impl KeylineList {
     }
 
     /// `unadjusted_offset` 以降にある最初のキーライン。無ければ最後のキーライン
-    pub fn keyline_after(&self, unadjusted_offset: f32) -> Keyline {
+    pub(crate) fn keyline_after(&self, unadjusted_offset: f32) -> Keyline {
         self.0
             .iter()
             .find(|k| k.unadjusted_offset >= unadjusted_offset)
@@ -700,7 +700,7 @@ pub fn hero(
 
 /// スクロールの位置ごとのキーラインを求める (Compose の `Strategy`)
 #[derive(Clone, Debug, PartialEq)]
-pub struct Strategy {
+pub(crate) struct Strategy {
     default: KeylineList,
     start_steps: Vec<KeylineList>,
     end_steps: Vec<KeylineList>,
@@ -716,7 +716,7 @@ pub struct Strategy {
 
 impl Strategy {
     /// `default` を中ほどのキーラインとし、両端に向けて項目を寄せる段階を作る
-    pub fn new(
+    pub(crate) fn new(
         default: KeylineList,
         available_space: f32,
         item_spacing: f32,
@@ -764,12 +764,12 @@ impl Strategy {
     }
 
     /// キーラインがあり、項目の大きさが 0 でないか
-    pub fn is_valid(&self) -> bool {
+    pub(crate) fn is_valid(&self) -> bool {
         !self.default.0.is_empty() && self.available_space != 0.0 && self.item_size() != 0.0
     }
 
     /// 焦点の項目の大きさ
-    pub fn item_size(&self) -> f32 {
+    pub(crate) fn item_size(&self) -> f32 {
         if self.default.0.is_empty() {
             0.0
         } else {
@@ -778,29 +778,24 @@ impl Strategy {
     }
 
     /// 項目の間隔
-    pub fn item_spacing(&self) -> f32 {
+    pub(crate) fn item_spacing(&self) -> f32 {
         self.item_spacing
     }
 
-    /// カルーセルの長さ
-    pub fn available_space(&self) -> f32 {
-        self.available_space
-    }
-
     /// すべての位置でのキーラインの大きさの最小と最大
-    pub fn size_range(&self) -> (f32, f32) {
+    pub(crate) fn size_range(&self) -> (f32, f32) {
         (self.min_item_size, self.max_item_size)
     }
 
     /// `item_count` 個の項目をスクロールできる最大の量
-    pub fn max_scroll_offset(&self, item_count: usize) -> f32 {
+    pub(crate) fn max_scroll_offset(&self, item_count: usize) -> f32 {
         let count = item_count as f32;
         (self.item_size() * count + self.item_spacing * (count - 1.0) - self.available_space)
             .max(0.0)
     }
 
     /// スクロールの位置 `scroll_offset` でのキーライン
-    pub fn keylines_for_scroll_offset(
+    pub(crate) fn keylines_for_scroll_offset(
         &self,
         scroll_offset: f32,
         max_scroll_offset: f32,
@@ -839,7 +834,7 @@ impl Strategy {
     }
 
     /// 項目 `index` が止まる位置での、項目の始まりのカルーセルの始まりからの距離 (Compose の `getSnapPositionOffset`)
-    pub fn snap_position_offset(&self, index: usize, item_count: usize) -> f32 {
+    pub(crate) fn snap_position_offset(&self, index: usize, item_count: usize) -> f32 {
         if !self.is_valid() {
             return 0.0;
         }
