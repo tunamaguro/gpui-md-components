@@ -12,6 +12,7 @@ use gpui::{
 
 use crate::{
     Availability,
+    accessibility::A11yInfoExt,
     pointer::{DragHandler, PointerLayer, PointerState},
     roving::{self, GroupChild, RovingItem},
     slider::Scale,
@@ -462,7 +463,7 @@ impl DialSlider {
     ///
     /// `handler` には求められた値を渡す。表示を変えるには、`handler` で呼び出し側の状態を更新し、
     /// 次の描画で [`DialSlider::new`] に渡すこと。
-    /// 設定しない場合、支援技術に値を変える操作を公開しない
+    /// 設定しない場合、支援技術に値を変える操作を公開せず、読み取り専用として公開する
     pub fn on_change(mut self, handler: impl Fn(&f32, &mut Window, &mut App) + 'static) -> Self {
         self.on_change = Some(Rc::new(handler));
         self
@@ -515,6 +516,7 @@ impl RenderOnce for DialSlider {
                 }
             })
         });
+        let read_only = request.is_none();
         let inner = self
             .inner
             .role(accesskit::Role::Slider)
@@ -568,7 +570,13 @@ impl RenderOnce for DialSlider {
                         }
                     })
             });
-        pointer_layer(inner, pointer, self.on_pointer, Some(focus_handle))
+        pointer_layer(inner, pointer, self.on_pointer, Some(focus_handle)).a11y_info(
+            move |node: &mut accesskit::Node| {
+                if read_only {
+                    node.set_read_only();
+                }
+            },
+        )
     }
 }
 
@@ -810,6 +818,8 @@ mod tests {
         changes: Rc<RefCell<Vec<f32>>>,
         pointers: Rc<RefCell<Vec<DialPointer>>>,
         node: Option<accesskit::Node>,
+        /// on_change を設定するか
+        editable: bool,
     }
 
     impl Render for SliderView {
@@ -820,10 +830,12 @@ mod tests {
                 .step(1.0)
                 .track_focus(&self.focus_handle)
                 // 再描画を求めず、描画を挟まずに続く操作を確かめられるようにする
-                .on_change(cx.listener(|this, value: &f32, _, _| {
-                    this.changes.borrow_mut().push(*value);
-                    this.value = *value;
-                }))
+                .when(self.editable, |this| {
+                    this.on_change(cx.listener(|this, value: &f32, _, _| {
+                        this.changes.borrow_mut().push(*value);
+                        this.value = *value;
+                    }))
+                })
                 .on_pointer(move |pointer, _, _| pointers.borrow_mut().push(*pointer))
                 .aria_label("Minute")
                 .absolute()
@@ -843,12 +855,21 @@ mod tests {
         cx: &mut TestAppContext,
         value: f32,
     ) -> (gpui::Entity<SliderView>, &mut VisualTestContext) {
+        setup_slider_with(cx, value, true)
+    }
+
+    fn setup_slider_with(
+        cx: &mut TestAppContext,
+        value: f32,
+        editable: bool,
+    ) -> (gpui::Entity<SliderView>, &mut VisualTestContext) {
         let (view, cx) = add_test_window(cx, |_, cx| SliderView {
             value,
             focus_handle: cx.focus_handle(),
             changes: Rc::default(),
             pointers: Rc::default(),
             node: None,
+            editable,
         });
         cx.run_until_parked();
         (view, cx)
@@ -929,6 +950,7 @@ mod tests {
         assert_eq!(node.min_numeric_value(), Some(0.));
         assert_eq!(node.max_numeric_value(), Some(59.));
         assert_eq!(node.numeric_value_step(), Some(1.));
+        assert!(!node.is_read_only(), "ハンドラを持てば読み取り専用にしない");
         for action in [
             accesskit::Action::Increment,
             accesskit::Action::Decrement,
@@ -936,6 +958,24 @@ mod tests {
             accesskit::Action::Focus,
         ] {
             assert!(node.supports_action(action), "{action:?}");
+        }
+    }
+
+    #[gpui::test]
+    fn ハンドラを持たないスライダーは読み取り専用で値を変える操作を公開しない(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = setup_slider_with(cx, 17., false);
+        let node = view
+            .read_with(cx, |view, _| view.node.clone())
+            .expect("描画されていること");
+        assert!(node.is_read_only());
+        for action in [
+            accesskit::Action::Increment,
+            accesskit::Action::Decrement,
+            accesskit::Action::SetValue,
+        ] {
+            assert!(!node.supports_action(action), "{action:?}");
         }
     }
 }

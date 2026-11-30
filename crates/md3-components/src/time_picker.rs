@@ -84,12 +84,14 @@ enum Selection {
 /// [`TimePicker::on_change`] で求める
 ///
 /// - 時と分の表示を押すと、文字盤で選ぶものをその表示に切り替える。最初は時を選ぶ
-/// - 文字盤をマウスで押して離すか、ドラッグすると、ポインタの向きの時か分を選ぶ。押して離した場合は離したときに選び、
-///   文字盤の外で離すと取り消す。押した位置から 8dp を超えて動かすとドラッグになり、動かすたびに選ぶ。
+/// - 文字盤をマウスで押して離すか、ドラッグすると、ポインタの向きの時か分を選ぶ。
+///   押した位置から 8dp 以内の動きで離した場合は離したときに選び、文字盤の外で離すと選ばない。
+///   8dp を超えて動かすとドラッグになり、動かすたびに選ぶ。ドラッグで選んだ値は文字盤の外で離しても残る。
 ///   時は 1 時間ごと、分は 1 分ごとに選ぶ。
 ///   24 時間制の時は、中心から 85dp より内側なら内側の円の 12 時から 23 時を選ぶ。
 ///   ただし選んでいる時の円の内側を押した場合は、選んでいる時の円の数字を選ぶ。円の外側で押した操作では選ばない。
-///   時を選んでボタンを離すと、文字盤を分に切り替え、時の数字にあったフォーカスを分の文字盤に移す。
+///   時を選んでボタンを離すと (ドラッグは文字盤の外で離した場合も)、文字盤を分に切り替え、
+///   時の数字にあったフォーカスを分の文字盤に移す。
 ///   支援技術の利用中は切り替えない
 /// - 時の文字盤の数字は、矢印キーでフォーカスを移し、Enter・Space と支援技術からのクリック操作で選ぶ。
 ///   この操作では分に切り替えない
@@ -587,7 +589,12 @@ impl RenderOnce for TimePicker {
                     .collect();
                 let on_select = request.clone().map(|request| {
                     let last = last.clone();
+                    let selection = selection.clone();
                     move |hour: &u8, window: &mut Window, cx: &mut App| {
+                        // 描画を挟まずに分へ切り替えた後に、古い時の数字へ届いた支援技術の操作では選ばない
+                        if *selection.read(cx) != Selection::Hour {
+                            return;
+                        }
                         let base = last.get();
                         // 12 時間制の数字は描画時の午前・午後の値を持つため、描画を挟まずに切り替えた午前・午後に合わせる
                         let hour = match format {
@@ -644,7 +651,12 @@ impl RenderOnce for TimePicker {
                 let focus_visible = gpui_headless::is_focus_visible(&focus_handle, window, cx);
                 let on_change = request.clone().map(|request| {
                     let last = last.clone();
+                    let selection = selection.clone();
                     move |minute: &f32, window: &mut Window, cx: &mut App| {
+                        // 描画を挟まずに時へ切り替えた後に、古い分の文字盤へ届いた操作では選ばない
+                        if *selection.read(cx) != Selection::Minute {
+                            return;
+                        }
                         request(Time::new(last.get().hour, *minute as u8), window, cx);
                     }
                 });
