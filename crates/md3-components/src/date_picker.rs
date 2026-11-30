@@ -790,6 +790,7 @@ impl RenderOnce for DatePicker {
                         let row = (year - first_year) as usize / YEARS_IN_ROW;
                         let pitch = dp(tokens::SELECTION_YEAR_CONTAINER_HEIGHT)
                             + dp(YEARS_VERTICAL_PADDING);
+                        // 行は上下にリングの張り出しを含むが、その分だけ行の間隔を減らすため、行の間隔は同じ
                         year_scroll.set_offset(gpui::point(
                             gpui::px(0.),
                             -pitch * row.saturating_sub(1) as f32,
@@ -875,6 +876,8 @@ impl RenderOnce for DatePicker {
         // 年の一覧。選んだ年の、表示している月と同じ月を表示して、日付の表示に戻す
         let mut year_font = theme.text_style(tokens::SELECTION_YEAR_LABEL_TEXT_FONT);
         year_font.color = None;
+        // 年のフォーカスリングがセルの外へ張り出す幅
+        let ring_outset = dp(focus_ring::OUTWARD_OFFSET) + dp(focus_ring::WIDTH);
         let years = YearGrid::new(
             (self.id.clone(), "years"),
             first_year..=last_year,
@@ -901,7 +904,9 @@ impl RenderOnce for DatePicker {
                 });
             }
         })
-        .row(|row| row.flex_none().justify_around())
+        // リングの張り出しを行の上下に含め、上端と下端の行のリングも表示範囲に入れる。
+        // その分だけ行の間隔を減らし、行の中心の間隔は変えない
+        .row(move |row| row.flex_none().justify_around().py(ring_outset))
         .blank(|blank| {
             blank
                 .flex_none()
@@ -949,7 +954,7 @@ impl RenderOnce for DatePicker {
                         this.border(dp(tokens::DATE_TODAY_CONTAINER_OUTLINE_WIDTH))
                             .border_color(theme.color(tokens::DATE_TODAY_CONTAINER_OUTLINE_COLOR))
                     });
-                let outset = dp(focus_ring::OUTWARD_OFFSET) + dp(focus_ring::WIDTH);
+                let outset = ring_outset;
                 let mut element = element
                     .group(group.clone())
                     .relative()
@@ -1010,7 +1015,7 @@ impl RenderOnce for DatePicker {
         })
         .aria_label("Year picker visible")
         .h(dp(YEAR_PICKER_HEIGHT))
-        .gap(dp(YEARS_VERTICAL_PADDING))
+        .gap(dp(YEARS_VERTICAL_PADDING) - ring_outset * 2.)
         .overflow_y_scroll();
 
         // 曜日と日付
@@ -1231,6 +1236,9 @@ mod tests {
 
     /// 年の一覧の上端。見出し 120dp、区切り線 1dp、月の行 56dp の下
     const YEARS_TOP: f32 = 120. + 1. + 56.;
+    /// 年の行の上下に含めるフォーカスリングの張り出し (2dp の間隔と 3dp の幅)。
+    /// 年のセルは行の上端からこの分だけ下にあり、行と行の間はセルの間隔 16dp からこの 2 倍を引いた 6dp
+    const YEAR_RING_OUTSET: f32 = 5.;
 
     #[gpui::test]
     fn 年を選ぶボタンで年の一覧を開き_選んだ年の同じ月を表示する(
@@ -1243,10 +1251,18 @@ mod tests {
         // 列は 336dp を 3 等分した 112dp の中央に置く
         assert_eq!(
             quads(cx, tokens::SELECTION_YEAR_SELECTED_CONTAINER_COLOR),
-            [(12. + 56. - 36., YEARS_TOP + 36. + 16., 72., 36.)]
+            [(
+                12. + 56. - 36.,
+                YEARS_TOP + YEAR_RING_OUTSET + 36. + 16.,
+                72.,
+                36.
+            )]
         );
         cx.simulate_click(
-            point(px(12. + 112. + 56.), px(YEARS_TOP + 52. + 18.)),
+            point(
+                px(12. + 112. + 56.),
+                px(YEARS_TOP + YEAR_RING_OUTSET + 52. + 18.),
+            ),
             Modifiers::none(),
         );
         cx.run_until_parked();
@@ -1263,7 +1279,12 @@ mod tests {
         // 2027 年は 2 行目の 1 列目
         assert_eq!(
             quads(cx, tokens::SELECTION_YEAR_SELECTED_CONTAINER_COLOR),
-            [(12. + 56. - 36., YEARS_TOP + 52., 72., 36.)]
+            [(
+                12. + 56. - 36.,
+                YEARS_TOP + YEAR_RING_OUTSET + 52.,
+                72.,
+                36.
+            )]
         );
     }
 
@@ -1287,7 +1308,7 @@ mod tests {
         press(cx);
         // 1 行目と 2 行目の間の余白
         cx.simulate_click(
-            point(px(12. + 56.), px(YEARS_TOP + 36. + 8.)),
+            point(px(12. + 56.), px(YEARS_TOP + YEAR_RING_OUTSET + 36. + 8.)),
             Modifiers::none(),
         );
         cx.simulate_keystrokes("right");
@@ -1318,7 +1339,7 @@ mod tests {
         // 一覧の下の区切り線
         cx.simulate_click(point(px(100.), px(YEARS_TOP + 335.5)), Modifiers::none());
         // 1 行目と 2 行目の間の余白を右ボタンで押す
-        let gap = point(px(12. + 56.), px(YEARS_TOP + 36. + 8.));
+        let gap = point(px(12. + 56.), px(YEARS_TOP + YEAR_RING_OUTSET + 36. + 8.));
         cx.simulate_mouse_down(gap, gpui::MouseButton::Right, Modifiers::none());
         cx.simulate_mouse_up(gap, gpui::MouseButton::Right, Modifiers::none());
         cx.simulate_keystrokes("right");
