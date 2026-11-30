@@ -1365,7 +1365,8 @@ mod tests {
         settle(cx);
         cx.simulate_event(gpui::ScrollEvent {
             position: point(px(200.), px(20.)),
-            delta: gpui::ScrollDelta::Pixels(point(px(100.), px(0.))),
+            // 始まりの端で切り詰められないよう、寄せる向きへスクロールする
+            delta: gpui::ScrollDelta::Pixels(point(px(-100.), px(0.))),
             ..Default::default()
         });
         settle(cx);
