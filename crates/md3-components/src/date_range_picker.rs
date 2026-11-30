@@ -23,7 +23,7 @@ use std::rc::Rc;
 use gpui::{
     App, ElementId, InteractiveElement, IntoElement, ParentElement, Refineable, RenderOnce,
     StatefulInteractiveElement, StyleRefinement, Styled, Window, accesskit, div,
-    prelude::FluentBuilder,
+    prelude::FluentBuilder, relative,
 };
 use gpui_headless::calendar::Date;
 use gpui_headless::range_calendar::{DateRange, RangeCalendar};
@@ -68,7 +68,8 @@ type EnabledFn = Rc<dyn Fn(&Date) -> bool>;
 /// [`DateRangePicker::year_range`] のすべての月を縦に並べてスクロールする一覧を置く。
 /// 月ごとに November 2026 のような見出しと、日曜日から始まる 6 週の日付を並べる。
 /// 範囲の始まりと終わりの日付を円で示し、始まりと終わりがそろうと、その間を帯で塗る。
-/// 一覧は残りの高さに広がるため、[`Styled`] で高さを指定すること。幅は 360dp
+/// 一覧は残りの高さに広がるため、[`Styled`] で高さを指定すること。幅は既定で 360dp で、[`Styled`] で広げると、
+/// 曜日と日付を並べる 7 つの列に余った幅を等しく配る
 ///
 /// [`DatePickerDisplayMode::Input`] では、タイトルを Enter dates にし、区切り線の下に始まりと終わりの日付を
 /// MM/DD/YYYY の形で入れる 2 つの欄を並べる。8 桁そろった日付が選べない日付か年の範囲の外であるか、
@@ -341,6 +342,8 @@ impl RenderOnce for DateRangePicker {
         // 曜日の見出し
         let mut weekday_font = theme.text_style(tokens::WEEKDAYS_LABEL_TEXT_FONT);
         weekday_font.color = Some(theme.color(tokens::WEEKDAYS_LABEL_TEXT_COLOR));
+        // 曜日と日付は 7 つの等しい幅の列の中央に置き、幅を広げたときは余った幅を列に等しく配る。
+        // Compose の範囲の帯 (`drawRangeBackground`) は、この並べ方での日付の位置から帯を塗る
         let mut weekdays = div()
             .flex()
             .flex_none()
@@ -349,10 +352,11 @@ impl RenderOnce for DateRangePicker {
                 div()
                     .id((self.id.clone(), format!("weekday-{index}")))
                     .flex()
-                    .flex_none()
+                    .flex_1()
+                    .min_w_0()
                     .items_center()
                     .justify_center()
-                    .size(dp(CELL_SIZE))
+                    .h(dp(CELL_SIZE))
                     .role(accesskit::Role::Label)
                     .aria_label(*name)
                     .child(&name[..1])
@@ -398,27 +402,32 @@ impl RenderOnce for DateRangePicker {
         })
         .grid(move |date, grid| grid.aria_label(month_name(date)))
         .week(move |week, row| {
-            // 範囲の帯は、日付の容器と同じ高さで、範囲の両端では日付の中央まで塗る (Compose の `drawRangeBackground`)
+            // 範囲の帯は、日付の容器と同じ高さで、範囲の両端では日付の中央まで塗り、同じ月の次の週へ続く側は行の端まで、
+            // 月の最初と最後の日付では列の端まで塗る。列は等しい幅のため、位置は行の幅に対する割合だけで決まる。
+            // 日付のフォーカスリングは列の外にはみ出すため、帯は日付より先に行に描く
             let band = week.band.map(|band| {
-                let cell = dp(CELL_SIZE);
-                let left = cell * band.first as f32
-                    + if band.from_start {
-                        cell / 2.
-                    } else {
-                        gpui::px(0.)
-                    };
-                let right = cell * band.last as f32 + if band.to_end { cell / 2. } else { cell };
+                let column = |position: f32| relative(position / 7.);
+                let left = if band.from_start {
+                    band.first as f32 + 0.5
+                } else {
+                    band.first as f32
+                };
+                let right = if band.to_end {
+                    band.last as f32 + 0.5
+                } else {
+                    band.last as f32 + 1.
+                };
                 div()
                     .absolute()
-                    .top((cell - dp(tokens::DATE_STATE_LAYER_HEIGHT)) / 2.)
-                    .left(left)
-                    .w(right - left)
+                    .top((dp(CELL_SIZE) - dp(tokens::DATE_STATE_LAYER_HEIGHT)) / 2.)
+                    .left(column(left))
+                    .right(column(7. - right))
                     .h(dp(tokens::DATE_STATE_LAYER_HEIGHT))
                     .bg(band_color)
             });
             row.relative().children(band)
         })
-        .blank(|blank| blank.flex_none().size(dp(CELL_SIZE)))
+        .blank(|blank| blank.flex_1().min_w_0().h(dp(CELL_SIZE)))
         .day({
             let theme = theme.clone();
             move |day, cell, _, _| {
@@ -486,10 +495,11 @@ impl RenderOnce for DateRangePicker {
                 let mut cell =
                     cell.group(group.clone())
                         .flex()
-                        .flex_none()
+                        .flex_1()
+                        .min_w_0()
                         .items_center()
                         .justify_center()
-                        .size(dp(CELL_SIZE))
+                        .h(dp(CELL_SIZE))
                         .aria_label(label.join(", "))
                         .child(
                             div()
@@ -600,6 +610,8 @@ mod tests {
         selection: DateRange,
         mode: DatePickerDisplayMode,
         changes: Rc<RefCell<Vec<DateRange>>>,
+        /// ピッカーの幅。`None` なら既定の幅
+        width: Option<f32>,
     }
 
     impl Render for RangeView {
@@ -620,7 +632,8 @@ mod tests {
                             cx.notify();
                         },
                     ))
-                    .h(px(520.)),
+                    .h(px(520.))
+                    .when_some(self.width, |this, width| this.w(px(width))),
             )
         }
     }
@@ -636,6 +649,7 @@ mod tests {
                 selection,
                 mode: DatePickerDisplayMode::Picker,
                 changes: Rc::default(),
+                width: None,
             }
         });
         cx.update(|window, _| window.activate_window());
@@ -675,7 +689,7 @@ mod tests {
             },
         );
         // 2026 年 11 月は日曜日から始まる。10 日は 2 週目の火曜日、20 日は 3 週目の金曜日
-        let bands = quads(cx, tokens::RANGE_SELECTION_ACTIVE_INDICATOR_CONTAINER_COLOR);
+        let bands = bands(cx);
         assert_eq!(bands.len(), 2, "週ごとに帯を塗ること: {bands:?}");
         let (first, second) = (bands[0], bands[1]);
         assert_eq!(
@@ -692,6 +706,92 @@ mod tests {
                 .map(|circle| (circle.0, circle.2))
                 .collect::<Vec<_>>(),
             [(12. + 48. * 2. + 4., 40.), (12. + 48. * 5. + 4., 40.)]
+        );
+    }
+
+    /// 範囲の帯を、行ごとに隣り合う矩形をつないだ矩形 (x, y, 幅, 高さ) にする
+    fn bands(cx: &mut VisualTestContext) -> Vec<(f32, f32, f32, f32)> {
+        let mut pieces = quads(cx, tokens::RANGE_SELECTION_ACTIVE_INDICATOR_CONTAINER_COLOR);
+        pieces.sort_by(|a, b| {
+            (a.1, a.0)
+                .partial_cmp(&(b.1, b.0))
+                .expect("座標は NaN でないこと")
+        });
+        let mut bands: Vec<(f32, f32, f32, f32)> = Vec::new();
+        for piece in pieces {
+            match bands.last_mut() {
+                Some(band) if band.1 == piece.1 && (band.0 + band.2 - piece.0).abs() < 0.01 => {
+                    band.2 = piece.0 + piece.2 - band.0;
+                }
+                _ => bands.push(piece),
+            }
+        }
+        bands
+    }
+
+    #[gpui::test]
+    fn 幅を広げると余った幅を列に配り_帯も日付に合わせる(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = setup(
+            cx,
+            DateRange {
+                start: Some(date(2026, 11, 10)),
+                end: Some(date(2026, 11, 20)),
+            },
+        );
+        view.update(cx, |view, cx| {
+            view.width = Some(500.);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        // 行の幅は 500 - 12 * 2 = 476 で、7 つの列の幅は 68。日付は列の中央に置く
+        let center = |i: f32| 12. + 68. * i + 34.;
+        let circles = quads(cx, tokens::DATE_SELECTED_CONTAINER_COLOR);
+        assert_eq!(
+            circles
+                .iter()
+                .map(|circle| (circle.0, circle.2))
+                .collect::<Vec<_>>(),
+            [(center(2.) - 20., 40.), (center(5.) - 20., 40.)]
+        );
+        let bands = bands(cx);
+        assert_eq!(bands.len(), 2, "週ごとに帯を塗ること: {bands:?}");
+        // 10 日の週は 10 日の中央から行の右端まで、20 日の週は行の左端から 20 日の中央まで
+        assert_eq!(
+            (bands[0].0, bands[0].0 + bands[0].2),
+            (center(2.), 12. + 476.)
+        );
+        assert_eq!((bands[1].0, bands[1].0 + bands[1].2), (12., center(5.)));
+    }
+
+    #[gpui::test]
+    fn 月をまたぐ範囲の帯は月の最後と最初の日付の列の端で止める(
+        cx: &mut TestAppContext,
+    ) {
+        // 2026 年 11 月 30 日は月曜日、12 月 1 日は火曜日。月ごとに、その月の日付の列までだけ塗る
+        let (_, cx) = setup(
+            cx,
+            DateRange {
+                start: Some(date(2026, 11, 28)),
+                end: Some(date(2026, 12, 2)),
+            },
+        );
+        let spans: Vec<(f32, f32)> = bands(cx)
+            .iter()
+            .map(|band| (band.0, band.0 + band.2))
+            .collect();
+        let column = |i: f32| 12. + 48. * i;
+        assert_eq!(
+            spans,
+            [
+                // 28 日 (土曜日) の中央から行の右端まで
+                (column(6.) + 24., column(7.)),
+                // 29 日の列の左端から 30 日 (月曜日) の列の右端まで
+                (column(0.), column(2.)),
+                // 1 日 (火曜日) の列の左端から 2 日の中央まで
+                (column(2.), column(3.) + 24.),
+            ]
         );
     }
 

@@ -185,6 +185,8 @@ struct InputState {
     synced: Option<Date>,
     /// 欄の数字が変わったときに確かめた誤り
     error: Option<String>,
+    /// IME で変換中の間、欄に表示する文字列
+    composing: Option<SharedString>,
 }
 
 /// 文字の入力とカレンダーの表示を切り替えるボタン。`input_mode` なら今は文字の入力の表示で、カレンダーへ切り替える
@@ -268,6 +270,7 @@ pub(crate) fn date_input_field(field: DateInputField, window: &mut Window, cx: &
             error: check(&digits),
             digits,
             synced: selected,
+            composing: None,
         }
     });
     if state.read(cx).synced != selected {
@@ -283,18 +286,26 @@ pub(crate) fn date_input_field(field: DateInputField, window: &mut Window, cx: &
                 digits,
                 synced: selected,
                 error,
+                composing: None,
             }
         });
     }
-    let (text, error) = {
-        let state = state.read(cx);
-        (state.digits.clone(), state.error.clone())
-    };
-
     let field_focus = window
         .use_keyed_state((id.clone(), "focus"), cx, |_, cx| cx.focus_handle())
         .read(cx)
         .clone();
+    // IME が変換を終えずにフォーカスが移った場合も、変換中の文字列を残さず数字の表示へ戻す
+    if state.read(cx).composing.is_some() && !field_focus.is_focused(window) {
+        state.update(cx, |state, _| state.composing = None);
+    }
+    let (text, error) = {
+        let state = state.read(cx);
+        let text = state
+            .composing
+            .clone()
+            .unwrap_or_else(|| input_text(&state.digits).into());
+        (text, state.error.clone())
+    };
     if autofocus {
         // 表示し始めたらフォーカスを移す。ほかの要素を描いた後で描かれる場合があるため、
         // 同じフレームで複数の要素がフォーカスを持たないよう、描き終えてから移す。
@@ -309,19 +320,38 @@ pub(crate) fn date_input_field(field: DateInputField, window: &mut Window, cx: &
         }
     }
 
-    let field = TextField::new(id, input_text(&text))
+    let field = TextField::new(id, text)
         .variant(TextFieldVariant::Outlined)
         .label(label)
         .placeholder("MM/DD/YYYY")
         .track_focus(&field_focus)
         .error(error.is_some())
         .when_some(error.clone(), |this, error| this.supporting_text(error))
-        .on_change(move |value, window, cx| {
+        .on_edit(move |edit, window, cx| {
+            if edit.composing {
+                // 変換中の文字列は確かめずに表示し、変換を続けさせる。確定したときに確かめる
+                state.update(cx, |state, cx| {
+                    state.composing = Some(edit.new_text.clone());
+                    cx.notify();
+                });
+                return;
+            }
+            // 変換を終えたら、受け入れなかった場合も変換中の文字列をやめて数字の表示へ戻す
+            if state.read(cx).composing.is_some() {
+                state.update(cx, |state, cx| {
+                    state.composing = None;
+                    cx.notify();
+                });
+            }
             let mut new_digits = String::new();
-            for c in value.chars() {
+            for c in edit.new_text.chars() {
                 match c {
                     '0'..='9' => new_digits.push(c),
-                    '/' => {}
+                    // 日本語の IME などで入れた全角の数字は、半角の数字として受け入れる
+                    '０'..='９' => {
+                        new_digits.push(char::from(b'0' + (c as u32 - '０' as u32) as u8))
+                    }
+                    '/' | '／' => {}
                     _ => return,
                 }
             }
@@ -532,7 +562,8 @@ pub(crate) fn styled_calendar(
 /// - 日付の操作は [`Calendar`] と同じ。キー操作で月の外の日付へ移ると、表示する月も変える。
 ///   [`DatePicker::year_range`] の外の日付へは移らない
 /// - 日付を入れる欄は、数字を 8 桁まで受け付け、月と日の後ろに区切りの `/` を表示する。ほかの文字を入れる編集と、
-///   区切りだけを消す編集は受け付けない。8 桁そろうと日付として確かめ、選べる日付ならその日付を、
+///   区切りだけを消す編集は受け付けない。全角の数字と `／` は半角の数字と `/` として受け付ける。
+///   IME で変換中の文字列は確かめずにそのまま表示し、確定したときに確かめる。8 桁そろうと日付として確かめ、選べる日付ならその日付を、
 ///   そろっていないか選べない日付なら `None` を [`DatePicker::on_change`] で求める。
 ///   選べない日付なら欄の下に理由を示す。欄の文字は、[`DatePicker::new`] に渡す日付が欄の日付と違う日付に
 ///   変わったときに、その日付にそろえる。
@@ -1585,6 +1616,16 @@ mod tests {
         let mut expected = vec![None; 7];
         expected.push(Some(date(2026, 11, 25)));
         assert_eq!(changes(&view, cx), expected);
+        assert_eq!(field_text(cx), "11/25/2026");
+    }
+
+    #[gpui::test]
+    fn 全角の数字と区切りは半角の数字と区切りとして受け入れる(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = setup_input(cx, None);
+        type_text(cx, "１１／２５２０２６");
+        assert_eq!(changes(&view, cx).last(), Some(&Some(date(2026, 11, 25))));
         assert_eq!(field_text(cx), "11/25/2026");
     }
 

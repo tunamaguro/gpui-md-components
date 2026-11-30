@@ -242,7 +242,8 @@ impl TextField {
     /// 確定した文字列で置き換えた 1 回の編集として、`composing` を `false` にして渡す。
     /// IME からの空の確定は変換の取り消しとして、変換を始める前の文字列と選択に戻し、文字列を変えない編集を渡す。
     /// 変換中の範囲の外も置き換えた場合は、文字列全体を置き換えた編集として渡す。
-    /// 変換中の編集を受け入れなかった場合は変換を終える。
+    /// 変換中の編集を受け入れなかった場合は変換を終える。変換中にフォーカスが外れた場合は、
+    /// フォーカスが無い状態で描いたときに、そのときの文字列のまま変換を終える。
     /// 受け入れなかった編集で文字列が戻る場合は、選択も編集する前に戻す。
     /// [`TextField::on_change`] と両方を呼んだ場合は、後に呼んだ方のハンドラだけを呼ぶ
     pub fn on_edit(mut self, handler: impl Fn(&TextEdit, &mut Window, &mut App) + 'static) -> Self {
@@ -400,7 +401,9 @@ impl RenderOnce for TextField {
                 .as_ref()
                 .map(|_| (state.model.text.clone(), state.model.cursor()));
             let synced = state.model.sync(&self.value);
-            if synced {
+            // IME が変換を終えずにフォーカスが外れた場合も、戻ったときの入力で変換中だった範囲を置き換えないよう変換を終える
+            if synced || !focused {
+                state.model.marked = None;
                 state.composition = None;
             }
             // 受け入れられなかった編集は、選択も編集する前に戻す
@@ -2315,6 +2318,34 @@ mod tests {
         assert_eq!(value(&view, cx), "09");
         cx.simulate_input("x");
         assert_eq!(value(&view, cx), "x", "すべてを選択した状態に戻すこと");
+    }
+
+    #[gpui::test]
+    fn 変換を終えずにフォーカスが外れると変換を終える(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = setup(cx, "ab");
+        focus(cx);
+        cx.simulate_keystrokes("end");
+        let state = view
+            .read_with(cx, |view, _| view.edit_state.clone())
+            .expect("描画済みであること");
+        state.update_in(cx, |state, window, cx| {
+            state.replace_and_mark_text_in_range(None, "c", None, window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(value(&view, cx), "abc");
+        cx.update(|window, cx| window.blur(cx));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        focus(cx);
+        cx.simulate_keystrokes("home");
+        cx.simulate_input("x");
+        assert_eq!(
+            value(&view, cx),
+            "xabc",
+            "変換中だった範囲ではなくカーソルの位置に入れること"
+        );
     }
 
     #[gpui::test]
