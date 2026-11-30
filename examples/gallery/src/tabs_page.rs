@@ -4,8 +4,9 @@ use crate::scroll_page::ScrollPage;
 use gpui::{
     Context, FocusHandle, InteractiveElement as _, IntoElement, ParentElement as _,
     Refineable as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
-    div, px,
+    canvas, div, px,
 };
+use gpui_headless::scroll_area::request_reveal;
 use md3_components::{Tab, TabPanel, TabRow, TabRowLayout, TabRowVariant};
 use md3_theme::md3_color::ColorRole;
 use md3_theme::md3_tokens::focus_ring;
@@ -79,6 +80,21 @@ impl Render for TabsPage {
                 .border_color(gpui::transparent_black())
                 .focus_visible(|style| style.border_color(ring_color))
                 .child(label(&theme, id, format!("{name} content")))
+                // TabPanel が求めるのは枠線の内側のため、枠線まで ScrollPage の表示範囲に収める
+                .child({
+                    let focus_handle = focus_handle.clone();
+                    let width = dp(focus_ring::WIDTH);
+                    canvas(
+                        move |bounds, window, cx| {
+                            if focus_handle.is_focused(window) {
+                                request_reveal(bounds.dilate(width), cx);
+                            }
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .size_full()
+                })
         };
 
         let page = ScrollPage::new("tabs-page", window, cx);
