@@ -221,7 +221,8 @@ impl TextField {
     /// 編集した後の文字列とも編集する前の文字列とも違う文字列を渡した場合は、選択をやめ、
     /// カーソルを渡した文字列の対応する位置に置く。
     /// 編集した後の文字列と先頭か末尾で一致する部分にあったカーソルは、その部分の中の位置を保ち、
-    /// それ以外のカーソルは、渡した文字列の変わった部分の末尾に置く。
+    /// それ以外のカーソルは、渡した文字列が編集した後の文字列と同じバイト数で、同じ位置が文字の境界なら同じ位置に、
+    /// そうでなければ渡した文字列の変わった部分の末尾に置く。
     /// 設定しない場合、部品は文字列を編集させず、支援技術には read-only として公開される。
     /// [`TextField::on_edit`] と両方を呼んだ場合は、後に呼んだ方のハンドラだけを呼ぶ
     pub fn on_change(
@@ -1025,7 +1026,8 @@ struct Composition {
 
 /// `edited` の `cursor` の位置を、`edited` を書き換えた `value` の位置に移す
 ///
-/// 先頭と末尾で一致する部分の中なら、その部分の中の位置を保つ。それ以外は `value` の変わった部分の末尾にする
+/// 先頭と末尾で一致する部分の中なら、その部分の中の位置を保つ。それ以外は、長さが同じで同じ位置が文字の境界なら
+/// 同じ位置に、そうでなければ `value` の変わった部分の末尾にする
 fn remap_cursor(edited: &str, cursor: usize, value: &str) -> usize {
     let prefix: usize = edited
         .chars()
@@ -1044,6 +1046,9 @@ fn remap_cursor(edited: &str, cursor: usize, value: &str) -> usize {
         cursor
     } else if cursor >= edited.len() - suffix {
         value.len() - (edited.len() - cursor)
+    } else if edited.len() == value.len() && value.is_char_boundary(cursor) {
+        // 大文字にするなど、長さを変えない書き換え
+        cursor
     } else {
         value.len() - suffix
     }
@@ -2158,6 +2163,10 @@ mod tests {
         // 変わった部分の中は、その末尾
         assert_eq!(remap_cursor("abXYZcd", 3, "abQcd"), 3);
         assert_eq!(remap_cursor("aあb", 4, "aいいb"), 7);
+        // 長さを変えない書き換えは、変わった部分の中でも同じ位置を保つ
+        assert_eq!(remap_cursor("adbc", 2, "ADBC"), 2);
+        // 同じ位置が文字の境界でなければ、変わった部分の末尾にする
+        assert_eq!(remap_cursor("abcd", 1, "あb"), 4);
     }
 
     #[gpui::test]

@@ -17,7 +17,7 @@ use gpui::{
     Refineable, RenderOnce, SharedString, StatefulInteractiveElement, StyleRefinement, Styled,
     Window, div, prelude::FluentBuilder,
 };
-use gpui_headless::text_field::TextField as HeadlessTextField;
+use gpui_headless::text_field::{TextEdit, TextField as HeadlessTextField};
 use md3_icons::StyledIcon;
 
 use crate::field::{Field, FieldVariant};
@@ -27,7 +27,7 @@ use md3_theme::{SharedTheme, ThemeExt};
 /// 入力欄の層が入力欄の hover を知るための group 名
 const GROUP: &str = "md3-text-field";
 
-type ChangeHandler = Box<dyn Fn(&SharedString, &mut Window, &mut App)>;
+type ChangeHandler = Box<dyn Fn(&TextEdit, &mut Window, &mut App)>;
 
 /// テキストフィールドの入力欄の種類
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -231,6 +231,19 @@ impl TextField {
         mut self,
         handler: impl Fn(&SharedString, &mut Window, &mut App) + 'static,
     ) -> Self {
+        self.on_change = Some(Box::new(move |edit: &TextEdit, window, cx| {
+            handler(&edit.new_text, window, cx)
+        }));
+        self
+    }
+
+    /// [`TextField::on_change`] と同じ操作で、編集した後の文字列の代わりに、IME で変換中かを含む編集を渡す。
+    /// 編集の内容は [`HeadlessTextField::on_edit`] と同じ
+    #[cfg(feature = "date-picker")]
+    pub(crate) fn on_edit(
+        mut self,
+        handler: impl Fn(&TextEdit, &mut Window, &mut App) + 'static,
+    ) -> Self {
         self.on_change = Some(Box::new(handler));
         self
     }
@@ -302,7 +315,7 @@ impl RenderOnce for TextField {
             input = input.aria_description(text.clone());
         }
         if let Some(on_change) = self.on_change {
-            input = input.on_change(on_change);
+            input = input.on_edit(on_change);
         }
         let placeholder = self
             .placeholder
