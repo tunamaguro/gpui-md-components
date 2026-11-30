@@ -1,5 +1,6 @@
 //! ナビゲーションレールを並べるページ
 
+use crate::scroll_page::ScrollPage;
 use gpui::{
     Context, FocusHandle, InteractiveElement as _, IntoElement, ParentElement as _,
     Refineable as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
@@ -39,7 +40,7 @@ impl NavigationRailPage {
 }
 
 impl Render for NavigationRailPage {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.md3_theme().clone();
         let name = DESTINATIONS[self.selected].0;
         // ヘッダーのメニューボタンでレールを展開し、折りたたむ。折りたたんだ 96dp の幅の中央に置く
@@ -87,27 +88,31 @@ impl Render for NavigationRailPage {
             .focus_visible(|style| style.border_color(theme.color(focus_ring::COLOR)))
             .child(label(&theme, "rail-content", format!("{name} content")));
 
-        div()
-            .id("navigation-rail-page")
-            .size_full()
-            .overflow_y_scroll()
-            .bg(theme.color(ColorRole::Surface))
-            .text_color(theme.color(ColorRole::OnSurface))
-            .p_6()
-            .flex()
-            .flex_col()
-            .items_start()
-            .gap_6()
-            .child(label(&theme, "rail-caption", "Collapsed and expanded rail"))
-            .child(
-                div()
-                    .flex()
-                    .w_full()
-                    .h(px(480.))
-                    .bg(theme.color(ColorRole::SurfaceContainerLowest))
-                    .child(rail)
-                    .child(panel),
-            )
+        let page = ScrollPage::new("navigation-rail-page", window, cx);
+        page.wrap(
+            page.area()
+                .aria_label("Navigation Rail")
+                .bg(theme.color(ColorRole::Surface))
+                .text_color(theme.color(ColorRole::OnSurface))
+                .child(
+                    div()
+                        .p_6()
+                        .flex()
+                        .flex_col()
+                        .items_start()
+                        .gap_6()
+                        .child(label(&theme, "rail-caption", "Collapsed and expanded rail"))
+                        .child(
+                            div()
+                                .flex()
+                                .w_full()
+                                .h(px(480.))
+                                .bg(theme.color(ColorRole::SurfaceContainerLowest))
+                                .child(rail)
+                                .child(panel),
+                        ),
+                ),
+        )
     }
 }
 

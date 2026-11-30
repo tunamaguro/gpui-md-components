@@ -430,10 +430,12 @@ impl<T> StatefulInteractiveElement for Tab<T> {}
 /// 支援技術には role `tabpanel` として公開される。名前は `aria_label` で、選ばれたタブと同じ名前を与えること。
 /// パネル自身はフォーカスを持たない。パネルの中に Tab で到達できる要素が無い場合と、最初の内容がフォーカスできない場合は、
 /// `tab_stop(true)` にしたフォーカスを `track_focus` で渡し、Tab でパネルに到達できるようにすること。
+/// `track_focus` で渡したフォーカスを受けると、パネルを囲む [`ScrollArea`](crate::scroll_area::ScrollArea) の表示範囲に収める。
 /// 見た目は [`Styled`] と [`InteractiveElement`] で呼び出し側が付ける
 #[derive(IntoElement)]
 pub struct TabPanel {
     inner: Stateful<Div>,
+    focus_handle: Option<FocusHandle>,
 }
 
 impl TabPanel {
@@ -443,13 +445,20 @@ impl TabPanel {
     pub fn new(id: impl Into<ElementId>) -> Self {
         Self {
             inner: div().id(id),
+            focus_handle: None,
         }
     }
 }
 
 impl RenderOnce for TabPanel {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
-        self.inner.role(accesskit::Role::TabPanel)
+        self.inner.role(accesskit::Role::TabPanel).when_some(
+            self.focus_handle,
+            |this, focus_handle| {
+                this.track_focus(&focus_handle)
+                    .child(scroll_into_view_on_focus(&focus_handle))
+            },
+        )
     }
 }
 
@@ -468,6 +477,12 @@ impl ParentElement for TabPanel {
 impl InteractiveElement for TabPanel {
     fn interactivity(&mut self) -> &mut Interactivity {
         self.inner.interactivity()
+    }
+
+    // 表示を求める要素を render で置くため、渡されたフォーカスを持っておく
+    fn track_focus(mut self, focus_handle: &FocusHandle) -> Self {
+        self.focus_handle = Some(focus_handle.clone());
+        self
     }
 }
 
@@ -1098,5 +1113,49 @@ mod tests {
         assert_eq!(changes(&view, cx), vec!["pear"]);
         cx.simulate_keystrokes("left");
         assert_eq!(focused(&view, cx), Some("apple"));
+    }
+
+    /// 高さ 100 の領域の中で、高さ 300 の空白の後に置いた、色を塗ったパネル
+    struct PanelInAreaView {
+        panel: FocusHandle,
+    }
+
+    impl Render for PanelInAreaView {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            crate::scroll_area::ScrollArea::new("area")
+                .h(px(100.))
+                .child(div().flex_none().h(px(300.)))
+                .child(
+                    TabPanel::new("panel")
+                        .track_focus(&self.panel)
+                        .flex_none()
+                        .h(px(50.))
+                        .bg(gpui::red()),
+                )
+        }
+    }
+
+    #[gpui::test]
+    fn フォーカスを受けたパネルを囲むスクロール領域の表示範囲に収める(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = add_test_window(cx, |_, cx| PanelInAreaView {
+            panel: cx.focus_handle().tab_stop(true),
+        });
+        let panel = view.read_with(cx, |view, _| view.panel.clone());
+        cx.update(|window, cx| window.focus(&panel, cx));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+        let top = cx.update(|window, _| {
+            let scale = window.scale_factor();
+            window
+                .painted_quads()
+                .into_iter()
+                .find(|quad| quad.background == gpui::red().into())
+                .map(|quad| quad.bounds.origin.y.0 / scale)
+        });
+        // 下端 350 を表示範囲の下端 100 に合わせる
+        assert_eq!(top, Some(50.));
     }
 }

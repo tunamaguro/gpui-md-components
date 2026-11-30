@@ -1,8 +1,9 @@
 //! カードを並べるページ
 
+use crate::scroll_page::ScrollPage;
 use gpui::{
-    Context, InteractiveElement as _, IntoElement, ParentElement as _, Refineable as _, Render,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    Context, IntoElement, ParentElement as _, Refineable as _, Render, SharedString, Styled as _,
+    Window, div, px,
 };
 use md3_components::{Card, CardVariant};
 use md3_theme::md3_color::ColorRole;
@@ -23,7 +24,7 @@ pub struct CardPage {
 }
 
 impl Render for CardPage {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.md3_theme().clone();
         // 見出しと本文を縦に並べたカードの中身。`id` はテキストのノードの id に使う
         let content = |id: &str, title: &str, body: &str| {
@@ -43,62 +44,70 @@ impl Render for CardPage {
             ]
         };
 
-        div()
-            .id("card-page")
-            .size_full()
-            .overflow_y_scroll()
-            .bg(theme.color(ColorRole::Surface))
-            .text_color(theme.color(ColorRole::OnSurface))
-            .p_6()
-            .flex()
-            .flex_col()
-            .items_start()
-            .gap_6()
-            .child(text(
-                &theme,
-                TypeScale::BodyMedium,
-                "clicks".to_owned(),
-                format!(
-                    "押した回数: {} / 最後に押したカード: {}",
-                    self.clicks,
-                    self.last_clicked.unwrap_or("なし")
+        let page = ScrollPage::new("card-page", window, cx);
+        page.wrap(
+            page.area()
+                .aria_label("Card")
+                .bg(theme.color(ColorRole::Surface))
+                .text_color(theme.color(ColorRole::OnSurface))
+                .child(
+                    div()
+                        .p_6()
+                        .flex()
+                        .flex_col()
+                        .items_start()
+                        .gap_6()
+                        .child(text(
+                            &theme,
+                            TypeScale::BodyMedium,
+                            "clicks".to_owned(),
+                            format!(
+                                "押した回数: {} / 最後に押したカード: {}",
+                                self.clicks,
+                                self.last_clicked.unwrap_or("なし")
+                            ),
+                        ))
+                        .children(VARIANTS.map(|(variant, name)| {
+                            let card = |id: &'static str| {
+                                Card::new(id).variant(variant).w(px(240.)).p_4().gap_2()
+                            };
+                            div()
+                                .flex()
+                                .items_start()
+                                .gap_6()
+                                .child(card(name).children(content(name, name, "Content only")))
+                                .child({
+                                    let id = match variant {
+                                        CardVariant::Filled => "clickable-filled",
+                                        CardVariant::Elevated => "clickable-elevated",
+                                        CardVariant::Outlined => "clickable-outlined",
+                                    };
+                                    card(id)
+                                        .aria_label(format!("Open {name}"))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.clicks += 1;
+                                            this.last_clicked = Some(id);
+                                            cx.notify();
+                                        }))
+                                        .children(content(
+                                            id,
+                                            &format!("{name} clickable"),
+                                            "Click me",
+                                        ))
+                                })
+                                .child({
+                                    let id = match variant {
+                                        CardVariant::Filled => "disabled-filled",
+                                        CardVariant::Elevated => "disabled-elevated",
+                                        CardVariant::Outlined => "disabled-outlined",
+                                    };
+                                    card(id).on_click(|_, _, _| {}).disabled(true).children(
+                                        content(id, &format!("{name} disabled"), "Not available"),
+                                    )
+                                })
+                        })),
                 ),
-            ))
-            .children(VARIANTS.map(|(variant, name)| {
-                let card =
-                    |id: &'static str| Card::new(id).variant(variant).w(px(240.)).p_4().gap_2();
-                div()
-                    .flex()
-                    .items_start()
-                    .gap_6()
-                    .child(card(name).children(content(name, name, "Content only")))
-                    .child({
-                        let id = match variant {
-                            CardVariant::Filled => "clickable-filled",
-                            CardVariant::Elevated => "clickable-elevated",
-                            CardVariant::Outlined => "clickable-outlined",
-                        };
-                        card(id)
-                            .aria_label(format!("Open {name}"))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.clicks += 1;
-                                this.last_clicked = Some(id);
-                                cx.notify();
-                            }))
-                            .children(content(id, &format!("{name} clickable"), "Click me"))
-                    })
-                    .child({
-                        let id = match variant {
-                            CardVariant::Filled => "disabled-filled",
-                            CardVariant::Elevated => "disabled-elevated",
-                            CardVariant::Outlined => "disabled-outlined",
-                        };
-                        card(id)
-                            .on_click(|_, _, _| {})
-                            .disabled(true)
-                            .children(content(id, &format!("{name} disabled"), "Not available"))
-                    })
-            }))
+        )
     }
 }
 

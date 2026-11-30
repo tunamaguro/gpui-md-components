@@ -24,6 +24,7 @@ mod navigation_drawer_page;
 mod navigation_rail_page;
 mod progress_indicator_page;
 mod radio_button_page;
+mod scroll_page;
 mod search_bar_page;
 mod segmented_button_page;
 mod select_page;

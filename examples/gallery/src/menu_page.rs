@@ -1,8 +1,9 @@
 //! メニューを並べるページ
 
+use crate::scroll_page::ScrollPage;
 use gpui::{
     Context, IntoElement, ParentElement as _, Refineable as _, Render, SharedString, Styled as _,
-    Window, div, prelude::*,
+    Window, div,
 };
 use md3_components::{
     Button, ButtonVariant, IconButton, Menu, MenuGroup, MenuItem, MenuItemKind, MenuVariant,
@@ -126,7 +127,7 @@ impl MenuPage {
 }
 
 impl Render for MenuPage {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.md3_theme().clone();
         let row = || div().flex().flex_wrap().items_center().gap_4();
         let last_action = match &self.last_action {
@@ -134,53 +135,60 @@ impl Render for MenuPage {
             None => "Last action: none".to_string(),
         };
 
-        div()
-            .id("menu-page")
-            .size_full()
-            .overflow_y_scroll()
-            .bg(theme.color(ColorRole::Surface))
-            .text_color(theme.color(ColorRole::OnSurface))
-            .p_6()
-            .flex()
-            .flex_col()
-            .items_start()
-            .gap_4()
-            .child(label(&theme, "standard", "Standard"))
-            .child(
-                row()
-                    .child(
-                        IconButton::new("more", md3_icons::MORE_VERT, "More options")
-                            .tooltip(Tooltip::new("More options"))
-                            .menu(self.edit_menu("more-menu", cx)),
-                    )
-                    .child(
-                        Button::new("edit")
-                            .variant(ButtonVariant::Outlined)
-                            .icon(md3_icons::EDIT)
-                            .aria_label("Edit")
-                            .menu(self.edit_menu("edit-menu", cx))
-                            .child(gpui::text!(id = "edit-label", "Edit")),
-                    ),
-            )
-            .child(label(&theme, "vibrant", "Vibrant"))
-            .child(
-                row()
-                    .child(
-                        IconButton::new("sort", md3_icons::SORT, "Sort")
-                            .tooltip(Tooltip::new("Sort"))
-                            .menu(self.sort_menu("sort-menu", cx)),
-                    )
-                    .child(
-                        Button::new("sort-button")
-                            .variant(ButtonVariant::FilledTonal)
-                            .menu(self.sort_menu("sort-button-menu", cx))
-                            .child(gpui::text!(
-                                id = "sort-button-label",
-                                SharedString::from(format!("Sort by: {}", SORT_KEYS[self.sort].1))
-                            )),
-                    ),
-            )
-            .child(label(&theme, "last-action", last_action))
+        let page = ScrollPage::new("menu-page", window, cx);
+        page.wrap(
+            page.area()
+                .aria_label("Menu")
+                .bg(theme.color(ColorRole::Surface))
+                .text_color(theme.color(ColorRole::OnSurface))
+                .child(
+                    div()
+                        .p_6()
+                        .flex()
+                        .flex_col()
+                        .items_start()
+                        .gap_4()
+                        .child(label(&theme, "standard", "Standard"))
+                        .child(
+                            row()
+                                .child(
+                                    IconButton::new("more", md3_icons::MORE_VERT, "More options")
+                                        .tooltip(Tooltip::new("More options"))
+                                        .menu(self.edit_menu("more-menu", cx)),
+                                )
+                                .child(
+                                    Button::new("edit")
+                                        .variant(ButtonVariant::Outlined)
+                                        .icon(md3_icons::EDIT)
+                                        .aria_label("Edit")
+                                        .menu(self.edit_menu("edit-menu", cx))
+                                        .child(gpui::text!(id = "edit-label", "Edit")),
+                                ),
+                        )
+                        .child(label(&theme, "vibrant", "Vibrant"))
+                        .child(
+                            row()
+                                .child(
+                                    IconButton::new("sort", md3_icons::SORT, "Sort")
+                                        .tooltip(Tooltip::new("Sort"))
+                                        .menu(self.sort_menu("sort-menu", cx)),
+                                )
+                                .child(
+                                    Button::new("sort-button")
+                                        .variant(ButtonVariant::FilledTonal)
+                                        .menu(self.sort_menu("sort-button-menu", cx))
+                                        .child(gpui::text!(
+                                            id = "sort-button-label",
+                                            SharedString::from(format!(
+                                                "Sort by: {}",
+                                                SORT_KEYS[self.sort].1
+                                            ))
+                                        )),
+                                ),
+                        )
+                        .child(label(&theme, "last-action", last_action)),
+                ),
+        )
     }
 }
 

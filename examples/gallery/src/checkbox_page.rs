@@ -1,8 +1,8 @@
 //! チェックボックスの状態を並べるページ
 
+use crate::scroll_page::ScrollPage;
 use gpui::{
-    Context, InteractiveElement as _, IntoElement, ParentElement as _, Refineable as _, Render,
-    StatefulInteractiveElement as _, Styled as _, Window, div,
+    Context, IntoElement, ParentElement as _, Refineable as _, Render, Styled as _, Window, div,
 };
 use md3_components::{Checkbox, CheckboxIndicator, CheckboxRow, CheckboxState, InteractionSource};
 use md3_theme::md3_color::ColorRole;
@@ -35,7 +35,7 @@ impl CheckboxPage {
 }
 
 impl Render for CheckboxPage {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.md3_theme().clone();
         let row = |name: &'static str, configure: fn(Checkbox) -> Checkbox| {
             div()
@@ -80,53 +80,58 @@ impl Render for CheckboxPage {
             ))
         };
 
-        div()
-            .id("checkbox-page")
-            .size_full()
-            .overflow_y_scroll()
-            .bg(theme.color(ColorRole::Surface))
-            .text_color(theme.color(ColorRole::OnSurface))
-            .p_6()
-            .flex()
-            .flex_col()
-            .items_start()
-            .gap_4()
-            .child(row("Enabled", |checkbox| checkbox))
-            .child(row("Error", |checkbox| {
-                checkbox.error(Some("Required".into()))
-            }))
-            .child(row("Disabled", |checkbox| checkbox.disabled(true)))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_4()
-                    .child(label(&theme, "単体").w_32())
-                    .child(
-                        Checkbox::new("single", self.single)
-                            .aria_label("単体のチェックボックス")
-                            .on_click(cx.listener(|this, state: &CheckboxState, _, cx| {
-                                this.single = *state;
-                                cx.notify();
-                            })),
-                    ),
-            )
-            .child(
-                checkbox_row("parent", parent, &self.parent_source, "すべて選択").on_click(
-                    cx.listener(|this, state: &CheckboxState, _, cx| {
-                        this.children = [*state == CheckboxState::Checked; 2];
-                        cx.notify();
-                    }),
+        let page = ScrollPage::new("checkbox-page", window, cx);
+        page.wrap(
+            page.area()
+                .aria_label("Checkbox")
+                .bg(theme.color(ColorRole::Surface))
+                .text_color(theme.color(ColorRole::OnSurface))
+                .child(
+                    div()
+                        .p_6()
+                        .flex()
+                        .flex_col()
+                        .items_start()
+                        .gap_4()
+                        .child(row("Enabled", |checkbox| checkbox))
+                        .child(row("Error", |checkbox| {
+                            checkbox.error(Some("Required".into()))
+                        }))
+                        .child(row("Disabled", |checkbox| checkbox.disabled(true)))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_4()
+                                .child(label(&theme, "単体").w_32())
+                                .child(
+                                    Checkbox::new("single", self.single)
+                                        .aria_label("単体のチェックボックス")
+                                        .on_click(cx.listener(
+                                            |this, state: &CheckboxState, _, cx| {
+                                                this.single = *state;
+                                                cx.notify();
+                                            },
+                                        )),
+                                ),
+                        )
+                        .child(
+                            checkbox_row("parent", parent, &self.parent_source, "すべて選択")
+                                .on_click(cx.listener(|this, state: &CheckboxState, _, cx| {
+                                    this.children = [*state == CheckboxState::Checked; 2];
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            div()
+                                .pl_6()
+                                .flex()
+                                .flex_col()
+                                .child(child(0, "項目 1", cx))
+                                .child(child(1, "項目 2", cx)),
+                        ),
                 ),
-            )
-            .child(
-                div()
-                    .pl_6()
-                    .flex()
-                    .flex_col()
-                    .child(child(0, "項目 1", cx))
-                    .child(child(1, "項目 2", cx)),
-            )
+        )
     }
 }
 

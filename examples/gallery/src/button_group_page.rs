@@ -1,8 +1,9 @@
 //! ボタングループを並べるページ
 
+use crate::scroll_page::ScrollPage;
 use gpui::{
-    Context, InteractiveElement as _, IntoElement, ParentElement as _, Refineable as _, Render,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
+    Context, IntoElement, ParentElement as _, Refineable as _, Render, SharedString, Styled as _,
+    Window, div,
 };
 use md3_components::{
     Button, ButtonGroup, ButtonGroupItem, ButtonVariant, ConnectedButton, ConnectedToggleButton,
@@ -32,7 +33,7 @@ const PLACES: [(&str, md3_icons::Icon); 4] = [
 ];
 
 impl Render for ButtonGroupPage {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.md3_theme().clone();
         let button = |id: &'static str, text: &'static str| {
             Button::new(id)
@@ -121,46 +122,50 @@ impl Render for ButtonGroupPage {
                     }))
             }));
 
-        div()
-            .id("button-group-page")
-            .size_full()
-            .overflow_y_scroll()
-            .bg(theme.color(ColorRole::Surface))
-            .text_color(theme.color(ColorRole::OnSurface))
-            .p_6()
-            .flex()
-            .flex_col()
-            .gap_6()
-            .child(label(
-                &theme,
-                "last-clicked",
-                format!(
-                    "最後に押したボタン: {}",
-                    self.last_clicked.as_deref().unwrap_or("なし")
+        let page = ScrollPage::new("button-group-page", window, cx);
+        page.wrap(
+            page.area()
+                .aria_label("Button Group")
+                .bg(theme.color(ColorRole::Surface))
+                .text_color(theme.color(ColorRole::OnSurface))
+                .child(
+                    div()
+                        .p_6()
+                        .flex()
+                        .flex_col()
+                        .gap_6()
+                        .child(label(
+                            &theme,
+                            "last-clicked",
+                            format!(
+                                "最後に押したボタン: {}",
+                                self.last_clicked.as_deref().unwrap_or("なし")
+                            ),
+                        ))
+                        .child(label(&theme, "filled-label", "Filled"))
+                        .child(filled)
+                        .child(label(
+                            &theme,
+                            "tonal-label",
+                            "Filled tonal (Year is disabled)",
+                        ))
+                        .child(tonal)
+                        .child(label(&theme, "outlined-label", "Outlined with icons"))
+                        .child(outlined)
+                        .child(label(
+                            &theme,
+                            "connected-single-label",
+                            "Connected, single choice",
+                        ))
+                        .child(single)
+                        .child(label(
+                            &theme,
+                            "connected-multi-label",
+                            "Connected, multiple choice (outlined)",
+                        ))
+                        .child(multi),
                 ),
-            ))
-            .child(label(&theme, "filled-label", "Filled"))
-            .child(filled)
-            .child(label(
-                &theme,
-                "tonal-label",
-                "Filled tonal (Year is disabled)",
-            ))
-            .child(tonal)
-            .child(label(&theme, "outlined-label", "Outlined with icons"))
-            .child(outlined)
-            .child(label(
-                &theme,
-                "connected-single-label",
-                "Connected, single choice",
-            ))
-            .child(single)
-            .child(label(
-                &theme,
-                "connected-multi-label",
-                "Connected, multiple choice (outlined)",
-            ))
-            .child(multi)
+        )
     }
 }
 

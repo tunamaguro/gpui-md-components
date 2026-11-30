@@ -1,8 +1,8 @@
 //! リストを並べるページ
 
+use crate::scroll_page::ScrollPage;
 use gpui::{
-    Context, IntoElement, ParentElement as _, Refineable as _, Render, Styled as _, Window, div,
-    prelude::*, px,
+    Context, IntoElement, ParentElement as _, Refineable as _, Render, Styled as _, Window, div, px,
 };
 use md3_components::{Divider, List, ListItem, ListItemKind};
 use md3_theme::ThemeExt as _;
@@ -19,7 +19,7 @@ pub struct ListPage {
 }
 
 impl Render for ListPage {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.md3_theme().clone();
         let action = |id: &'static str, cx: &mut Context<Self>| {
             ListItem::new(id, id)
@@ -82,29 +82,33 @@ impl Render for ListPage {
                     .supporting_text("A list item that cannot be operated"),
             );
 
-        div()
-            .id("list-page")
-            .size_full()
-            .overflow_y_scroll()
-            .bg(theme.color(ColorRole::SurfaceContainer))
-            .text_color(theme.color(ColorRole::OnSurface))
-            .p_6()
-            .flex()
-            .flex_wrap()
-            .content_start()
-            .items_start()
-            .gap_6()
-            .child(div().flex().flex_col().gap_2().child(actions).child({
-                let mut status = div().child(format!(
-                    "Last action: {}",
-                    self.last_action.unwrap_or("none")
-                ));
-                status
-                    .text_style()
-                    .refine(&theme.text_style(TypeScale::BodyMedium));
-                status
-            }))
-            .child(checkboxes)
-            .child(texts)
+        let page = ScrollPage::new("list-page", window, cx);
+        page.wrap(
+            page.area()
+                .aria_label("List")
+                .bg(theme.color(ColorRole::SurfaceContainer))
+                .text_color(theme.color(ColorRole::OnSurface))
+                .child(
+                    div()
+                        .p_6()
+                        .flex()
+                        .flex_wrap()
+                        .content_start()
+                        .items_start()
+                        .gap_6()
+                        .child(div().flex().flex_col().gap_2().child(actions).child({
+                            let mut status = div().child(format!(
+                                "Last action: {}",
+                                self.last_action.unwrap_or("none")
+                            ));
+                            status
+                                .text_style()
+                                .refine(&theme.text_style(TypeScale::BodyMedium));
+                            status
+                        }))
+                        .child(checkboxes)
+                        .child(texts),
+                ),
+        )
     }
 }

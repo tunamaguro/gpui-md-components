@@ -1,8 +1,9 @@
 //! ボタンのバリアントと状態を並べるページ
 
+use crate::scroll_page::ScrollPage;
 use gpui::{
-    Context, InteractiveElement as _, IntoElement, ParentElement as _, Refineable as _, Render,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
+    Context, IntoElement, ParentElement as _, Refineable as _, Render, SharedString, Styled as _,
+    Window, div,
 };
 use std::collections::HashSet;
 
@@ -45,7 +46,7 @@ pub struct ButtonPage {
 }
 
 impl Render for ButtonPage {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.md3_theme().clone();
         let rows = VARIANTS.map(|(variant, name)| {
             let button = |suffix: &str| button(format!("{name}-{suffix}"), cx).variant(variant);
@@ -72,146 +73,154 @@ impl Render for ButtonPage {
                         .child(gpui::text!("Disabled")),
                 )
         });
-        div()
-            .id("button-page")
-            .size_full()
-            .overflow_y_scroll()
-            .bg(theme.color(ColorRole::Surface))
-            .text_color(theme.color(ColorRole::OnSurface))
-            .p_6()
-            .flex()
-            .flex_col()
-            .gap_4()
-            .child(label(
-                &theme,
-                "clicks",
-                format!(
-                    "押した回数: {} / 最後に押したボタン: {}",
-                    self.clicks,
-                    self.last_clicked.as_deref().unwrap_or("なし")
-                ),
-            ))
-            .children(rows)
-            .children(TOGGLE_VARIANTS.map(|(variant, name)| {
-                let toggle = |suffix: &str| {
-                    toggle_button(format!("{name}-{suffix}"), &self.checked, cx).variant(variant)
-                };
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_4()
-                    .child(label(&theme, name, name).w_32())
-                    .child(toggle("plain").child(gpui::text!("Toggle")))
-                    .child(
-                        toggle("icon")
-                            .icon(md3_icons::FAVORITE)
-                            .child(gpui::text!("With icon")),
-                    )
-                    .child(
-                        toggle("square")
-                            .shape(ButtonShape::Square)
-                            .child(gpui::text!("Square")),
-                    )
-                    .child(
-                        ToggleButton::new(SharedString::from(format!("{name}-disabled")), false)
-                            .variant(variant)
-                            .disabled(true)
-                            .child(gpui::text!("Disabled")),
-                    )
-                    .child(
-                        ToggleButton::new(
-                            SharedString::from(format!("{name}-disabled-checked")),
-                            true,
+        let page = ScrollPage::new("button-page", window, cx);
+        page.wrap(
+            page.area()
+                .aria_label("Button")
+                .bg(theme.color(ColorRole::Surface))
+                .text_color(theme.color(ColorRole::OnSurface))
+                .child(
+                    div()
+                        .p_6()
+                        .flex()
+                        .flex_col()
+                        .gap_4()
+                        .child(label(
+                            &theme,
+                            "clicks",
+                            format!(
+                                "押した回数: {} / 最後に押したボタン: {}",
+                                self.clicks,
+                                self.last_clicked.as_deref().unwrap_or("なし")
+                            ),
+                        ))
+                        .children(rows)
+                        .children(TOGGLE_VARIANTS.map(|(variant, name)| {
+                            let toggle = |suffix: &str| {
+                                toggle_button(format!("{name}-{suffix}"), &self.checked, cx)
+                                    .variant(variant)
+                            };
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_4()
+                                .child(label(&theme, name, name).w_32())
+                                .child(toggle("plain").child(gpui::text!("Toggle")))
+                                .child(
+                                    toggle("icon")
+                                        .icon(md3_icons::FAVORITE)
+                                        .child(gpui::text!("With icon")),
+                                )
+                                .child(
+                                    toggle("square")
+                                        .shape(ButtonShape::Square)
+                                        .child(gpui::text!("Square")),
+                                )
+                                .child(
+                                    ToggleButton::new(
+                                        SharedString::from(format!("{name}-disabled")),
+                                        false,
+                                    )
+                                    .variant(variant)
+                                    .disabled(true)
+                                    .child(gpui::text!("Disabled")),
+                                )
+                                .child(
+                                    ToggleButton::new(
+                                        SharedString::from(format!("{name}-disabled-checked")),
+                                        true,
+                                    )
+                                    .variant(variant)
+                                    .disabled(true)
+                                    .child(gpui::text!("Disabled checked")),
+                                )
+                        }))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_4()
+                                .child(label(&theme, "error-colors", "Error colors").w_32())
+                                .child(
+                                    button("error-filled", cx)
+                                        .colors(ButtonColors {
+                                            container: Some(ColorRole::Error),
+                                            content: Some(ColorRole::OnError),
+                                            ..ButtonColors::default()
+                                        })
+                                        .icon(md3_icons::DELETE)
+                                        .child(gpui::text!("Delete")),
+                                )
+                                .child(
+                                    button("error-tonal", cx)
+                                        .variant(ButtonVariant::FilledTonal)
+                                        .colors(ButtonColors {
+                                            container: Some(ColorRole::ErrorContainer),
+                                            content: Some(ColorRole::OnErrorContainer),
+                                            ..ButtonColors::default()
+                                        })
+                                        .child(gpui::text!("Delete")),
+                                )
+                                .child(
+                                    button("error-text", cx)
+                                        .variant(ButtonVariant::Text)
+                                        .colors(ButtonColors {
+                                            content: Some(ColorRole::Error),
+                                            ..ButtonColors::default()
+                                        })
+                                        .child(gpui::text!("Delete")),
+                                )
+                                .child(
+                                    button("error-disabled", cx)
+                                        .colors(ButtonColors {
+                                            container: Some(ColorRole::Error),
+                                            content: Some(ColorRole::OnError),
+                                            ..ButtonColors::default()
+                                        })
+                                        .disabled(true)
+                                        .child(gpui::text!("Disabled")),
+                                ),
                         )
-                        .variant(variant)
-                        .disabled(true)
-                        .child(gpui::text!("Disabled checked")),
-                    )
-            }))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_4()
-                    .child(label(&theme, "error-colors", "Error colors").w_32())
-                    .child(
-                        button("error-filled", cx)
-                            .colors(ButtonColors {
-                                container: Some(ColorRole::Error),
-                                content: Some(ColorRole::OnError),
-                                ..ButtonColors::default()
-                            })
-                            .icon(md3_icons::DELETE)
-                            .child(gpui::text!("Delete")),
-                    )
-                    .child(
-                        button("error-tonal", cx)
-                            .variant(ButtonVariant::FilledTonal)
-                            .colors(ButtonColors {
-                                container: Some(ColorRole::ErrorContainer),
-                                content: Some(ColorRole::OnErrorContainer),
-                                ..ButtonColors::default()
-                            })
-                            .child(gpui::text!("Delete")),
-                    )
-                    .child(
-                        button("error-text", cx)
-                            .variant(ButtonVariant::Text)
-                            .colors(ButtonColors {
-                                content: Some(ColorRole::Error),
-                                ..ButtonColors::default()
-                            })
-                            .child(gpui::text!("Delete")),
-                    )
-                    .child(
-                        button("error-disabled", cx)
-                            .colors(ButtonColors {
-                                container: Some(ColorRole::Error),
-                                content: Some(ColorRole::OnError),
-                                ..ButtonColors::default()
-                            })
-                            .disabled(true)
-                            .child(gpui::text!("Disabled")),
-                    ),
-            )
-            .children(SIZES.map(|(size, name)| {
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_4()
-                    .child(label(&theme, name, name).w_32())
-                    .child(
-                        button(format!("size-{name}"), cx)
-                            .size(size)
-                            .child(gpui::text!(name)),
-                    )
-                    .child(
-                        button(format!("size-{name}-icon"), cx)
-                            .size(size)
-                            .variant(ButtonVariant::Outlined)
-                            .icon(md3_icons::ADD)
-                            .child(gpui::text!("With icon")),
-                    )
-                    .child(
-                        button(format!("size-{name}-square"), cx)
-                            .size(size)
-                            .shape(ButtonShape::Square)
-                            .child(gpui::text!("Square")),
-                    )
-                    .child(
-                        button(format!("size-{name}-square-outlined"), cx)
-                            .size(size)
-                            .shape(ButtonShape::Square)
-                            .variant(ButtonVariant::Outlined)
-                            .child(gpui::text!("Square")),
-                    )
-            }))
-            .child(
-                button("full-width", cx)
-                    .variant(ButtonVariant::Outlined)
-                    .w_full()
-                    .child(gpui::text!("幅いっぱいのボタン")),
-            )
+                        .children(SIZES.map(|(size, name)| {
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_4()
+                                .child(label(&theme, name, name).w_32())
+                                .child(
+                                    button(format!("size-{name}"), cx)
+                                        .size(size)
+                                        .child(gpui::text!(name)),
+                                )
+                                .child(
+                                    button(format!("size-{name}-icon"), cx)
+                                        .size(size)
+                                        .variant(ButtonVariant::Outlined)
+                                        .icon(md3_icons::ADD)
+                                        .child(gpui::text!("With icon")),
+                                )
+                                .child(
+                                    button(format!("size-{name}-square"), cx)
+                                        .size(size)
+                                        .shape(ButtonShape::Square)
+                                        .child(gpui::text!("Square")),
+                                )
+                                .child(
+                                    button(format!("size-{name}-square-outlined"), cx)
+                                        .size(size)
+                                        .shape(ButtonShape::Square)
+                                        .variant(ButtonVariant::Outlined)
+                                        .child(gpui::text!("Square")),
+                                )
+                        }))
+                        .child(
+                            button("full-width", cx)
+                                .variant(ButtonVariant::Outlined)
+                                .w_full()
+                                .child(gpui::text!("幅いっぱいのボタン")),
+                        ),
+                ),
+        )
     }
 }
 

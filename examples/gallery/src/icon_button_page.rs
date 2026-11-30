@@ -1,8 +1,9 @@
 //! アイコンボタンのバリアントと状態を並べるページ
 
+use crate::scroll_page::ScrollPage;
 use gpui::{
     Context, IntoElement, ParentElement as _, Refineable as _, Render, SharedString, Styled as _,
-    Window, div, prelude::*,
+    Window, div,
 };
 use std::collections::HashSet;
 
@@ -50,7 +51,7 @@ pub struct IconButtonPage {
 }
 
 impl Render for IconButtonPage {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.md3_theme().clone();
         let rows = VARIANTS.map(|(variant, name)| {
             let button = |suffix: &str, icon: md3_icons::Icon, label: &str| {
@@ -101,76 +102,80 @@ impl Render for IconButtonPage {
                     .disabled(true),
                 )
         });
-        div()
-            .id("icon-button-page")
-            .size_full()
-            .overflow_y_scroll()
-            .bg(theme.color(ColorRole::Surface))
-            .text_color(theme.color(ColorRole::OnSurface))
-            .p_6()
-            .flex()
-            .flex_col()
-            .gap_4()
-            .child(label(
-                &theme,
-                "clicks",
-                format!(
-                    "押した回数: {} / 最後に押したボタン: {}",
-                    self.clicks,
-                    self.last_clicked.as_deref().unwrap_or("なし")
+        let page = ScrollPage::new("icon-button-page", window, cx);
+        page.wrap(
+            page.area()
+                .aria_label("Icon Button")
+                .bg(theme.color(ColorRole::Surface))
+                .text_color(theme.color(ColorRole::OnSurface))
+                .child(
+                    div()
+                        .p_6()
+                        .flex()
+                        .flex_col()
+                        .gap_4()
+                        .child(label(
+                            &theme,
+                            "clicks",
+                            format!(
+                                "押した回数: {} / 最後に押したボタン: {}",
+                                self.clicks,
+                                self.last_clicked.as_deref().unwrap_or("なし")
+                            ),
+                        ))
+                        .children(rows)
+                        .children(toggle_rows)
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_4()
+                                .child(label(&theme, "styles", "Styles").w_32())
+                                .children(STYLES.into_iter().flat_map(|(style, style_name)| {
+                                    [false, true].map(|filled| {
+                                        let fill = if filled { "filled" } else { "unfilled" };
+                                        icon_button(
+                                            format!("style-{style_name}-{fill}"),
+                                            StyledIcon::new(md3_icons::FAVORITE)
+                                                .style(style)
+                                                .filled(filled),
+                                            format!("Favorite ({style_name}, {fill})"),
+                                            cx,
+                                        )
+                                    })
+                                })),
+                        )
+                        .children(SIZES.map(|(size, name)| {
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_4()
+                                .child(label(&theme, name, name).w_32())
+                                .children(WIDTHS.map(|(width, width_name)| {
+                                    icon_button(
+                                        format!("size-{name}-{width_name}"),
+                                        md3_icons::FAVORITE,
+                                        format!("Favorite ({name}, {width_name})"),
+                                        cx,
+                                    )
+                                    .variant(IconButtonVariant::FilledTonal)
+                                    .size(size)
+                                    .width(width)
+                                }))
+                                .child(
+                                    icon_button(
+                                        format!("size-{name}-square"),
+                                        md3_icons::SEARCH,
+                                        format!("Search ({name}, square)"),
+                                        cx,
+                                    )
+                                    .variant(IconButtonVariant::Outlined)
+                                    .size(size)
+                                    .shape(ButtonShape::Square),
+                                )
+                        })),
                 ),
-            ))
-            .children(rows)
-            .children(toggle_rows)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_4()
-                    .child(label(&theme, "styles", "Styles").w_32())
-                    .children(STYLES.into_iter().flat_map(|(style, style_name)| {
-                        [false, true].map(|filled| {
-                            let fill = if filled { "filled" } else { "unfilled" };
-                            icon_button(
-                                format!("style-{style_name}-{fill}"),
-                                StyledIcon::new(md3_icons::FAVORITE)
-                                    .style(style)
-                                    .filled(filled),
-                                format!("Favorite ({style_name}, {fill})"),
-                                cx,
-                            )
-                        })
-                    })),
-            )
-            .children(SIZES.map(|(size, name)| {
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_4()
-                    .child(label(&theme, name, name).w_32())
-                    .children(WIDTHS.map(|(width, width_name)| {
-                        icon_button(
-                            format!("size-{name}-{width_name}"),
-                            md3_icons::FAVORITE,
-                            format!("Favorite ({name}, {width_name})"),
-                            cx,
-                        )
-                        .variant(IconButtonVariant::FilledTonal)
-                        .size(size)
-                        .width(width)
-                    }))
-                    .child(
-                        icon_button(
-                            format!("size-{name}-square"),
-                            md3_icons::SEARCH,
-                            format!("Search ({name}, square)"),
-                            cx,
-                        )
-                        .variant(IconButtonVariant::Outlined)
-                        .size(size)
-                        .shape(ButtonShape::Square),
-                    )
-            }))
+        )
     }
 }
 
