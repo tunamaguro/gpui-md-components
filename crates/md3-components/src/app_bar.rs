@@ -686,7 +686,8 @@ impl RenderOnce for TopAppBarScaffold {
                                 .right_0()
                                 .bottom_0()
                                 .border(dp(focus_ring::WIDTH))
-                                .border_color(theme.color(focus_ring::COLOR)),
+                                .border_color(theme.color(focus_ring::COLOR))
+                                .child(crate::util::reveal_focus_ring()),
                         )
                     }),
             );

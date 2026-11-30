@@ -833,7 +833,13 @@ impl Look {
                     let slot = slot.clone();
                     this.child(
                         canvas(
-                            move |bounds, _, _| {
+                            move |bounds, _, cx| {
+                                // リングの外周まで、囲む ScrollArea の表示範囲に収める
+                                let outset = dp(focus_ring::OUTWARD_OFFSET) + dp(focus_ring::WIDTH);
+                                gpui_headless::scroll_area::request_reveal(
+                                    bounds.dilate(outset),
+                                    cx,
+                                );
                                 let radii = shape.radii(bounds.size);
                                 slot.set(Some((
                                     bounds,
@@ -1509,6 +1515,47 @@ mod tests {
         assert!(painted(cx), "選ばれていても無効の色で塗ること");
         click(cx);
         assert!(state.get(), "無効な間は押しても変えないこと");
+    }
+
+    #[gpui::test]
+    fn フォーカスリングの外周まで囲む_scroll_area_の表示範囲に収める(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(crate::init);
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            cx.init_md3_theme(window);
+            ElementView(Box::new(|| {
+                // 表示範囲 (y = 100..200) の下に置いたボタン
+                gpui_headless::scroll_area::ScrollArea::new("area")
+                    .tab_stop(false)
+                    .w(px(300.0))
+                    .h(px(100.0))
+                    .child(div().flex_none().h(px(200.0)))
+                    .child(div().flex_none().child(Button::new("button")))
+                    // リングが内容の末尾からはみ出さないよう、ボタンの下に余白を置く
+                    .child(div().flex_none().h(px(20.0)))
+                    .into_any_element()
+            }))
+        });
+        cx.update(|window, _| window.activate_window());
+        cx.simulate_keystrokes("tab");
+        cx.run_until_parked();
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+        let ring_bottom = cx.update(|window, cx| {
+            let ring = cx.md3_theme().color(focus_ring::COLOR);
+            let scale = window.scale_factor();
+            window
+                .painted_quads()
+                .iter()
+                .find(|quad| quad.border_color == ring && quad.border_widths.top.0 > 0.0)
+                .map(|quad| quad.bounds.bottom().0 / scale)
+        });
+        assert_eq!(
+            ring_bottom,
+            Some(200.0),
+            "リングの下端を表示範囲の下端に合わせること"
+        );
     }
 
     #[gpui::test]

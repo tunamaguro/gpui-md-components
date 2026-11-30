@@ -248,7 +248,8 @@ impl RenderOnce for FabMenu {
                         .right_0()
                         .bottom_0()
                         .border(dp(focus_ring::WIDTH))
-                        .border_color(theme.color(focus_ring::COLOR)),
+                        .border_color(theme.color(focus_ring::COLOR))
+                        .child(crate::util::reveal_focus_ring()),
                 )
             });
         // 開閉ボタンを先に置き、Tab の順を開閉ボタン、上の項目の順にする。見た目は逆順に並べて開閉ボタンを下にする

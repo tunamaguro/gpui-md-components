@@ -340,7 +340,8 @@ impl RenderOnce for CheckboxIndicator {
                         .size(state_size + outset * 2.0)
                         .rounded_full()
                         .border(dp(focus_ring::WIDTH))
-                        .border_color(ring),
+                        .border_color(ring)
+                        .child(crate::util::reveal_focus_ring()),
                 )
             });
 

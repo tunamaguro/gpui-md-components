@@ -128,10 +128,21 @@ impl RowLook {
                 }
             }
         };
+        let outset = dp(focus_ring::OUTWARD_OFFSET) + dp(focus_ring::WIDTH);
+        // 項目が位置を記録した後に prepaint し、リングの外周まで、囲む ScrollArea の表示範囲に収める
+        let reveal_ring = {
+            let layers = layers.clone();
+            move |_, _: &mut Window, cx: &mut App| {
+                for layer in layers.iter().filter(|layer| layer.focus_visible) {
+                    if let Some(bounds) = layer.bounds.get() {
+                        gpui_headless::scroll_area::request_reveal(bounds.dilate(outset), cx);
+                    }
+                }
+            }
+        };
         // 後ろに並ぶ項目に隠れないよう、すべての項目を描いた後に描く。
         // ほかの要素と同じく並びの中で描くため、祖先の切り取りの範囲と不透明度が効く
         let paint_ring = move |_, _, window: &mut Window, _: &mut App| {
-            let outset = dp(focus_ring::OUTWARD_OFFSET) + dp(focus_ring::WIDTH);
             for layer in layers.iter().filter(|layer| layer.focus_visible) {
                 let Some(bounds) = layer.bounds.get() else {
                     continue;
@@ -148,7 +159,7 @@ impl RowLook {
         };
         (
             canvas(|_, _, _| {}, paint_layers).absolute(),
-            canvas(|_, _, _| {}, paint_ring).absolute(),
+            canvas(reveal_ring, paint_ring).absolute(),
         )
     }
 }
