@@ -1,8 +1,7 @@
 //! セレクトを並べるページ
 
-use gpui::{
-    Context, IntoElement, ParentElement as _, Render, Styled as _, Window, div, prelude::*,
-};
+use gpui::{Context, IntoElement, ParentElement as _, Render, Styled as _, Window, div};
+use gpui_headless::scroll_area::ScrollArea;
 use md3_components::{Select, SelectOption, SelectVariant};
 use md3_theme::ThemeExt as _;
 use md3_theme::md3_color::ColorRole;
@@ -41,36 +40,38 @@ impl SelectPage {
 impl Render for SelectPage {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.md3_theme().clone();
-        div()
-            .id("select-page")
+        ScrollArea::new("select-page")
+            .aria_label("Select")
             .size_full()
-            .overflow_y_scroll()
             .bg(theme.color(ColorRole::Surface))
             .text_color(theme.color(ColorRole::OnSurface))
-            .p_6()
-            .flex()
-            .flex_wrap()
-            .items_start()
-            .gap_6()
-            .child(self.select(0, cx).label("Fruit"))
             .child(
-                self.select(1, cx)
-                    .variant(SelectVariant::Outlined)
-                    .label("Fruit")
-                    .leading_icon(md3_icons::NUTRITION)
-                    .supporting_text("Pick your favorite"),
-            )
-            .child(
-                self.select(2, cx)
-                    .label("Fruit")
-                    .error(self.selected[2].is_none())
-                    .supporting_text("Required"),
-            )
-            .child(
-                self.select(3, cx)
-                    .variant(SelectVariant::Outlined)
-                    .label("Fruit")
-                    .disabled(true),
+                div()
+                    .p_6()
+                    .flex()
+                    .flex_wrap()
+                    .items_start()
+                    .gap_6()
+                    .child(self.select(0, cx).label("Fruit"))
+                    .child(
+                        self.select(1, cx)
+                            .variant(SelectVariant::Outlined)
+                            .label("Fruit")
+                            .leading_icon(md3_icons::NUTRITION)
+                            .supporting_text("Pick your favorite"),
+                    )
+                    .child(
+                        self.select(2, cx)
+                            .label("Fruit")
+                            .error(self.selected[2].is_none())
+                            .supporting_text("Required"),
+                    )
+                    .child(
+                        self.select(3, cx)
+                            .variant(SelectVariant::Outlined)
+                            .label("Fruit")
+                            .disabled(true),
+                    ),
             )
     }
 }

@@ -1,9 +1,10 @@
 //! スライダーを並べるページ
 
 use gpui::{
-    Context, InteractiveElement as _, IntoElement, ParentElement as _, Refineable as _, Render,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    Context, IntoElement, ParentElement as _, Refineable as _, Render, SharedString, Styled as _,
+    Window, div, px,
 };
+use gpui_headless::scroll_area::ScrollArea;
 use md3_components::{RangeSlider, Slider, SliderOrientation, SliderSize, SliderVariant};
 use md3_theme::md3_color::ColorRole;
 use md3_theme::md3_tokens::typography::TypeScale;
@@ -70,169 +71,180 @@ impl Default for SliderPage {
 impl Render for SliderPage {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.md3_theme().clone();
-        div()
-            .id("slider-page")
+        ScrollArea::new("slider-page")
+            .aria_label("Slider")
             .size_full()
-            .overflow_y_scroll()
             .bg(theme.color(ColorRole::Surface))
             .text_color(theme.color(ColorRole::OnSurface))
-            // スライダーの箱は中身を持たず、flex の子では縮められるため、縮めない block の子に並べる
             .child(
                 div()
-                    .p_6()
-                    .flex()
-                    .flex_col()
-                    .gap_4()
-                    .max_w(px(480.))
-                    .child(label(
-                        &theme,
-                        "continuous",
-                        format!("Volume: {:.2}", self.volume),
-                    ))
+                    // スライダーの箱は中身を持たず、flex の子では縮められるため、縮めない block の子に並べる
                     .child(
-                        Slider::new("volume", self.volume)
-                            .aria_label("Volume")
-                            .on_change(cx.listener(|this, value: &f32, _, cx| {
-                                this.volume = *value;
-                                cx.notify();
-                            })),
-                    )
-                    .child(label(
-                        &theme,
-                        "discrete",
-                        format!("Brightness (steps of 10): {:.0}", self.brightness),
-                    ))
-                    .child(
-                        Slider::new("brightness", self.brightness)
-                            .range(0.0..=100.0)
-                            .steps(9)
-                            .aria_label("Brightness")
-                            .on_change(cx.listener(|this, value: &f32, _, cx| {
-                                this.brightness = *value;
-                                cx.notify();
-                            })),
-                    )
-                    .child(label(
-                        &theme,
-                        "range",
-                        format!("Temperature (16 - 30): {:.0}", self.temperature),
-                    ))
-                    .child(
-                        Slider::new("temperature", self.temperature)
-                            .range(16.0..=30.0)
-                            .steps(13)
-                            .aria_label("Temperature")
-                            .on_change(cx.listener(|this, value: &f32, _, cx| {
-                                this.temperature = *value;
-                                cx.notify();
-                            })),
-                    )
-                    .child(label(
-                        &theme,
-                        "centered",
-                        format!("Balance (centered, -1 - 1): {:.2}", self.balance),
-                    ))
-                    .child(
-                        Slider::new("balance", self.balance)
-                            .range(-1.0..=1.0)
-                            .variant(SliderVariant::Centered)
-                            .aria_label("Balance")
-                            .on_change(cx.listener(|this, value: &f32, _, cx| {
-                                this.balance = *value;
-                                cx.notify();
-                            })),
-                    )
-                    .child(label(
-                        &theme,
-                        "range-slider",
-                        format!(
-                            "Price (range, steps of 10): {:.0} - {:.0}",
-                            self.price.start(),
-                            self.price.end()
-                        ),
-                    ))
-                    .child(
-                        RangeSlider::new("price", self.price.clone())
-                            .range(0.0..=100.0)
-                            .steps(9)
-                            .aria_labels("Minimum price", "Maximum price")
-                            .on_change(cx.listener(
-                                |this, value: &std::ops::RangeInclusive<f32>, _, cx| {
-                                    this.price = value.clone();
-                                    cx.notify();
-                                },
-                            )),
-                    )
-                    .child(label(
-                        &theme,
-                        "vertical",
-                        format!(
-                            "Vertical: {}",
-                            VERTICALS
-                                .iter()
-                                .zip(self.vertical)
-                                .map(|((_, _, _, name), value)| format!("{name} {value:.2}"))
-                                .collect::<Vec<_>>()
-                                .join(", ")
-                        ),
-                    ))
-                    .child(div().flex().gap_8().h(px(200.)).children(
-                        VERTICALS.into_iter().enumerate().map(
-                            |(index, (orientation, steps, size, name))| {
-                                Slider::new(("vertical", index), self.vertical[index])
-                                    .orientation(orientation)
-                                    .steps(steps)
-                                    .size(size)
-                                    .icon(md3_icons::VOLUME_UP)
-                                    .aria_label(name)
-                                    .on_change(cx.listener(move |this, value: &f32, _, cx| {
-                                        this.vertical[index] = *value;
+                        div()
+                            .p_6()
+                            .flex()
+                            .flex_col()
+                            .gap_4()
+                            .max_w(px(480.))
+                            .child(label(
+                                &theme,
+                                "continuous",
+                                format!("Volume: {:.2}", self.volume),
+                            ))
+                            .child(
+                                Slider::new("volume", self.volume)
+                                    .aria_label("Volume")
+                                    .on_change(cx.listener(|this, value: &f32, _, cx| {
+                                        this.volume = *value;
                                         cx.notify();
-                                    }))
-                            },
-                        ),
-                    ))
-                    .children(SIZES.into_iter().enumerate().flat_map(
-                        |(index, (size, name, label_id))| {
-                            [
-                                label(
-                                    &theme,
-                                    label_id,
-                                    format!(
-                                        "{name}{}: {:.2}",
-                                        // アイコンは Medium 以上の大きさだけが描く
-                                        if matches!(size, SliderSize::XSmall | SliderSize::Small) {
-                                            ""
-                                        } else {
-                                            " with icon"
+                                    })),
+                            )
+                            .child(label(
+                                &theme,
+                                "discrete",
+                                format!("Brightness (steps of 10): {:.0}", self.brightness),
+                            ))
+                            .child(
+                                Slider::new("brightness", self.brightness)
+                                    .range(0.0..=100.0)
+                                    .steps(9)
+                                    .aria_label("Brightness")
+                                    .on_change(cx.listener(|this, value: &f32, _, cx| {
+                                        this.brightness = *value;
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(label(
+                                &theme,
+                                "range",
+                                format!("Temperature (16 - 30): {:.0}", self.temperature),
+                            ))
+                            .child(
+                                Slider::new("temperature", self.temperature)
+                                    .range(16.0..=30.0)
+                                    .steps(13)
+                                    .aria_label("Temperature")
+                                    .on_change(cx.listener(|this, value: &f32, _, cx| {
+                                        this.temperature = *value;
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(label(
+                                &theme,
+                                "centered",
+                                format!("Balance (centered, -1 - 1): {:.2}", self.balance),
+                            ))
+                            .child(
+                                Slider::new("balance", self.balance)
+                                    .range(-1.0..=1.0)
+                                    .variant(SliderVariant::Centered)
+                                    .aria_label("Balance")
+                                    .on_change(cx.listener(|this, value: &f32, _, cx| {
+                                        this.balance = *value;
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(label(
+                                &theme,
+                                "range-slider",
+                                format!(
+                                    "Price (range, steps of 10): {:.0} - {:.0}",
+                                    self.price.start(),
+                                    self.price.end()
+                                ),
+                            ))
+                            .child(
+                                RangeSlider::new("price", self.price.clone())
+                                    .range(0.0..=100.0)
+                                    .steps(9)
+                                    .aria_labels("Minimum price", "Maximum price")
+                                    .on_change(cx.listener(
+                                        |this, value: &std::ops::RangeInclusive<f32>, _, cx| {
+                                            this.price = value.clone();
+                                            cx.notify();
                                         },
-                                        self.sized[index]
-                                    ),
-                                )
-                                .into_any_element(),
-                                Slider::new(("sized", index), self.sized[index])
-                                    .size(size)
-                                    .icon(md3_icons::VOLUME_UP)
-                                    .aria_label(format!("{name} volume"))
-                                    .on_change(cx.listener(move |this, value: &f32, _, cx| {
-                                        this.sized[index] = *value;
-                                        cx.notify();
-                                    }))
-                                    .into_any_element(),
-                            ]
-                        },
-                    ))
-                    .child(label(&theme, "disabled", "Disabled"))
-                    .child(
-                        Slider::new("disabled", 0.3)
-                            .aria_label("Disabled continuous")
-                            .disabled(true),
-                    )
-                    .child(
-                        Slider::new("disabled-discrete", 0.5)
-                            .steps(3)
-                            .aria_label("Disabled discrete")
-                            .disabled(true),
+                                    )),
+                            )
+                            .child(label(
+                                &theme,
+                                "vertical",
+                                format!(
+                                    "Vertical: {}",
+                                    VERTICALS
+                                        .iter()
+                                        .zip(self.vertical)
+                                        .map(|((_, _, _, name), value)| format!(
+                                            "{name} {value:.2}"
+                                        ))
+                                        .collect::<Vec<_>>()
+                                        .join(", ")
+                                ),
+                            ))
+                            .child(div().flex().gap_8().h(px(200.)).children(
+                                VERTICALS.into_iter().enumerate().map(
+                                    |(index, (orientation, steps, size, name))| {
+                                        Slider::new(("vertical", index), self.vertical[index])
+                                            .orientation(orientation)
+                                            .steps(steps)
+                                            .size(size)
+                                            .icon(md3_icons::VOLUME_UP)
+                                            .aria_label(name)
+                                            .on_change(cx.listener(
+                                                move |this, value: &f32, _, cx| {
+                                                    this.vertical[index] = *value;
+                                                    cx.notify();
+                                                },
+                                            ))
+                                    },
+                                ),
+                            ))
+                            .children(SIZES.into_iter().enumerate().flat_map(
+                                |(index, (size, name, label_id))| {
+                                    [
+                                        label(
+                                            &theme,
+                                            label_id,
+                                            format!(
+                                                "{name}{}: {:.2}",
+                                                // アイコンは Medium 以上の大きさだけが描く
+                                                if matches!(
+                                                    size,
+                                                    SliderSize::XSmall | SliderSize::Small
+                                                ) {
+                                                    ""
+                                                } else {
+                                                    " with icon"
+                                                },
+                                                self.sized[index]
+                                            ),
+                                        )
+                                        .into_any_element(),
+                                        Slider::new(("sized", index), self.sized[index])
+                                            .size(size)
+                                            .icon(md3_icons::VOLUME_UP)
+                                            .aria_label(format!("{name} volume"))
+                                            .on_change(cx.listener(
+                                                move |this, value: &f32, _, cx| {
+                                                    this.sized[index] = *value;
+                                                    cx.notify();
+                                                },
+                                            ))
+                                            .into_any_element(),
+                                    ]
+                                },
+                            ))
+                            .child(label(&theme, "disabled", "Disabled"))
+                            .child(
+                                Slider::new("disabled", 0.3)
+                                    .aria_label("Disabled continuous")
+                                    .disabled(true),
+                            )
+                            .child(
+                                Slider::new("disabled-discrete", 0.5)
+                                    .steps(3)
+                                    .aria_label("Disabled discrete")
+                                    .disabled(true),
+                            ),
                     ),
             )
     }

@@ -1,9 +1,9 @@
 //! リストを並べるページ
 
 use gpui::{
-    Context, IntoElement, ParentElement as _, Refineable as _, Render, Styled as _, Window, div,
-    prelude::*, px,
+    Context, IntoElement, ParentElement as _, Refineable as _, Render, Styled as _, Window, div, px,
 };
+use gpui_headless::scroll_area::ScrollArea;
 use md3_components::{Divider, List, ListItem, ListItemKind};
 use md3_theme::ThemeExt as _;
 use md3_theme::md3_color::ColorRole;
@@ -82,29 +82,31 @@ impl Render for ListPage {
                     .supporting_text("A list item that cannot be operated"),
             );
 
-        div()
-            .id("list-page")
+        ScrollArea::new("list-page")
+            .aria_label("List")
             .size_full()
-            .overflow_y_scroll()
             .bg(theme.color(ColorRole::SurfaceContainer))
             .text_color(theme.color(ColorRole::OnSurface))
-            .p_6()
-            .flex()
-            .flex_wrap()
-            .content_start()
-            .items_start()
-            .gap_6()
-            .child(div().flex().flex_col().gap_2().child(actions).child({
-                let mut status = div().child(format!(
-                    "Last action: {}",
-                    self.last_action.unwrap_or("none")
-                ));
-                status
-                    .text_style()
-                    .refine(&theme.text_style(TypeScale::BodyMedium));
-                status
-            }))
-            .child(checkboxes)
-            .child(texts)
+            .child(
+                div()
+                    .p_6()
+                    .flex()
+                    .flex_wrap()
+                    .content_start()
+                    .items_start()
+                    .gap_6()
+                    .child(div().flex().flex_col().gap_2().child(actions).child({
+                        let mut status = div().child(format!(
+                            "Last action: {}",
+                            self.last_action.unwrap_or("none")
+                        ));
+                        status
+                            .text_style()
+                            .refine(&theme.text_style(TypeScale::BodyMedium));
+                        status
+                    }))
+                    .child(checkboxes)
+                    .child(texts),
+            )
     }
 }

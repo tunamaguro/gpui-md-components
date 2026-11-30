@@ -1,9 +1,9 @@
 //! 進捗インジケーターとローディングインジケーターを並べるページ
 
 use gpui::{
-    Context, InteractiveElement as _, IntoElement, ParentElement as _, Refineable as _, Render,
-    StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    Context, IntoElement, ParentElement as _, Refineable as _, Render, Styled as _, Window, div, px,
 };
+use gpui_headless::scroll_area::ScrollArea;
 use md3_components::{
     Button, ButtonVariant, LoadingIndicator, LoadingIndicatorVariant, Progress, ProgressIndicator,
     ProgressIndicatorColors, ProgressIndicatorVariant, WavyProgressIndicator,
@@ -48,106 +48,118 @@ impl Render for ProgressIndicatorPage {
                 .child(gpui::text!(id = id, text))
         };
 
-        div()
-            .id("progress-indicator-page")
+        ScrollArea::new("progress-indicator-page")
+            .aria_label("Progress Indicator")
             .size_full()
-            .overflow_y_scroll()
             .bg(theme.color(ColorRole::Surface))
             .text_color(theme.color(ColorRole::OnSurface))
-            .p_6()
-            .flex()
-            .flex_col()
-            .items_start()
-            .gap_6()
             .child(
-                row("Progress")
-                    .child(step("decrease", "-10%", -STEP, cx))
-                    .child(step("increase", "+10%", STEP, cx)),
-            )
-            .child(
-                row("Linear").child(
-                    ProgressIndicator::new("linear", progress).aria_label("Linear determinate"),
-                ),
-            )
-            .child(
-                row("Linear thick").child(
-                    ProgressIndicator::new("linear-thick", progress)
-                        .h(px(8.))
-                        .aria_label("Linear thick"),
-                ),
-            )
-            .child(
-                row("Linear indeterminate").child(
-                    ProgressIndicator::new("linear-indeterminate", Progress::Indeterminate)
-                        .aria_label("Linear indeterminate"),
-                ),
-            )
-            .child(row("Linear wavy").child(
-                WavyProgressIndicator::new("linear-wavy", progress).aria_label("Linear wavy"),
-            ))
-            .child(
-                row("Linear wavy indeterminate").child(
-                    WavyProgressIndicator::new(
-                        "linear-wavy-indeterminate",
-                        Progress::Indeterminate,
-                    )
-                    .aria_label("Linear wavy indeterminate"),
-                ),
-            )
-            .child(
-                row("Circular").child(
-                    ProgressIndicator::new("circular", progress)
-                        .variant(ProgressIndicatorVariant::Circular)
-                        .aria_label("Circular determinate"),
-                ),
-            )
-            .child(
-                row("Circular indeterminate")
+                div()
+                    .p_6()
+                    .flex()
+                    .flex_col()
+                    .items_start()
+                    .gap_6()
                     .child(
-                        ProgressIndicator::new("circular-indeterminate", Progress::Indeterminate)
+                        row("Progress")
+                            .child(step("decrease", "-10%", -STEP, cx))
+                            .child(step("increase", "+10%", STEP, cx)),
+                    )
+                    .child(row("Linear").child(
+                        ProgressIndicator::new("linear", progress).aria_label("Linear determinate"),
+                    ))
+                    .child(
+                        row("Linear thick").child(
+                            ProgressIndicator::new("linear-thick", progress)
+                                .h(px(8.))
+                                .aria_label("Linear thick"),
+                        ),
+                    )
+                    .child(
+                        row("Linear indeterminate").child(
+                            ProgressIndicator::new("linear-indeterminate", Progress::Indeterminate)
+                                .aria_label("Linear indeterminate"),
+                        ),
+                    )
+                    .child(
+                        row("Linear wavy").child(
+                            WavyProgressIndicator::new("linear-wavy", progress)
+                                .aria_label("Linear wavy"),
+                        ),
+                    )
+                    .child(
+                        row("Linear wavy indeterminate").child(
+                            WavyProgressIndicator::new(
+                                "linear-wavy-indeterminate",
+                                Progress::Indeterminate,
+                            )
+                            .aria_label("Linear wavy indeterminate"),
+                        ),
+                    )
+                    .child(
+                        row("Circular").child(
+                            ProgressIndicator::new("circular", progress)
+                                .variant(ProgressIndicatorVariant::Circular)
+                                .aria_label("Circular determinate"),
+                        ),
+                    )
+                    .child(
+                        row("Circular indeterminate")
+                            .child(
+                                ProgressIndicator::new(
+                                    "circular-indeterminate",
+                                    Progress::Indeterminate,
+                                )
+                                .variant(ProgressIndicatorVariant::Circular)
+                                .aria_label("Circular indeterminate"),
+                            )
+                            .child(
+                                ProgressIndicator::new("circular-track", Progress::Indeterminate)
+                                    .variant(ProgressIndicatorVariant::Circular)
+                                    .colors(ProgressIndicatorColors {
+                                        indicator: Some(ColorRole::Tertiary),
+                                        track: Some(ColorRole::TertiaryContainer),
+                                    })
+                                    .aria_label("Circular indeterminate with track"),
+                            ),
+                    )
+                    .child(
+                        row("Circular wavy").child(
+                            WavyProgressIndicator::new("circular-wavy", progress)
+                                .variant(ProgressIndicatorVariant::Circular)
+                                .aria_label("Circular wavy"),
+                        ),
+                    )
+                    .child(
+                        row("Circular wavy indeterminate").child(
+                            WavyProgressIndicator::new(
+                                "circular-wavy-indeterminate",
+                                Progress::Indeterminate,
+                            )
                             .variant(ProgressIndicatorVariant::Circular)
-                            .aria_label("Circular indeterminate"),
+                            .aria_label("Circular wavy indeterminate"),
+                        ),
                     )
                     .child(
-                        ProgressIndicator::new("circular-track", Progress::Indeterminate)
-                            .variant(ProgressIndicatorVariant::Circular)
-                            .colors(ProgressIndicatorColors {
-                                indicator: Some(ColorRole::Tertiary),
-                                track: Some(ColorRole::TertiaryContainer),
-                            })
-                            .aria_label("Circular indeterminate with track"),
-                    ),
-            )
-            .child(
-                row("Circular wavy").child(
-                    WavyProgressIndicator::new("circular-wavy", progress)
-                        .variant(ProgressIndicatorVariant::Circular)
-                        .aria_label("Circular wavy"),
-                ),
-            )
-            .child(
-                row("Circular wavy indeterminate").child(
-                    WavyProgressIndicator::new(
-                        "circular-wavy-indeterminate",
-                        Progress::Indeterminate,
-                    )
-                    .variant(ProgressIndicatorVariant::Circular)
-                    .aria_label("Circular wavy indeterminate"),
-                ),
-            )
-            .child(row("Loading").child(
-                LoadingIndicator::new("loading", progress).aria_label("Loading determinate"),
-            ))
-            .child(
-                row("Loading indeterminate")
-                    .child(
-                        LoadingIndicator::new("loading-indeterminate", Progress::Indeterminate)
-                            .aria_label("Loading indeterminate"),
+                        row("Loading").child(
+                            LoadingIndicator::new("loading", progress)
+                                .aria_label("Loading determinate"),
+                        ),
                     )
                     .child(
-                        LoadingIndicator::new("loading-contained", Progress::Indeterminate)
-                            .variant(LoadingIndicatorVariant::Contained)
-                            .aria_label("Loading contained"),
+                        row("Loading indeterminate")
+                            .child(
+                                LoadingIndicator::new(
+                                    "loading-indeterminate",
+                                    Progress::Indeterminate,
+                                )
+                                .aria_label("Loading indeterminate"),
+                            )
+                            .child(
+                                LoadingIndicator::new("loading-contained", Progress::Indeterminate)
+                                    .variant(LoadingIndicatorVariant::Contained)
+                                    .aria_label("Loading contained"),
+                            ),
                     ),
             )
     }

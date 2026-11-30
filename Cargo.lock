@@ -1675,6 +1675,7 @@ version = "0.1.0"
 dependencies = [
  "example-support",
  "gpui",
+ "gpui-headless",
  "gpui_platform",
  "md3-components",
  "md3-icons",

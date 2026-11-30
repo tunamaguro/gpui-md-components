@@ -5,6 +5,7 @@ use gpui::{
     Refineable as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
     div, px,
 };
+use gpui_headless::scroll_area::ScrollArea;
 use md3_components::{IconButton, NavigationRail, NavigationRailItem, TabPanel};
 use md3_icons::StyledIcon;
 use md3_theme::md3_color::ColorRole;
@@ -87,26 +88,28 @@ impl Render for NavigationRailPage {
             .focus_visible(|style| style.border_color(theme.color(focus_ring::COLOR)))
             .child(label(&theme, "rail-content", format!("{name} content")));
 
-        div()
-            .id("navigation-rail-page")
+        ScrollArea::new("navigation-rail-page")
+            .aria_label("Navigation Rail")
             .size_full()
-            .overflow_y_scroll()
             .bg(theme.color(ColorRole::Surface))
             .text_color(theme.color(ColorRole::OnSurface))
-            .p_6()
-            .flex()
-            .flex_col()
-            .items_start()
-            .gap_6()
-            .child(label(&theme, "rail-caption", "Collapsed and expanded rail"))
             .child(
                 div()
+                    .p_6()
                     .flex()
-                    .w_full()
-                    .h(px(480.))
-                    .bg(theme.color(ColorRole::SurfaceContainerLowest))
-                    .child(rail)
-                    .child(panel),
+                    .flex_col()
+                    .items_start()
+                    .gap_6()
+                    .child(label(&theme, "rail-caption", "Collapsed and expanded rail"))
+                    .child(
+                        div()
+                            .flex()
+                            .w_full()
+                            .h(px(480.))
+                            .bg(theme.color(ColorRole::SurfaceContainerLowest))
+                            .child(rail)
+                            .child(panel),
+                    ),
             )
     }
 }

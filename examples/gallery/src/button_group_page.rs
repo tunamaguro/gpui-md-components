@@ -1,9 +1,10 @@
 //! ボタングループを並べるページ
 
 use gpui::{
-    Context, InteractiveElement as _, IntoElement, ParentElement as _, Refineable as _, Render,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
+    Context, IntoElement, ParentElement as _, Refineable as _, Render, SharedString, Styled as _,
+    Window, div,
 };
+use gpui_headless::scroll_area::ScrollArea;
 use md3_components::{
     Button, ButtonGroup, ButtonGroupItem, ButtonVariant, ConnectedButton, ConnectedToggleButton,
     MultiChoiceConnectedButtonGroup, SingleChoiceConnectedButtonGroup, ToggleButtonVariant,
@@ -121,46 +122,48 @@ impl Render for ButtonGroupPage {
                     }))
             }));
 
-        div()
-            .id("button-group-page")
+        ScrollArea::new("button-group-page")
+            .aria_label("Button Group")
             .size_full()
-            .overflow_y_scroll()
             .bg(theme.color(ColorRole::Surface))
             .text_color(theme.color(ColorRole::OnSurface))
-            .p_6()
-            .flex()
-            .flex_col()
-            .gap_6()
-            .child(label(
-                &theme,
-                "last-clicked",
-                format!(
-                    "最後に押したボタン: {}",
-                    self.last_clicked.as_deref().unwrap_or("なし")
-                ),
-            ))
-            .child(label(&theme, "filled-label", "Filled"))
-            .child(filled)
-            .child(label(
-                &theme,
-                "tonal-label",
-                "Filled tonal (Year is disabled)",
-            ))
-            .child(tonal)
-            .child(label(&theme, "outlined-label", "Outlined with icons"))
-            .child(outlined)
-            .child(label(
-                &theme,
-                "connected-single-label",
-                "Connected, single choice",
-            ))
-            .child(single)
-            .child(label(
-                &theme,
-                "connected-multi-label",
-                "Connected, multiple choice (outlined)",
-            ))
-            .child(multi)
+            .child(
+                div()
+                    .p_6()
+                    .flex()
+                    .flex_col()
+                    .gap_6()
+                    .child(label(
+                        &theme,
+                        "last-clicked",
+                        format!(
+                            "最後に押したボタン: {}",
+                            self.last_clicked.as_deref().unwrap_or("なし")
+                        ),
+                    ))
+                    .child(label(&theme, "filled-label", "Filled"))
+                    .child(filled)
+                    .child(label(
+                        &theme,
+                        "tonal-label",
+                        "Filled tonal (Year is disabled)",
+                    ))
+                    .child(tonal)
+                    .child(label(&theme, "outlined-label", "Outlined with icons"))
+                    .child(outlined)
+                    .child(label(
+                        &theme,
+                        "connected-single-label",
+                        "Connected, single choice",
+                    ))
+                    .child(single)
+                    .child(label(
+                        &theme,
+                        "connected-multi-label",
+                        "Connected, multiple choice (outlined)",
+                    ))
+                    .child(multi),
+            )
     }
 }
 

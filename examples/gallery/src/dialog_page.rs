@@ -2,8 +2,9 @@
 
 use gpui::{
     Context, FocusHandle, IntoElement, ParentElement as _, Refineable as _, Render, SharedString,
-    Styled as _, Window, div, prelude::*,
+    Styled as _, Window, div,
 };
+use gpui_headless::scroll_area::ScrollArea;
 use md3_components::{Button, ButtonVariant, Dialog, DialogKind, FullScreenDialog, IconButton};
 use md3_theme::md3_color::ColorRole;
 use md3_theme::md3_tokens::typography::TypeScale;
@@ -68,12 +69,12 @@ impl Render for DialogPage {
             None => "Last action: none".to_string(),
         };
 
-        div()
-            .id("dialog-page")
-            .size_full()
-            .overflow_y_scroll()
+        ScrollArea::new("dialog-page")
+.aria_label("Dialog")
+.size_full()
             .bg(theme.color(ColorRole::Surface))
             .text_color(theme.color(ColorRole::OnSurface))
+.child(div()
             .p_6()
             .flex()
             .flex_col()
@@ -126,7 +127,7 @@ impl Render for DialogPage {
                     .confirm_button(self.action("long-agree", "Agree", cx))
                     .dismiss_button(self.action("long-decline", "Decline", cx)),
             )
-            .child(self.full_screen_dialog(cx))
+            .child(self.full_screen_dialog(cx)))
     }
 }
 

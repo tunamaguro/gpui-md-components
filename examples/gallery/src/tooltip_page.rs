@@ -2,8 +2,9 @@
 
 use gpui::{
     Context, IntoElement, ParentElement as _, Refineable as _, Render, SharedString, Styled as _,
-    Window, div, prelude::*,
+    Window, div,
 };
+use gpui_headless::scroll_area::ScrollArea;
 use md3_components::{
     IconButton, IconButtonVariant, IconToggleButton, RichTooltip, Tooltip, TooltipVariant,
 };
@@ -27,12 +28,12 @@ impl Render for TooltipPage {
         let favorite = self.favorite;
         let row = || div().flex().flex_wrap().items_center().gap_4();
 
-        div()
-            .id("tooltip-page")
-            .size_full()
-            .overflow_y_scroll()
+        ScrollArea::new("tooltip-page")
+.aria_label("Tooltip")
+.size_full()
             .bg(theme.color(ColorRole::Surface))
             .text_color(theme.color(ColorRole::OnSurface))
+.child(div()
             .p_6()
             .pt_16()
             .flex()
@@ -134,7 +135,7 @@ impl Render for TooltipPage {
                         "backups",
                         format!("Backed up {} times", self.backups),
                     )),
-            )
+            ))
     }
 }
 

@@ -1,9 +1,10 @@
 //! バッジを並べるページ
 
 use gpui::{
-    Context, InteractiveElement as _, IntoElement, ParentElement as _, Refineable as _, Render,
-    StatefulInteractiveElement as _, Styled as _, Window, div, px, svg,
+    Context, IntoElement, ParentElement as _, Refineable as _, Render, Styled as _, Window, div,
+    px, svg,
 };
+use gpui_headless::scroll_area::ScrollArea;
 use md3_components::{Badge, BadgeColors, BadgedBox};
 use md3_icons::StyledIcon;
 use md3_theme::md3_color::ColorRole;
@@ -30,53 +31,62 @@ impl Render for BadgePage {
                 .child(label(&theme, name).w_32())
         };
 
-        div()
-            .id("badge-page")
+        ScrollArea::new("badge-page")
+            .aria_label("Badge")
             .size_full()
-            .overflow_y_scroll()
             .bg(theme.color(ColorRole::Surface))
             .text_color(theme.color(ColorRole::OnSurface))
-            .p_6()
-            .flex()
-            .flex_col()
-            .items_start()
-            .gap_8()
             .child(
-                row("Small").child(
-                    BadgedBox::new(Badge::new("notifications").aria_label("New notifications"))
-                        .child(icon(md3_icons::NOTIFICATIONS)),
-                ),
-            )
-            .child(
-                row("Large")
+                div()
+                    .p_6()
+                    .flex()
+                    .flex_col()
+                    .items_start()
+                    .gap_8()
                     .child(
-                        BadgedBox::new(Badge::new("mail").child("3").aria_label("3 new messages"))
-                            .child(icon(md3_icons::MAIL)),
+                        row("Small").child(
+                            BadgedBox::new(
+                                Badge::new("notifications").aria_label("New notifications"),
+                            )
+                            .child(icon(md3_icons::NOTIFICATIONS)),
+                        ),
                     )
                     .child(
-                        BadgedBox::new(
-                            Badge::new("chat")
-                                .child("999+")
-                                .aria_label("Over 999 chats"),
-                        )
-                        .child(icon(md3_icons::CHAT)),
+                        row("Large")
+                            .child(
+                                BadgedBox::new(
+                                    Badge::new("mail").child("3").aria_label("3 new messages"),
+                                )
+                                .child(icon(md3_icons::MAIL)),
+                            )
+                            .child(
+                                BadgedBox::new(
+                                    Badge::new("chat")
+                                        .child("999+")
+                                        .aria_label("Over 999 chats"),
+                                )
+                                .child(icon(md3_icons::CHAT)),
+                            ),
+                    )
+                    .child(
+                        row("Colors").child(
+                            BadgedBox::new(
+                                Badge::new("cart")
+                                    .child("12")
+                                    .colors(BadgeColors {
+                                        container: Some(ColorRole::Primary),
+                                        content: Some(ColorRole::OnPrimary),
+                                    })
+                                    .aria_label("12 items in cart"),
+                            )
+                            .child(icon(md3_icons::SHOPPING_CART)),
+                        ),
+                    )
+                    .child(
+                        row("Standalone")
+                            .child(Badge::new("standalone").child("NEW").aria_label("New")),
                     ),
             )
-            .child(
-                row("Colors").child(
-                    BadgedBox::new(
-                        Badge::new("cart")
-                            .child("12")
-                            .colors(BadgeColors {
-                                container: Some(ColorRole::Primary),
-                                content: Some(ColorRole::OnPrimary),
-                            })
-                            .aria_label("12 items in cart"),
-                    )
-                    .child(icon(md3_icons::SHOPPING_CART)),
-                ),
-            )
-            .child(row("Standalone").child(Badge::new("standalone").child("NEW").aria_label("New")))
     }
 }
 

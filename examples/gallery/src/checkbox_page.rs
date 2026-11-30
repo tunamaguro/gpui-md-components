@@ -1,9 +1,9 @@
 //! チェックボックスの状態を並べるページ
 
 use gpui::{
-    Context, InteractiveElement as _, IntoElement, ParentElement as _, Refineable as _, Render,
-    StatefulInteractiveElement as _, Styled as _, Window, div,
+    Context, IntoElement, ParentElement as _, Refineable as _, Render, Styled as _, Window, div,
 };
+use gpui_headless::scroll_area::ScrollArea;
 use md3_components::{Checkbox, CheckboxIndicator, CheckboxRow, CheckboxState, InteractionSource};
 use md3_theme::md3_color::ColorRole;
 use md3_theme::md3_tokens::typography::TypeScale;
@@ -80,52 +80,54 @@ impl Render for CheckboxPage {
             ))
         };
 
-        div()
-            .id("checkbox-page")
+        ScrollArea::new("checkbox-page")
+            .aria_label("Checkbox")
             .size_full()
-            .overflow_y_scroll()
             .bg(theme.color(ColorRole::Surface))
             .text_color(theme.color(ColorRole::OnSurface))
-            .p_6()
-            .flex()
-            .flex_col()
-            .items_start()
-            .gap_4()
-            .child(row("Enabled", |checkbox| checkbox))
-            .child(row("Error", |checkbox| {
-                checkbox.error(Some("Required".into()))
-            }))
-            .child(row("Disabled", |checkbox| checkbox.disabled(true)))
             .child(
                 div()
-                    .flex()
-                    .items_center()
-                    .gap_4()
-                    .child(label(&theme, "単体").w_32())
-                    .child(
-                        Checkbox::new("single", self.single)
-                            .aria_label("単体のチェックボックス")
-                            .on_click(cx.listener(|this, state: &CheckboxState, _, cx| {
-                                this.single = *state;
-                                cx.notify();
-                            })),
-                    ),
-            )
-            .child(
-                checkbox_row("parent", parent, &self.parent_source, "すべて選択").on_click(
-                    cx.listener(|this, state: &CheckboxState, _, cx| {
-                        this.children = [*state == CheckboxState::Checked; 2];
-                        cx.notify();
-                    }),
-                ),
-            )
-            .child(
-                div()
-                    .pl_6()
+                    .p_6()
                     .flex()
                     .flex_col()
-                    .child(child(0, "項目 1", cx))
-                    .child(child(1, "項目 2", cx)),
+                    .items_start()
+                    .gap_4()
+                    .child(row("Enabled", |checkbox| checkbox))
+                    .child(row("Error", |checkbox| {
+                        checkbox.error(Some("Required".into()))
+                    }))
+                    .child(row("Disabled", |checkbox| checkbox.disabled(true)))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_4()
+                            .child(label(&theme, "単体").w_32())
+                            .child(
+                                Checkbox::new("single", self.single)
+                                    .aria_label("単体のチェックボックス")
+                                    .on_click(cx.listener(|this, state: &CheckboxState, _, cx| {
+                                        this.single = *state;
+                                        cx.notify();
+                                    })),
+                            ),
+                    )
+                    .child(
+                        checkbox_row("parent", parent, &self.parent_source, "すべて選択").on_click(
+                            cx.listener(|this, state: &CheckboxState, _, cx| {
+                                this.children = [*state == CheckboxState::Checked; 2];
+                                cx.notify();
+                            }),
+                        ),
+                    )
+                    .child(
+                        div()
+                            .pl_6()
+                            .flex()
+                            .flex_col()
+                            .child(child(0, "項目 1", cx))
+                            .child(child(1, "項目 2", cx)),
+                    ),
             )
     }
 }

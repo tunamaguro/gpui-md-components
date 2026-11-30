@@ -1,9 +1,9 @@
 //! 区切り線を並べるページ
 
 use gpui::{
-    Context, InteractiveElement as _, IntoElement, ParentElement as _, Refineable as _, Render,
-    StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    Context, IntoElement, ParentElement as _, Refineable as _, Render, Styled as _, Window, div, px,
 };
+use gpui_headless::scroll_area::ScrollArea;
 use md3_components::{Divider, DividerOrientation};
 use md3_theme::md3_color::ColorRole;
 use md3_theme::md3_tokens::typography::TypeScale;
@@ -17,43 +17,45 @@ impl Render for DividerPage {
         let theme = cx.md3_theme().clone();
         let item = |text: &'static str| label(&theme, text).px_4().py_3();
 
-        div()
-            .id("divider-page")
+        ScrollArea::new("divider-page")
+            .aria_label("Divider")
             .size_full()
-            .overflow_y_scroll()
             .bg(theme.color(ColorRole::Surface))
             .text_color(theme.color(ColorRole::OnSurface))
-            .p_6()
-            .flex()
-            .flex_col()
-            .gap_6()
             .child(
                 div()
-                    .w(px(360.))
+                    .p_6()
                     .flex()
                     .flex_col()
-                    .child(item("Full width"))
-                    .child(Divider::new())
-                    .child(item("Inset"))
-                    .child(Divider::new().ml(px(16.)))
-                    .child(item("Middle inset"))
-                    .child(Divider::new().mx(px(16.)))
-                    .child(item("Last")),
-            )
-            .child(
-                div()
-                    .h(px(48.))
-                    .flex()
-                    .items_center()
-                    .child(item("Left"))
-                    .child(Divider::new().orientation(DividerOrientation::Vertical))
-                    .child(item("Middle"))
+                    .gap_6()
                     .child(
-                        Divider::new()
-                            .orientation(DividerOrientation::Vertical)
-                            .my(px(8.)),
+                        div()
+                            .w(px(360.))
+                            .flex()
+                            .flex_col()
+                            .child(item("Full width"))
+                            .child(Divider::new())
+                            .child(item("Inset"))
+                            .child(Divider::new().ml(px(16.)))
+                            .child(item("Middle inset"))
+                            .child(Divider::new().mx(px(16.)))
+                            .child(item("Last")),
                     )
-                    .child(item("Right")),
+                    .child(
+                        div()
+                            .h(px(48.))
+                            .flex()
+                            .items_center()
+                            .child(item("Left"))
+                            .child(Divider::new().orientation(DividerOrientation::Vertical))
+                            .child(item("Middle"))
+                            .child(
+                                Divider::new()
+                                    .orientation(DividerOrientation::Vertical)
+                                    .my(px(8.)),
+                            )
+                            .child(item("Right")),
+                    ),
             )
     }
 }

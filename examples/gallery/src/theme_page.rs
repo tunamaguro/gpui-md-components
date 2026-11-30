@@ -5,6 +5,7 @@ use gpui::{
     Refineable as _, Render, Rgba, SharedString, StatefulInteractiveElement as _, Styled as _,
     Window, div, px, size,
 };
+use gpui_headless::scroll_area::ScrollArea;
 use md3_theme::md3_color::{ColorRole, ContrastLevel};
 use md3_theme::md3_tokens::elevation::Elevation;
 use md3_theme::md3_tokens::shape::ShapeKey;
@@ -36,24 +37,26 @@ pub struct ThemePage;
 impl Render for ThemePage {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.md3_theme();
-        div()
-            .id("theme-page")
+        ScrollArea::new("theme-page")
+            .aria_label("Theme")
             .size_full()
-            .overflow_y_scroll()
             .bg(theme.color(ColorRole::Surface))
             .text_color(theme.color(ColorRole::OnSurface))
-            .p_6()
-            .flex()
-            .flex_col()
-            .gap_8()
-            .child(controls(theme))
-            .child(section(theme, "設定", settings(theme)))
-            .child(section(theme, "主なロールの組", pairs(theme)))
-            .child(section(theme, "すべてのロール", roles(theme)))
-            .child(section(theme, "書体", type_scale(theme)))
-            .child(section(theme, "形", shapes(theme)))
-            .child(section(theme, "影", elevations(theme)))
-            .child(section(theme, "コントラストの検査", contrast(theme)))
+            .child(
+                div()
+                    .p_6()
+                    .flex()
+                    .flex_col()
+                    .gap_8()
+                    .child(controls(theme))
+                    .child(section(theme, "設定", settings(theme)))
+                    .child(section(theme, "主なロールの組", pairs(theme)))
+                    .child(section(theme, "すべてのロール", roles(theme)))
+                    .child(section(theme, "書体", type_scale(theme)))
+                    .child(section(theme, "形", shapes(theme)))
+                    .child(section(theme, "影", elevations(theme)))
+                    .child(section(theme, "コントラストの検査", contrast(theme))),
+            )
     }
 }
 

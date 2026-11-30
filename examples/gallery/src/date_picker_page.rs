@@ -1,9 +1,10 @@
 //! デイトピッカーを並べるページ
 
 use gpui::{
-    Context, InteractiveElement as _, IntoElement, ParentElement as _, Refineable as _, Render,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    Context, IntoElement, ParentElement as _, Refineable as _, Render, SharedString, Styled as _,
+    Window, div, px,
 };
+use gpui_headless::scroll_area::ScrollArea;
 use md3_components::{
     Button, ButtonVariant, Date, DatePicker, DatePickerDialog, DatePickerDisplayMode, DateRange,
     DateRangePicker, DockedDatePicker,
@@ -67,151 +68,159 @@ impl Render for DatePickerPage {
             None => "Selected: none".to_owned(),
         };
         let column = || div().flex().flex_col().items_start().gap(px(16.));
-        div()
-            .id("date-picker-page")
+        ScrollArea::new("date-picker-page")
+            .aria_label("Date Picker")
             .size_full()
-            .overflow_y_scroll()
-            .flex()
-            .flex_wrap()
-            .items_start()
-            .gap(px(32.))
-            .p_6()
             .child(
-                column()
-                    .child(label(&theme, "docked-label", "Docked date picker"))
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_start()
+                    .gap(px(32.))
+                    .p_6()
                     .child(
-                        DockedDatePicker::new("docked", self.docked, self.docked_expanded)
-                            .today(today)
-                            .on_change(cx.listener(|this, date: &Option<Date>, _, cx| {
-                                this.docked = *date;
-                                cx.notify();
-                            }))
-                            .on_expanded_change(cx.listener(|this, expanded: &bool, _, cx| {
-                                this.docked_expanded = *expanded;
-                                cx.notify();
-                            }))
-                            .w(px(280.)),
+                        column()
+                            .child(label(&theme, "docked-label", "Docked date picker"))
+                            .child(
+                                DockedDatePicker::new("docked", self.docked, self.docked_expanded)
+                                    .today(today)
+                                    .on_change(cx.listener(|this, date: &Option<Date>, _, cx| {
+                                        this.docked = *date;
+                                        cx.notify();
+                                    }))
+                                    .on_expanded_change(cx.listener(
+                                        |this, expanded: &bool, _, cx| {
+                                            this.docked_expanded = *expanded;
+                                            cx.notify();
+                                        },
+                                    ))
+                                    .w(px(280.)),
+                            )
+                            .child(label(&theme, "docked-value", format(self.docked))),
                     )
-                    .child(label(&theme, "docked-value", format(self.docked))),
-            )
-            .child(
-                column()
-                    .child(label(&theme, "picker-label", "Date picker"))
                     .child(
-                        DatePicker::new("picker", self.selected)
-                            .today(today)
-                            .on_change(cx.listener(|this, date: &Option<Date>, _, cx| {
-                                this.selected = *date;
-                                cx.notify();
-                            }))
-                            .display_mode(self.mode)
-                            .on_display_mode_change(cx.listener(
-                                |this, mode: &DatePickerDisplayMode, _, cx| {
-                                    this.mode = *mode;
-                                    cx.notify();
-                                },
+                        column()
+                            .child(label(&theme, "picker-label", "Date picker"))
+                            .child(
+                                DatePicker::new("picker", self.selected)
+                                    .today(today)
+                                    .on_change(cx.listener(|this, date: &Option<Date>, _, cx| {
+                                        this.selected = *date;
+                                        cx.notify();
+                                    }))
+                                    .display_mode(self.mode)
+                                    .on_display_mode_change(cx.listener(
+                                        |this, mode: &DatePickerDisplayMode, _, cx| {
+                                            this.mode = *mode;
+                                            cx.notify();
+                                        },
+                                    )),
+                            )
+                            .child(label(&theme, "picker-value", format(self.selected))),
+                    )
+                    .child(
+                        column()
+                            .child(label(&theme, "weekdays-label", "Weekdays only, 2026"))
+                            .child(
+                                DatePicker::new("weekdays", self.weekdays)
+                                    .today(today)
+                                    .year_range(2026..=2026)
+                                    .enabled(|date| !matches!(date.weekday(), 0 | 6))
+                                    .on_change(cx.listener(|this, date: &Option<Date>, _, cx| {
+                                        this.weekdays = *date;
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(label(&theme, "weekdays-value", format(self.weekdays))),
+                    )
+                    .child(
+                        column()
+                            .child(label(&theme, "dialog-label", "Date picker dialog"))
+                            .child(
+                                Button::new("open-dialog")
+                                    .variant(ButtonVariant::Outlined)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.dialog_draft = Some(this.dialog);
+                                        cx.notify();
+                                    }))
+                                    .child(gpui::text!("Open date picker")),
+                            )
+                            .child(label(&theme, "dialog-value", format(self.dialog))),
+                    )
+                    .child(
+                        column()
+                            .child(label(&theme, "range-label", "Date range picker"))
+                            .child(
+                                DateRangePicker::new("range", self.range)
+                                    .today(today)
+                                    .on_change(cx.listener(|this, range: &DateRange, _, cx| {
+                                        this.range = *range;
+                                        cx.notify();
+                                    }))
+                                    .display_mode(self.range_mode)
+                                    .on_display_mode_change(cx.listener(
+                                        |this, mode: &DatePickerDisplayMode, _, cx| {
+                                            this.range_mode = *mode;
+                                            cx.notify();
+                                        },
+                                    ))
+                                    .h(px(520.)),
+                            )
+                            .child(label(
+                                &theme,
+                                "range-value",
+                                format!(
+                                    "{} / {}",
+                                    format(self.range.start),
+                                    format(self.range.end)
+                                ),
                             )),
                     )
-                    .child(label(&theme, "picker-value", format(self.selected))),
-            )
-            .child(
-                column()
-                    .child(label(&theme, "weekdays-label", "Weekdays only, 2026"))
                     .child(
-                        DatePicker::new("weekdays", self.weekdays)
-                            .today(today)
-                            .year_range(2026..=2026)
-                            .enabled(|date| !matches!(date.weekday(), 0 | 6))
-                            .on_change(cx.listener(|this, date: &Option<Date>, _, cx| {
-                                this.weekdays = *date;
-                                cx.notify();
-                            })),
-                    )
-                    .child(label(&theme, "weekdays-value", format(self.weekdays))),
-            )
-            .child(
-                column()
-                    .child(label(&theme, "dialog-label", "Date picker dialog"))
-                    .child(
-                        Button::new("open-dialog")
-                            .variant(ButtonVariant::Outlined)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.dialog_draft = Some(this.dialog);
-                                cx.notify();
-                            }))
-                            .child(gpui::text!("Open date picker")),
-                    )
-                    .child(label(&theme, "dialog-value", format(self.dialog))),
-            )
-            .child(
-                column()
-                    .child(label(&theme, "range-label", "Date range picker"))
-                    .child(
-                        DateRangePicker::new("range", self.range)
-                            .today(today)
-                            .on_change(cx.listener(|this, range: &DateRange, _, cx| {
-                                this.range = *range;
-                                cx.notify();
-                            }))
-                            .display_mode(self.range_mode)
-                            .on_display_mode_change(cx.listener(
-                                |this, mode: &DatePickerDisplayMode, _, cx| {
-                                    this.range_mode = *mode;
-                                    cx.notify();
-                                },
-                            ))
-                            .h(px(520.)),
-                    )
-                    .child(label(
-                        &theme,
-                        "range-value",
-                        format!("{} / {}", format(self.range.start), format(self.range.end)),
-                    )),
-            )
-            .child(
-                DatePickerDialog::new("dialog", self.dialog_draft.is_some())
-                    .on_dismiss(cx.listener(|this, _, _, cx| {
-                        this.dialog_draft = None;
-                        cx.notify();
-                    }))
-                    .confirm_button(
-                        Button::new("dialog-confirm")
-                            .variant(ButtonVariant::Text)
-                            // 日付が選ばれていない間は確定させない
-                            .disabled(self.dialog_draft.flatten().is_none())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if let Some(draft) = this.dialog_draft.take() {
-                                    this.dialog = draft;
-                                }
-                                cx.notify();
-                            }))
-                            .child(gpui::text!("OK")),
-                    )
-                    .dismiss_button(
-                        Button::new("dialog-dismiss")
-                            .variant(ButtonVariant::Text)
-                            .on_click(cx.listener(|this, _, _, cx| {
+                        DatePickerDialog::new("dialog", self.dialog_draft.is_some())
+                            .on_dismiss(cx.listener(|this, _, _, cx| {
                                 this.dialog_draft = None;
                                 cx.notify();
                             }))
-                            .child(gpui::text!("Cancel")),
-                    )
-                    .child(
-                        DatePicker::new("dialog-picker", self.dialog_draft.flatten())
-                            .today(today)
-                            // ダイアログの角丸の外まで塗らないよう、背景はダイアログの容器に任せる
-                            .bg(gpui::transparent_black())
-                            .on_change(cx.listener(|this, date: &Option<Date>, _, cx| {
-                                this.dialog_draft = Some(*date);
-                                cx.notify();
-                            }))
-                            .display_mode(self.dialog_mode)
-                            .on_display_mode_change(cx.listener(
-                                |this, mode: &DatePickerDisplayMode, _, cx| {
-                                    this.dialog_mode = *mode;
-                                    cx.notify();
-                                },
-                            )),
+                            .confirm_button(
+                                Button::new("dialog-confirm")
+                                    .variant(ButtonVariant::Text)
+                                    // 日付が選ばれていない間は確定させない
+                                    .disabled(self.dialog_draft.flatten().is_none())
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        if let Some(draft) = this.dialog_draft.take() {
+                                            this.dialog = draft;
+                                        }
+                                        cx.notify();
+                                    }))
+                                    .child(gpui::text!("OK")),
+                            )
+                            .dismiss_button(
+                                Button::new("dialog-dismiss")
+                                    .variant(ButtonVariant::Text)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.dialog_draft = None;
+                                        cx.notify();
+                                    }))
+                                    .child(gpui::text!("Cancel")),
+                            )
+                            .child(
+                                DatePicker::new("dialog-picker", self.dialog_draft.flatten())
+                                    .today(today)
+                                    // ダイアログの角丸の外まで塗らないよう、背景はダイアログの容器に任せる
+                                    .bg(gpui::transparent_black())
+                                    .on_change(cx.listener(|this, date: &Option<Date>, _, cx| {
+                                        this.dialog_draft = Some(*date);
+                                        cx.notify();
+                                    }))
+                                    .display_mode(self.dialog_mode)
+                                    .on_display_mode_change(cx.listener(
+                                        |this, mode: &DatePickerDisplayMode, _, cx| {
+                                            this.dialog_mode = *mode;
+                                            cx.notify();
+                                        },
+                                    )),
+                            ),
                     ),
             )
     }

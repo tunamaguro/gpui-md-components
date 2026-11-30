@@ -1,9 +1,10 @@
 //! 分割ボタンを並べるページ
 
 use gpui::{
-    Context, InteractiveElement as _, IntoElement, ParentElement as _, Refineable as _, Render,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
+    Context, IntoElement, ParentElement as _, Refineable as _, Render, SharedString, Styled as _,
+    Window, div,
 };
+use gpui_headless::scroll_area::ScrollArea;
 use md3_components::{ButtonSize, Menu, MenuGroup, MenuItem, SplitButton, SplitButtonVariant};
 use md3_theme::md3_color::ColorRole;
 use md3_theme::md3_tokens::typography::TypeScale;
@@ -87,30 +88,32 @@ impl Render for SplitButtonPage {
             }));
         let disabled = self.split_button("disabled", "Disabled", cx).disabled(true);
 
-        div()
-            .id("split-button-page")
+        ScrollArea::new("split-button-page")
+            .aria_label("Split Button")
             .size_full()
-            .overflow_y_scroll()
             .bg(theme.color(ColorRole::Surface))
             .text_color(theme.color(ColorRole::OnSurface))
-            .p_6()
-            .flex()
-            .flex_col()
-            .gap_6()
-            .child(label(
-                &theme,
-                "last-action",
-                format!(
-                    "最後の操作: {}",
-                    self.last_action.as_deref().unwrap_or("なし")
-                ),
-            ))
-            .child(label(&theme, "variants-label", "Variants"))
-            .child(variants)
-            .child(label(&theme, "sizes-label", "Sizes with icons"))
-            .child(sizes)
-            .child(label(&theme, "disabled-label", "Disabled"))
-            .child(div().flex().child(disabled))
+            .child(
+                div()
+                    .p_6()
+                    .flex()
+                    .flex_col()
+                    .gap_6()
+                    .child(label(
+                        &theme,
+                        "last-action",
+                        format!(
+                            "最後の操作: {}",
+                            self.last_action.as_deref().unwrap_or("なし")
+                        ),
+                    ))
+                    .child(label(&theme, "variants-label", "Variants"))
+                    .child(variants)
+                    .child(label(&theme, "sizes-label", "Sizes with icons"))
+                    .child(sizes)
+                    .child(label(&theme, "disabled-label", "Disabled"))
+                    .child(div().flex().child(disabled)),
+            )
     }
 }
 

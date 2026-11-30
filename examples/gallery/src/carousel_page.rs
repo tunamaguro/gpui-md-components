@@ -1,9 +1,10 @@
 //! カルーセルを並べるページ
 
 use gpui::{
-    Context, InteractiveElement as _, IntoElement, ParentElement as _, Refineable as _, Render,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    Context, IntoElement, ParentElement as _, Refineable as _, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
+use gpui_headless::scroll_area::ScrollArea;
 use md3_components::{Carousel, CarouselVariant};
 use md3_theme::md3_color::ColorRole;
 use md3_theme::md3_tokens::typography::TypeScale;
@@ -68,44 +69,46 @@ impl Render for CarouselPage {
                 )
         };
 
-        div()
-            .id("carousel-page")
+        ScrollArea::new("carousel-page")
+            .aria_label("Carousel")
             .size_full()
-            .overflow_y_scroll()
             .bg(theme.color(ColorRole::Surface))
             .text_color(theme.color(ColorRole::OnSurface))
-            .p_6()
-            .flex()
-            .flex_col()
-            .gap_6()
-            .child({
-                let mut status = div();
-                status
-                    .text_style()
-                    .refine(&theme.text_style(TypeScale::BodyMedium));
-                status.child(clicked)
-            })
-            .child(carousel(
-                "Multi-browse",
-                CarouselVariant::MultiBrowse {
-                    preferred_item_width: px(186.),
-                },
-                cx,
-            ))
-            .child(carousel(
-                "Uncontained",
-                CarouselVariant::Uncontained {
-                    item_width: px(150.),
-                },
-                cx,
-            ))
-            .child(carousel(
-                "Centered hero",
-                CarouselVariant::CenteredHero {
-                    preferred_item_width: None,
-                },
-                cx,
-            ))
+            .child(
+                div()
+                    .p_6()
+                    .flex()
+                    .flex_col()
+                    .gap_6()
+                    .child({
+                        let mut status = div();
+                        status
+                            .text_style()
+                            .refine(&theme.text_style(TypeScale::BodyMedium));
+                        status.child(clicked)
+                    })
+                    .child(carousel(
+                        "Multi-browse",
+                        CarouselVariant::MultiBrowse {
+                            preferred_item_width: px(186.),
+                        },
+                        cx,
+                    ))
+                    .child(carousel(
+                        "Uncontained",
+                        CarouselVariant::Uncontained {
+                            item_width: px(150.),
+                        },
+                        cx,
+                    ))
+                    .child(carousel(
+                        "Centered hero",
+                        CarouselVariant::CenteredHero {
+                            preferred_item_width: None,
+                        },
+                        cx,
+                    )),
+            )
     }
 }
 

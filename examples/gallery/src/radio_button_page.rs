@@ -1,9 +1,9 @@
 //! ラジオボタンの状態を並べるページ
 
 use gpui::{
-    Context, InteractiveElement as _, IntoElement, ParentElement as _, Refineable as _, Render,
-    StatefulInteractiveElement as _, Styled as _, Window, div,
+    Context, IntoElement, ParentElement as _, Refineable as _, Render, Styled as _, Window, div,
 };
+use gpui_headless::scroll_area::ScrollArea;
 use md3_components::{RadioButton, RadioButtonIndicator, RadioGroup};
 use md3_theme::md3_color::ColorRole;
 use md3_theme::md3_tokens::typography::TypeScale;
@@ -35,55 +35,58 @@ impl Render for RadioButtonPage {
                     }))
             };
 
-        div()
-            .id("radio-button-page")
+        ScrollArea::new("radio-button-page")
+            .aria_label("Radio Button")
             .size_full()
-            .overflow_y_scroll()
             .bg(theme.color(ColorRole::Surface))
             .text_color(theme.color(ColorRole::OnSurface))
-            .p_6()
-            .flex()
-            .flex_col()
-            .items_start()
-            .gap_4()
-            .child(row("Enabled", false))
-            .child(row("Disabled", true))
             .child(
                 div()
+                    .p_6()
                     .flex()
-                    .items_center()
+                    .flex_col()
+                    .items_start()
                     .gap_4()
-                    .child(label(&theme, "ラベルなし").w_32())
+                    .child(row("Enabled", false))
+                    .child(row("Disabled", true))
                     .child(
-                        RadioGroup::new("size", self.size)
-                            .aria_label("大きさ")
-                            .on_change(cx.listener(|this, size: &&'static str, _, cx| {
-                                this.size = Some(*size);
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_4()
+                            .child(label(&theme, "ラベルなし").w_32())
+                            .child(
+                                RadioGroup::new("size", self.size)
+                                    .aria_label("大きさ")
+                                    .on_change(cx.listener(|this, size: &&'static str, _, cx| {
+                                        this.size = Some(*size);
+                                        cx.notify();
+                                    }))
+                                    .flex()
+                                    .items(
+                                        ["小", "中", "大"].map(|size| {
+                                            RadioButton::new(size, size).aria_label(size)
+                                        }),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        RadioGroup::new("fruit", self.fruit)
+                            .aria_label("果物")
+                            .on_change(cx.listener(|this, fruit: &&'static str, _, cx| {
+                                this.fruit = Some(*fruit);
                                 cx.notify();
                             }))
                             .flex()
-                            .items(
-                                ["小", "中", "大"]
-                                    .map(|size| RadioButton::new(size, size).aria_label(size)),
-                            ),
+                            .flex_col()
+                            .items(FRUITS.map(|fruit| {
+                                RadioButton::new(fruit, fruit)
+                                    // すもも は無効にして、矢印キーで飛ばされることを確かめられるようにする
+                                    .disabled(fruit == "すもも")
+                                    .pr_4()
+                                    .child(label(&theme, fruit))
+                            })),
                     ),
-            )
-            .child(
-                RadioGroup::new("fruit", self.fruit)
-                    .aria_label("果物")
-                    .on_change(cx.listener(|this, fruit: &&'static str, _, cx| {
-                        this.fruit = Some(*fruit);
-                        cx.notify();
-                    }))
-                    .flex()
-                    .flex_col()
-                    .items(FRUITS.map(|fruit| {
-                        RadioButton::new(fruit, fruit)
-                            // すもも は無効にして、矢印キーで飛ばされることを確かめられるようにする
-                            .disabled(fruit == "すもも")
-                            .pr_4()
-                            .child(label(&theme, fruit))
-                    })),
             )
     }
 }
