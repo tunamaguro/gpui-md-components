@@ -44,8 +44,10 @@ pub enum TooltipVariant {
 /// それ以外の要素には [`Tooltip::attach`] で付ける。
 ///
 /// 支援技術には、文字列をトリガーの説明として公開する。見出しを持つ場合は、見出しと本文を改行でつないだ文字列にする。
-/// 部品に付けた場合、文字列が部品のアクセシブルな名前と同じなら、重ねて読まれないよう説明にしない。
-/// ツールチップはフォーカスを受け取らないため、押せる要素は持てない。アクションを持つ Rich のツールチップには [`crate::RichTooltip`] を使う
+/// 部品の名前を `aria_label` (IconButton と IconToggleButton は `label`) で与えた場合、文字列がその名前と同じなら、
+/// 重ねて読まれないよう説明にしない。子のテキストから決まる名前とは比べないため、子と同じ文字列を渡さないこと。
+/// ツールチップはフォーカスを受け取らないため、押せる要素は持てない。アクションを持つ Rich のツールチップには
+/// `RichTooltip` (feature `icon-button`) を使う
 #[derive(Clone, Debug, PartialEq)]
 pub struct Tooltip {
     text: SharedString,
@@ -77,15 +79,15 @@ impl Tooltip {
     }
 
     /// [`Tooltip::attach`] で付けたときに、アプリ全体のテーマ ([`ThemeExt::md3_theme`]) の代わりに `theme` で描く。
-    /// [`Tooltip::trigger`] で付けたときは部品のテーマで描くため、使われない
+    /// この crate の部品に [`Tooltip::trigger`] で付けたときは部品のテーマで描くため、使われない
     pub fn theme(mut self, theme: SharedTheme) -> Self {
         self.theme = Some(theme);
         self
     }
 
-    /// この crate の部品 `target` にこのツールチップを付けて返す
+    /// 部品 `target` にこのツールチップを付けて返す
     ///
-    /// `target` の [`TooltipTarget::tooltip`] にこのツールチップを渡すのと同じ
+    /// `target` の [`TooltipTarget::tooltip`] にこのツールチップを渡すのと同じ。描き方は `target` の実装による
     pub fn trigger<T: TooltipTarget>(self, target: T) -> T {
         target.tooltip(self)
     }
@@ -94,6 +96,7 @@ impl Tooltip {
     ///
     /// `focus_handle` は `trigger` が `track_focus` に渡したフォーカスにすること。
     /// `trigger` の子の最後に、レイアウトに影響しない要素を加え、文字列を `trigger` の説明として支援技術に公開する。
+    /// `trigger` に付けた説明は置き換わる。名前は `trigger` の側で与えること。
     /// `trigger` 1 つに付けるツールチップは 1 つまでにすること
     pub fn attach<E: StatefulInteractiveElement + ParentElement>(
         self,
@@ -201,7 +204,7 @@ pub(crate) struct ScrollableContent<'a> {
 }
 
 /// Rich のツールチップの容器 (`RichTooltip`)。見出し `title`、本文 `text`、アクションの行 `action` を縦に並べる。
-/// `action` と `scrollable` を渡すのは、容器をフォーカスを受け取れる場所 ([`crate::RichTooltip`]) に置く場合に限ること。
+/// `action` と `scrollable` を渡すのは、容器をフォーカスを受け取れる場所 (`RichTooltip`) に置く場合に限ること。
 /// `scrollable` を渡すと、容器の高さを最大の高さまでにし、見出しから アクションまでをまとめてスクロールする領域にする。
 /// 領域は内容が収まらない間だけ Tab で到達でき、キーでスクロールする。`action` の中で
 /// [`gpui_headless::scroll_area::scroll_into_view_on_focus`] を置いた要素にフォーカスが移ると、その要素を表示する
@@ -307,7 +310,7 @@ mod tests {
     use md3_theme::md3_color::ColorRole;
 
     use super::*;
-    use crate::{Button, IconButton, IconToggleButton, ToggleButton};
+    use crate::{IconButton, IconToggleButton};
 
     /// 左上を (100, 100) に置いた Small のアイコンボタン (40dp 四方) と、比べる用にツールチップの文字列を
     /// Plain の書体で描いた黒い `probe`。`toggle` なら toggle のアイコンボタンを置く
@@ -524,6 +527,31 @@ mod tests {
             assert_eq!(node.description(), description, "{tooltip:?}");
         }
     }
+}
+
+// IconButton を使わない経路は button の feature だけでも確かめる
+#[cfg(test)]
+mod target_tests {
+    use gpui::{
+        Context, Element, InteractiveElement, IntoElement, Modifiers, Render, TestAppContext,
+        VisualTestContext, accesskit, point,
+    };
+    use md3_theme::ThemeExt;
+    use md3_theme::md3_color::ColorRole;
+
+    use super::*;
+    use crate::{Button, ToggleButton};
+
+    /// Plain のツールチップの容器を描いているか
+    fn shown(cx: &mut VisualTestContext) -> bool {
+        cx.update(|window, cx| {
+            let background = cx.md3_theme().color(ColorRole::InverseSurface).into();
+            window
+                .painted_quads()
+                .iter()
+                .any(|quad| quad.background == background)
+        })
+    }
 
     /// [`Tooltip`] を付けるトリガーの種類
     #[derive(Clone, Copy, Debug)]
@@ -583,14 +611,9 @@ mod tests {
                     focus_handle: cx.focus_handle().tab_stop(true),
                 }
             });
-            let inverse_surface = color(cx, ColorRole::InverseSurface);
-            assert_eq!(filled(cx, inverse_surface), vec![], "{target:?}");
+            assert!(!shown(cx), "{target:?}");
             cx.simulate_mouse_move(point(px(110.), px(110.)), None, Modifiers::none());
-            assert_eq!(
-                filled(cx, inverse_surface).len(),
-                1,
-                "{target:?} に乗るとツールチップを描くこと"
-            );
+            assert!(shown(cx), "{target:?} に乗るとツールチップを描くこと");
         }
     }
 
@@ -617,5 +640,24 @@ mod tests {
         });
         assert_eq!(node.label(), Some("Save"));
         assert_eq!(node.description(), Some("Save changes"));
+    }
+
+    #[gpui::test]
+    fn attach_で付けた要素に_tab_でフォーカスすると表示する(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(crate::init);
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            cx.init_md3_theme(window);
+            TargetView {
+                target: Target::Custom,
+                focus_handle: cx.focus_handle().tab_stop(true),
+            }
+        });
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        assert!(!shown(cx));
+        cx.simulate_keystrokes("tab");
+        assert!(shown(cx), "フォーカスを移すとツールチップを描くこと");
     }
 }
