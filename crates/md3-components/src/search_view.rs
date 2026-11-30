@@ -101,6 +101,7 @@ pub struct SearchView {
     focus_handles: Option<(FocusHandle, FocusHandle)>,
     children: Vec<AnyElement>,
     style: StyleRefinement,
+    caret_blink: bool,
     theme: Option<SharedTheme>,
 }
 
@@ -130,6 +131,7 @@ impl SearchView {
             focus_handles: None,
             children: Vec::new(),
             style: StyleRefinement::default(),
+            caret_blink: true,
             theme: None,
         }
     }
@@ -161,6 +163,15 @@ impl SearchView {
     /// 開いた検索の画面の形を設定する。既定は [`SearchViewVariant::FullScreen`]
     pub fn variant(mut self, variant: SearchViewVariant) -> Self {
         self.variant = variant;
+        self
+    }
+
+    /// `blink` が true なら入力欄のカーソルを点滅させる。既定では true
+    ///
+    /// 点滅の仕方は [`gpui_headless::text_field::TextField::caret_blink`] と同じ。
+    /// OS のカーソルの点滅の設定を反映するには、その設定を `blink` に渡す
+    pub fn caret_blink(mut self, blink: bool) -> Self {
+        self.caret_blink = blink;
         self
     }
 
@@ -245,6 +256,7 @@ impl RenderOnce for SearchView {
         .when_some(self.trailing.as_ref(), |this, build| {
             this.child(build(window, cx))
         })
+        .caret_blink(self.caret_blink)
         .theme(theme.clone())
         .w_full();
         if let Some(placeholder) = &self.placeholder {
@@ -336,6 +348,7 @@ impl RenderOnce for SearchView {
             .when_some(self.trailing.as_ref(), |this, build| {
                 this.child(build(window, cx))
             })
+            .caret_blink(self.caret_blink)
             .theme(theme.clone())
             .w_full()
             .flex_none();
@@ -391,6 +404,7 @@ impl RenderOnce for SearchView {
         } else if self.expanded {
             let mut input = HeadlessTextField::new("input", self.value.clone())
                 .track_focus(&view_focus.clone().tab_index(0))
+                .caret_blink(self.caret_blink)
                 .caret_color(theme.color(ColorRole::Primary))
                 .selection_color(
                     theme

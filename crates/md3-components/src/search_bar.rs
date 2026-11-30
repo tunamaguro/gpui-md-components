@@ -77,6 +77,7 @@ pub struct SearchBar {
     on_search: Option<ChangeHandler>,
     focus_handle: Option<FocusHandle>,
     style: StyleRefinement,
+    caret_blink: bool,
     theme: Option<SharedTheme>,
 }
 
@@ -102,8 +103,18 @@ impl SearchBar {
             on_search: None,
             focus_handle: None,
             style: StyleRefinement::default(),
+            caret_blink: true,
             theme: None,
         }
+    }
+
+    /// `blink` が true なら入力欄のカーソルを点滅させる。既定では true
+    ///
+    /// 点滅の仕方は [`gpui_headless::text_field::TextField::caret_blink`] と同じ。
+    /// OS のカーソルの点滅の設定を反映するには、その設定を `blink` に渡す
+    pub fn caret_blink(mut self, blink: bool) -> Self {
+        self.caret_blink = blink;
+        self
     }
 
     /// 文字列が空の間に、入力欄に `placeholder` を表示する
@@ -198,6 +209,7 @@ impl RenderOnce for SearchBar {
         let editable = self.on_change.is_some();
         let mut input = HeadlessTextField::new("input", self.value.clone())
             .track_focus(&focus_handle.clone().tab_index(0))
+            .caret_blink(self.caret_blink)
             .caret_color(theme.color(ColorRole::Primary))
             .selection_color(
                 theme
@@ -362,6 +374,7 @@ mod tests {
         focus: FocusHandle,
         /// 検索バーを包む、フォーカスを受ける親のフォーカス
         parent_focus: FocusHandle,
+        caret_blink: bool,
     }
 
     impl Render for BarView {
@@ -371,6 +384,7 @@ mod tests {
                 let clicks = this.clicks.clone();
                 SearchBar::new(id, this.value.clone(), "Search")
                     .placeholder("Search mail")
+                    .caret_blink(this.caret_blink)
                     .on_change(cx.listener(|this, value: &SharedString, _, cx| {
                         this.value = value.clone();
                         cx.notify();
@@ -415,6 +429,7 @@ mod tests {
                 second: false,
                 focus: cx.focus_handle(),
                 parent_focus: cx.focus_handle(),
+                caret_blink: true,
             };
             f(&mut view);
             view
@@ -504,6 +519,27 @@ mod tests {
             (408., 104., 48., 48.)
         );
         assert_eq!(x + w, 404.);
+    }
+
+    #[gpui::test]
+    fn caret_blink_に_false_を渡すとカーソルを点滅させない(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = setup(cx, |view| view.caret_blink = false);
+        let focus = view.read_with(cx, |view, _| view.focus.clone());
+        cx.update(|window, cx| window.focus(&focus, cx));
+        cx.run_until_parked();
+        let caret = |cx: &mut VisualTestContext| {
+            quads(cx, ColorRole::Primary)
+                .into_iter()
+                .any(|(_, _, width, _)| width == 2.)
+        };
+        assert!(caret(cx), "フォーカスを受けるとカーソルを描くこと");
+        // 点滅させるときは 0.5 秒で隠れる
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(500));
+        cx.run_until_parked();
+        assert!(caret(cx));
     }
 
     #[cfg(debug_assertions)]
