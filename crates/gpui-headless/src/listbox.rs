@@ -42,7 +42,8 @@ struct Typeahead {
 /// - 文字を打つと、続けて (0.5 秒以内の間隔で) 打った文字列にラベルが先頭一致する選択肢へフォーカスを移す。
 ///   大文字と小文字は区別しない。同じ文字を続けて打ち、その文字列に一致する選択肢が無ければ、
 ///   その文字で始まる次の選択肢へ移る。1 文字目はフォーカスのある選択肢の次から、
-///   2 文字目以降はフォーカスのある選択肢から探し、末尾の次は先頭から探す。Space は文字として扱わない
+///   2 文字目以降はフォーカスのある選択肢から探し、末尾の次は先頭から探す。Space は文字として扱わない。
+///   フォーカスが外れた後に描かれると、0.5 秒以内に戻って打っても前の文字列に続けて探さない
 /// - 選択肢のクリック・フォーカス中の Enter と Space・支援技術からのクリック操作で、その値を選ぶよう求める。
 ///   選ばれている選択肢でも求める
 /// - フォーカスを移した選択肢は、囲む [`crate::scroll_area::ScrollArea`] の表示範囲に収める。
@@ -124,6 +125,13 @@ impl<T: PartialEq + 'static> RenderOnce for Listbox<T> {
         let typeahead = window.use_keyed_state((self.id.clone(), "typeahead"), cx, |_, _| {
             Typeahead::default()
         });
+        // フォーカスが外れたら、戻ってすぐに打っても前の文字列に続けて探さないよう、文字列を消す
+        if !items
+            .iter()
+            .any(|item| item.focus_handle.is_focused(window))
+        {
+            typeahead.update(cx, |typeahead, _| *typeahead = Typeahead::default());
+        }
 
         let on_change = self.on_change;
         let options: Vec<AnyElement> = self
@@ -694,6 +702,22 @@ mod tests {
             assert_eq!(focused(&view, cx), Some(expected), "{text}");
         }
         assert!(changes(&view, cx).is_empty());
+    }
+
+    #[gpui::test]
+    fn フォーカスが外れると前に打った文字列に続けて探さない(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = setup(cx, None, vec![]);
+        focus(&view, cx, 0);
+        cx.simulate_keystrokes("m");
+        assert_eq!(focused(&view, cx), Some(13));
+        cx.update(|window, cx| window.blur(cx));
+        cx.run_until_parked();
+        focus(&view, cx, 0);
+        // 前の文字列に続けて探すと Melon に移る
+        cx.simulate_keystrokes("e");
+        assert_eq!(focused(&view, cx), Some(6));
     }
 
     struct LabelsView {

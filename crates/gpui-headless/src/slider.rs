@@ -17,6 +17,7 @@ use crate::{
 };
 
 type ChangeHandler = Rc<dyn Fn(&f32, &mut Window, &mut App)>;
+pub(crate) type ValueTextFn = Rc<dyn Fn(f32) -> SharedString>;
 
 /// 値の範囲と段階
 #[derive(Debug, Clone, Copy)]
@@ -27,14 +28,18 @@ pub(crate) struct Scale {
 }
 
 impl Scale {
-    /// `value` を範囲に収め、段階があれば、範囲の始まりから段階ごとの値と範囲の終わりのうち最も近い値にする
+    /// `value` を範囲に収め、段階があれば、範囲の始まりから段階ごとの値と範囲の終わりのうち最も近い値にする。
+    /// 2 つの値のちょうど中間なら、小さい方にする
     pub(crate) fn snap(self, value: f32) -> f32 {
         // 始まりが終わりより大きい範囲でも panic しないよう、clamp ではなく max と min で収める
         let value = value.max(self.start).min(self.end);
         let Some(step) = self.step else {
             return value;
         };
-        let snapped = (self.start + ((value - self.start) / step).round() * step).min(self.end);
+        // Compose の `snapValueToTick` と同じく、中間は小さい方の段階にする。
+        // 段階の番号は、細かい段階でもあふれないよう f64 で扱う
+        let index = ((f64::from(value) - f64::from(self.start)) / f64::from(step) - 0.5).ceil();
+        let snapped = ((f64::from(self.start) + index * f64::from(step)) as f32).min(self.end);
         // 段階の倍数が浮動小数点の誤差で終わりに届かない場合も、終わりにする。
         // 割り切れない範囲の最後の段階の値と、段階が範囲より大きい場合の始まりは、終わりにしない
         if (snapped > self.start && self.end - snapped <= step * 1e-4)
@@ -57,7 +62,8 @@ impl Scale {
         };
         // 段階の値に乗っていない値から段階を引いた値は、手前の段階の値より下に丸められることがある。
         // そこで value 以下の段階の値 below を求め、value より小さく next より大きければ代わりに選ぶ
-        let below = self.snap(self.start + ((value - self.start) / step).floor() * step);
+        let below = ((f64::from(value) - f64::from(self.start)) / f64::from(step)).floor();
+        let below = self.snap((f64::from(self.start) + below * f64::from(step)) as f32);
         if below > next && below < value {
             below
         } else {
@@ -82,12 +88,19 @@ impl Scale {
         (count / 10.0).floor().clamp(2.0, 10.0) * delta
     }
 
-    /// 段階の値の位置を `step_inset` だけ内側に寄せるときの段階の数。寄せないときは `None`。
-    /// 範囲が段階で割り切れないときは、最後の段階から範囲の終わりまでも 1 段階と数える
-    fn step_count(self, step_inset: Pixels) -> Option<f32> {
+    /// 幅 `width` の範囲で、段階の値の位置を `step_inset` だけ内側に寄せるときの段階の数。寄せないときは `None`。
+    /// 範囲が段階で割り切れないときは、最後の段階から範囲の終わりまでも 1 段階と数える。
+    /// 寄せた後の幅が残らないときは寄せない
+    fn step_count(self, width: Pixels, step_inset: Pixels) -> Option<f64> {
         self.step
-            .filter(|_| step_inset > px(0.0) && self.end > self.start)
-            .map(|step| ((self.end - self.start) / step).ceil().max(1.0))
+            .filter(|_| {
+                step_inset > px(0.0) && width - step_inset * 2.0 > px(0.0) && self.end > self.start
+            })
+            .map(|step| {
+                ((f64::from(self.end) - f64::from(self.start)) / f64::from(step))
+                    .ceil()
+                    .max(1.0)
+            })
     }
 
     /// `bounds` の左右の端から `inset` だけ内側の範囲での、値 `value` の位置。
@@ -105,7 +118,7 @@ impl Scale {
             0.0
         };
         let (left, width) = (bounds.left() + inset, bounds.size.width - inset * 2.0);
-        if self.step_count(step_inset).is_some() && fraction > 0.0 && fraction < 1.0 {
+        if self.step_count(width, step_inset).is_some() && fraction > 0.0 && fraction < 1.0 {
             left + step_inset + (width - step_inset * 2.0) * fraction
         } else {
             left + width * fraction
@@ -127,7 +140,7 @@ impl Scale {
         fixed_thumbs: &[f32],
     ) -> f32 {
         let (left, width) = (bounds.left() + inset, bounds.size.width - inset * 2.0);
-        let Some((count, step)) = self.step_count(step_inset).zip(self.step) else {
+        let Some((count, step)) = self.step_count(width, step_inset).zip(self.step) else {
             let fraction = if width > px(0.0) {
                 ((x - left) / width).clamp(0.0, 1.0)
             } else {
@@ -136,16 +149,15 @@ impl Scale {
             return self.start + (self.end - self.start) * fraction;
         };
         // 位置から段階の番号の見当を付け、その前後と範囲と `limits` の両端から最も近い位置の値を選ぶ。
-        // 番号は細かい段階でもあふれないよう f32 で扱う
+        // 番号は細かい段階でもあふれないよう f64 で扱う
         let inner = width - step_inset * 2.0;
-        let guess = if inner > px(0.0) {
-            ((x - left - step_inset) / inner * count)
-                .round()
-                .clamp(0.0, count)
-        } else {
-            0.0
+        let guess = (f64::from((x - left - step_inset) / inner) * count)
+            .round()
+            .clamp(0.0, count);
+        let value = |index: f64| {
+            ((f64::from(self.start) + f64::from(step) * index.clamp(0.0, count)) as f32)
+                .min(self.end)
         };
-        let value = |index: f32| (self.start + step * index.clamp(0.0, count)).min(self.end);
         let (min, max) = (*limits.start(), *limits.end());
         [
             self.start,
@@ -170,7 +182,8 @@ impl Scale {
                 };
                 f32::from((position - x).abs())
             };
-            distance(*a).total_cmp(&distance(*b))
+            // 同じ距離なら、snap と同じく小さい方の値にする
+            distance(*a).total_cmp(&distance(*b)).then(a.total_cmp(b))
         })
         .unwrap_or(min)
     }
@@ -207,6 +220,7 @@ pub struct Slider {
     track_inset: Pixels,
     step_inset: Pixels,
     on_change: Option<ChangeHandler>,
+    value_text: Option<ValueTextFn>,
     provided_focus_handle: Option<FocusHandle>,
     availability: Availability,
     group: Option<SharedString>,
@@ -268,6 +282,7 @@ impl Slider {
             track_inset: px(0.0),
             step_inset: px(0.0),
             on_change: None,
+            value_text: None,
             provided_focus_handle: None,
             availability: Availability::Enabled,
             group: None,
@@ -316,6 +331,15 @@ impl Slider {
     /// 設定しない場合、部品は操作されても何も呼ばず、支援技術に値を変える操作を公開しない
     pub fn on_change(mut self, handler: impl Fn(&f32, &mut Window, &mut App) + 'static) -> Self {
         self.on_change = Some(Rc::new(handler));
+        self
+    }
+
+    /// 支援技術に、数値の代わりに読み上げる値のテキスト (曜日の名前など) を `text` で与える
+    ///
+    /// `text` には公開する値 (範囲に収めた値) を渡す。数値・最小・最大・段階も公開し続ける。
+    /// 固定版の AccessKit は、このテキストを macOS と Windows には渡し、Linux (AT-SPI) には渡さない
+    pub fn aria_value_text(mut self, text: impl Fn(f32) -> SharedString + 'static) -> Self {
+        self.value_text = Some(Rc::new(text));
         self
     }
 
@@ -417,6 +441,9 @@ impl RenderOnce for Slider {
             .inner
             .role(accesskit::Role::Slider)
             .aria_numeric_value(f64::from(value))
+            .when_some(self.value_text.as_ref(), |this, text| {
+                this.aria_value(text(value))
+            })
             .aria_min_numeric_value(f64::from(scale.start))
             .aria_max_numeric_value(f64::from(scale.end))
             .when_some(scale.step, |this, step| {
@@ -547,7 +574,7 @@ mod tests {
     use std::cell::{Cell, RefCell};
 
     use gpui::{
-        Context, Element, Entity, Modifiers, Render, TestAppContext, VisualTestContext, point,
+        Context, Element, Entity, Modifiers, Render, TestAppContext, VisualTestContext, point, size,
     };
 
     use super::*;
@@ -568,6 +595,8 @@ mod tests {
         focus_handle: FocusHandle,
         node: Option<accesskit::Node>,
         orientation: SliderOrientation,
+        /// 値のテキストを「<値> percent」として与えるか
+        value_text: bool,
     }
 
     impl Render for SliderView {
@@ -580,6 +609,9 @@ mod tests {
                 .track_focus(&self.focus_handle)
                 .aria_label("Volume")
                 .orientation(self.orientation)
+                .when(self.value_text, |this| {
+                    this.aria_value_text(|value| format!("{value} percent").into())
+                })
                 .when(self.has_handler, |this| {
                     this.on_change(cx.listener(|view, value: &f32, _, cx| {
                         view.changes.borrow_mut().push(*value);
@@ -628,6 +660,7 @@ mod tests {
             focus_handle: cx.focus_handle(),
             node: None,
             orientation: SliderOrientation::Horizontal,
+            value_text: false,
         })
     }
 
@@ -956,6 +989,18 @@ mod tests {
     }
 
     #[gpui::test]
+    fn 値のテキストを与えると範囲に収めた値のテキストも公開する(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = setup(cx, 150.0, 0.0..=100.0, None);
+        assert_eq!(node(&view, cx).value(), None);
+        update(&view, cx, |view| view.value_text = true);
+        let node = node(&view, cx);
+        assert_eq!(node.value(), Some("100 percent"));
+        assert_eq!(node.numeric_value(), Some(100.0));
+    }
+
+    #[gpui::test]
     fn 範囲の外の値は端の値として公開する(cx: &mut TestAppContext) {
         let (view, cx) = setup(cx, 150.0, 0.0..=100.0, None);
         assert_eq!(node(&view, cx).numeric_value(), Some(100.0));
@@ -990,6 +1035,52 @@ mod tests {
             end,
             step: Some(step),
         }
+    }
+
+    #[test]
+    fn 段階のちょうど中間の値は小さい方の段階にする() {
+        let scale_of = scale;
+        let scale = scale_of(0.0, 1.0, 0.25);
+        assert_eq!(scale.snap(0.375), 0.25);
+        assert_eq!(scale.snap(0.376), 0.5);
+        assert_eq!(scale.snap(0.125), 0.0);
+        // 割り切れない範囲の最後の段階の値と終わりの中間も、小さい方にする
+        assert_eq!(scale_of(0.0, 1.0, 0.4).snap(0.9), 0.8);
+    }
+
+    #[test]
+    fn 範囲の終わりとのちょうど中間の位置は小さい方の段階にする() {
+        let scale = scale(0.0, 1.0, 0.25);
+        let bounds = Bounds::new(point(px(0.0), px(0.0)), size(px(100.0), px(10.0)));
+        // 寄せた範囲 (4..96) で、0.75 は 73、終わりは 96 に置く
+        let value = scale.value_at(bounds, px(0.0), px(4.0), px(84.5), 0.0..=1.0, &[]);
+        assert_eq!(value, 0.75);
+    }
+
+    #[test]
+    fn 非常に細かい段階でも途中の値を選べる() {
+        let scale_of = scale;
+        let scale = scale_of(0.0, 1.0, 1e-39);
+        let value = scale.snap(0.5);
+        assert!((value - 0.5).abs() < 1e-6, "{value}");
+        let bounds = Bounds::new(point(px(0.0), px(0.0)), size(px(100.0), px(10.0)));
+        let value = scale.value_at(bounds, px(0.0), px(4.0), px(50.0), 0.0..=1.0, &[]);
+        assert!((value - 0.5).abs() < 1e-3, "{value}");
+    }
+
+    #[test]
+    fn 段階の寄せの幅が残らない狭さでは寄せない() {
+        let scale_of = scale;
+        let scale = scale_of(0.0, 1.0, 0.25);
+        let bounds = Bounds::new(point(px(0.0), px(0.0)), size(px(16.0), px(10.0)));
+        // 寄せると左右が逆転する幅でも、値の小さい方を左に置く
+        let left = scale.position_of(bounds, px(0.0), px(10.0), 0.25);
+        let right = scale.position_of(bounds, px(0.0), px(10.0), 0.75);
+        assert_eq!((left, right), (px(4.0), px(12.0)));
+        assert_eq!(
+            scale.value_at(bounds, px(0.0), px(10.0), px(4.0), 0.0..=1.0, &[]),
+            0.25
+        );
     }
 
     #[test]

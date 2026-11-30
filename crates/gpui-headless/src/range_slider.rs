@@ -14,7 +14,7 @@ use crate::{
     Availability,
     accessibility::A11yInfoExt,
     pointer::{DragHandler, PointerLayer, PointerState},
-    slider::Scale,
+    slider::{Scale, ValueTextFn},
 };
 
 type ChangeHandler = Rc<dyn Fn(&RangeInclusive<f32>, &mut Window, &mut App)>;
@@ -77,6 +77,7 @@ pub struct RangeSlider {
     track_inset: Pixels,
     step_inset: Pixels,
     on_change: Option<ChangeHandler>,
+    value_text: Option<ValueTextFn>,
     focus_handles: Option<(FocusHandle, FocusHandle)>,
     aria_labels: Option<(SharedString, SharedString)>,
     thumb: Option<ThumbBuilder>,
@@ -100,6 +101,7 @@ impl RangeSlider {
             track_inset: px(0.0),
             step_inset: px(0.0),
             on_change: None,
+            value_text: None,
             focus_handles: None,
             aria_labels: None,
             thumb: None,
@@ -136,6 +138,15 @@ impl RangeSlider {
     /// 相手のつまみの値はそのつまみの位置で比べる
     pub fn step_inset(mut self, inset: Pixels) -> Self {
         self.step_inset = inset;
+        self
+    }
+
+    /// 支援技術に、数値の代わりに読み上げる値のテキスト (曜日の名前など) を `text` で与える
+    ///
+    /// `text` にはつまみごとに、そのつまみの公開する値 (範囲に収めた値) を渡す。数値・最小・最大・段階も公開し続ける。
+    /// 固定版の AccessKit は、このテキストを macOS と Windows には渡し、Linux (AT-SPI) には渡さない
+    pub fn aria_value_text(mut self, text: impl Fn(f32) -> SharedString + 'static) -> Self {
+        self.value_text = Some(Rc::new(text));
         self
     }
 
@@ -195,7 +206,7 @@ impl RangeSlider {
     /// `start` を始まりのつまみの、`end` を終わりのつまみのフォーカスとして使う
     ///
     /// 呼び出し側からフォーカスの移動や判定ができる。どちらも Tab で到達できるように設定される。
-    /// 始まり・終わりの順に Tab で到達させるには、2 つに同じ `tab_index` を設定すること。
+    /// 始まり・終わりの順に Tab で到達させるため、終わりのフォーカスの `tab_index` を始まりのフォーカスの `tab_index` に書き換える。
     /// 指定しない場合は部品が内部でフォーカスを持つ
     pub fn track_focus(mut self, start: &FocusHandle, end: &FocusHandle) -> Self {
         self.focus_handles = Some((start.clone(), end.clone()));
@@ -245,24 +256,25 @@ impl RenderOnce for RangeSlider {
                 // 段階の値は `start + step * 番号` で求め、今の値とそのまま比べる。
                 // 段階に乗る値は同じ式で求めた値と等しく、段階に乗らない値 (相手のつまみの値など) からは間にある段階の値へ動かす。
                 // 番号の見当は浮動小数点の誤差でずれ、大きな値では隣り合う段階の値が同じ f32 に丸まるため、
-                // 見当の 2 つ手前から、今の値と異なる値が見つかるまで番号を進める
-                let guess = ((value - scale.start) / step).floor();
+                // 見当の 2 つ手前から、今の値と異なる値が見つかるまで番号を進める。
+                // 番号は、細かい段階でもあふれないよう f64 で扱う
+                let guess = ((f64::from(value) - f64::from(scale.start)) / f64::from(step)).floor();
                 let direction = if up { 1.0 } else { -1.0 };
                 let mut index = guess - direction * 2.0;
                 let mut found = None;
                 for _ in 0..1024 {
-                    let candidate = scale.start + step * index;
+                    let candidate = (f64::from(scale.start) + f64::from(step) * index) as f32;
                     if (up && candidate > value) || (!up && candidate < value) {
                         found = Some(candidate);
                         break;
                     }
                     index += direction;
                 }
+                // 隣の段階の値が今の値と同じ f32 に丸まり続ける細かい段階では、値を変えない
                 match found {
                     Some(candidate) if up => candidate.min(scale.end),
                     Some(candidate) => candidate.max(scale.start),
-                    None if up => scale.end,
-                    None => scale.start,
+                    None => value,
                 }
             }
             None => {
@@ -318,7 +330,8 @@ impl RenderOnce for RangeSlider {
                 high,
                 low,
                 scale.end,
-                end_focus.clone(),
+                // 同じ tab_index なら Tab の順は描いた順になるため、始まりと同じ tab_index で登録する
+                end_focus.clone().tab_index(start_focus.tab_index),
             ),
         ]
         .into_iter()
@@ -339,6 +352,9 @@ impl RenderOnce for RangeSlider {
                 })
                 .role(accesskit::Role::Slider)
                 .aria_numeric_value(f64::from(value))
+                .when_some(self.value_text.as_ref(), |this, text| {
+                    this.aria_value(text(value))
+                })
                 .aria_min_numeric_value(f64::from(min))
                 .aria_max_numeric_value(f64::from(max))
                 .when_some(scale.step, |this, step| {
@@ -815,6 +831,37 @@ mod tests {
         assert_eq!(focused(&view, cx), Some(RangeSliderThumb::End));
         cx.simulate_keystrokes("shift-tab");
         assert_eq!(focused(&view, cx), Some(RangeSliderThumb::Start));
+    }
+
+    #[gpui::test]
+    fn 隣の段階が今の値と同じ値に丸まる細かい段階では矢印キーで値を変えない(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = setup(cx, 0.25..=0.75, Some(1e-39));
+        cx.simulate_keystrokes("tab right left tab right left");
+        assert!(
+            changes(&view, cx)
+                .iter()
+                .all(|range| *range == (0.25..=0.75)),
+            "{:?}",
+            changes(&view, cx)
+        );
+    }
+
+    #[gpui::test]
+    fn 終わりのフォーカスの_tab_index_が違っても始まり_終わりの順に到達する(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = setup(cx, 50.0..=50.0, None);
+        view.update(cx, |view, cx| {
+            view.end_focus = cx.focus_handle().tab_index(-1);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("tab");
+        assert_eq!(focused(&view, cx), Some(RangeSliderThumb::Start));
+        cx.simulate_keystrokes("tab");
+        assert_eq!(focused(&view, cx), Some(RangeSliderThumb::End));
     }
 
     #[gpui::test]
