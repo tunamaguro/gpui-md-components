@@ -199,7 +199,8 @@ impl Slider {
     /// キーの操作は向きによらず同じ。
     /// 縦向きのスライダーは既定で親の高さいっぱいに広がる。高さは少なくとも 48dp (段階があり、[`Slider::steps`] で決まる
     /// 最小の長さの方が長ければその長さ) になり、親がそれより低ければ親からはみ出す。
-    /// 高さが決まった親に置くか、[`Styled`] で高さを指定すること
+    /// 高さが決まった親に置くか、[`Styled`] で高さを指定すること。
+    /// 高さの指定より最小の高さが優先されるため、意図して最小の高さより短くする場合は `min_h` も指定すること
     pub fn orientation(mut self, orientation: SliderOrientation) -> Self {
         self.orientation = orientation;
         self
