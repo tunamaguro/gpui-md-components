@@ -1017,7 +1017,9 @@ impl RenderOnce for DatePicker {
         .aria_label("Year picker visible")
         .h(dp(YEAR_PICKER_HEIGHT))
         .gap(dp(YEARS_VERTICAL_PADDING) - ring_outset * 2.)
-        .overflow_y_scroll();
+        .overflow_y_scroll()
+        // gpui のホイールはカーソルの下のスクロール領域すべてに届くため、外側のスクロール領域には渡さない
+        .on_scroll(|_, _, cx| cx.stop_propagation());
 
         // 曜日と日付
         let enabled = self.enabled.clone();

@@ -6,7 +6,7 @@
 //         @ 2a941dd11aabd9bb7d2016ed159764b220117c20
 // Copyright 2023 The Android Open Source Project. Licensed under the Apache License, Version 2.0.
 //
-// 幕の色とウィンドウの端からの余白は Dialog と同じく Material Web の値を使う
+// 幕の色とウィンドウの端からの余白は supplement::dialog の値 (Material Web から移植) を使う
 // トークンの値と版は md3-tokens の各ファイルにある
 
 //! MD3 のデイトピッカーのダイアログ
@@ -51,7 +51,8 @@ type DismissHandler = Box<dyn Fn(&DismissReason, &mut Window, &mut App)>;
 /// ボタンは右下に、閉じるボタン、確定するボタンの順に並べる
 ///
 /// - 開いたとき、[`DatePickerDialog::initial_focus`] の要素か、ダイアログの中で Tab で到達できる最初の要素にフォーカスを移す
-/// - Tab と Shift+Tab は、ダイアログの中だけを巡る。ボタンは、確定するボタン、閉じるボタンの順に巡る
+/// - Tab と Shift+Tab は、ダイアログの中だけを巡る。ボタンは、確定するボタン、閉じるボタンの順に巡る。
+///   見た目の並び (閉じるボタン、確定するボタン) とは逆になる。Compose は見た目どおりに巡るよう Tab を組み替える
 /// - Escape と幕のクリックで、[`DatePickerDialog::on_dismiss`] のハンドラを呼ぶ
 /// - 閉じたとき、開く前にフォーカスのあった要素へフォーカスを戻す
 ///
@@ -168,7 +169,7 @@ impl RenderOnce for DatePickerDialog {
             .right_0()
             .bottom_0()
             .bg(theme.color(date_picker_modal::CONTAINER_COLOR));
-        // Compose と同じく、ボタンを押し出さないよう子の内容だけを縮め、収まらない分は Dialog と同じくスクロールする
+        // Compose と同じく、ボタンを押し出さないよう子の内容だけを縮め、収まらない分はスクロールする
         let content = div()
             .id("content")
             .relative()
@@ -231,7 +232,10 @@ impl RenderOnce for DatePickerDialog {
 
 #[cfg(test)]
 mod tests {
-    use gpui::{Context, FocusHandle, Render, TestAppContext, VisualTestContext, px, size};
+    use gpui::{
+        Context, FocusHandle, Modifiers, Render, ScrollDelta, ScrollEvent, TestAppContext,
+        VisualTestContext, point, px, size,
+    };
 
     use super::*;
     use crate::{DatePicker, DatePickerDisplayMode};
@@ -453,5 +457,39 @@ mod tests {
         }
         cx.simulate_input("1");
         assert_eq!(view.read_with(cx, |view, _| view.changes.clone()), [None]);
+    }
+
+    #[gpui::test]
+    fn 低いウィンドウで年の一覧をホイールで動かしても内容はスクロールしない(
+        cx: &mut TestAppContext,
+    ) {
+        let (_, cx) = setup(cx, 500.);
+        // ダイアログは上端から 24dp。年を選ぶボタンは見出し 120dp と区切り線 1dp の下の月の行にある
+        cx.simulate_click(point(px(280.), px(24. + 121. + 28.)), Modifiers::none());
+        cx.run_until_parked();
+        // 選ばれている年の 72x36 の容器 (ボタンと同じ色で塗るため大きさで分ける)
+        let selected = |cx: &mut VisualTestContext| {
+            quads(
+                cx,
+                date_picker_modal::SELECTION_YEAR_SELECTED_CONTAINER_COLOR,
+            )
+            .into_iter()
+            .filter(|quad| (quad.2, quad.3) == (72., 36.))
+            .collect::<Vec<_>>()
+        };
+        let before = selected(cx);
+        assert_eq!(before.len(), 1, "選ばれている年を描くこと: {before:?}");
+        cx.simulate_event(ScrollEvent {
+            position: point(px(400.), px(300.)),
+            delta: ScrollDelta::Pixels(point(px(0.), px(-30.))),
+            ..ScrollEvent::default()
+        });
+        cx.run_until_parked();
+        let after = selected(cx);
+        assert_eq!(
+            after[0].1,
+            before[0].1 - 30.,
+            "年の一覧だけが 30dp 動くこと: {before:?} -> {after:?}"
+        );
     }
 }
