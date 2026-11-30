@@ -15,6 +15,8 @@
 
 //! MD3 Expressive の波打つ進捗インジケーター
 
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
@@ -197,6 +199,13 @@ impl RenderOnce for WavyProgressIndicator {
             window.request_animation_frame();
         }
 
+        // 円の形は大きさで決まり描画のときに作るため、描画をまたいで保つ場所をここで用意する
+        let shapes = window
+            .use_keyed_state((self.id.clone(), "shapes"), cx, |_, _| {
+                Rc::<RefCell<Option<Rc<CircularShapes>>>>::default()
+            })
+            .read(cx)
+            .clone();
         let mut bar = ProgressBar::new(self.id, self.progress.into())
             .relative()
             .flex_none()
@@ -220,6 +229,7 @@ impl RenderOnce for WavyProgressIndicator {
                 elapsed: (!reduce_motion && amplitude > 0.0).then_some(elapsed),
                 indicator,
                 track,
+                shapes,
             };
             return bar.child(
                 canvas(
@@ -519,6 +529,8 @@ struct CircularFrame {
     elapsed: Option<Duration>,
     indicator: Hsla,
     track: Hsla,
+    /// 前の描画で作った形。頂点の数が変わるまで作り直さない
+    shapes: Rc<RefCell<Option<Rc<CircularShapes>>>>,
 }
 
 impl CircularFrame {
@@ -527,12 +539,19 @@ impl CircularFrame {
         let height = f32::from(bounds.size.height);
         let stroke = dp_value(circular_progress_indicator::ACTIVE_THICKNESS);
         let track_stroke = dp_value(circular_progress_indicator::TRACK_THICKNESS);
-        let shapes = CircularShapes::new(
-            width,
-            height,
-            stroke,
-            dp_value(circular_progress_indicator::ACTIVE_WAVE_WAVELENGTH),
-        );
+        let wavelength = dp_value(circular_progress_indicator::ACTIVE_WAVE_WAVELENGTH);
+        let vertices = CircularShapes::vertex_count(width, height, stroke, wavelength);
+        let shapes = {
+            let mut cached = self.shapes.borrow_mut();
+            match &*cached {
+                Some(shapes) if shapes.vertices == vertices => shapes.clone(),
+                _ => {
+                    let shapes = Rc::new(CircularShapes::new(width, height, stroke, wavelength));
+                    *cached = Some(shapes.clone());
+                    shapes
+                }
+            }
+        };
         let (end, rotation) = match self.fraction {
             Some(fraction) => (fraction, 0.0),
             None => {
@@ -620,10 +639,7 @@ struct CircularShapes {
 impl CircularShapes {
     /// 大きさ `width`×`height`、線の太さ `stroke` の要素に、波長 `wavelength` の波を作る
     fn new(width: f32, height: f32, stroke: f32, wavelength: f32) -> Self {
-        // 線の中心を通る円の周を波長で割った数を頂点の数にする
-        let radius = width.min(height) / 2.0 - stroke / 2.0;
-        let vertices = ((2.0 * std::f32::consts::PI * radius / wavelength).round() as usize)
-            .max(wavy::CIRCULAR_MIN_VERTEX_COUNT);
+        let vertices = Self::vertex_count(width, height, stroke, wavelength);
         let track = RoundedPolygon::circle(vertices).normalized();
         let rounding = |(radius, smoothing): (f32, f32)| CornerRounding::new(radius, smoothing);
         let star = RoundedPolygon::star(
@@ -639,6 +655,14 @@ impl CircularShapes {
             track,
             morph,
         }
+    }
+
+    /// [`CircularShapes::new`] が作る形の頂点の数。形は 1×1 に収めてあり、頂点の数だけで決まる
+    fn vertex_count(width: f32, height: f32, stroke: f32, wavelength: f32) -> usize {
+        // 線の中心を通る円の周を波長で割った数を頂点の数にする
+        let radius = width.min(height) / 2.0 - stroke / 2.0;
+        ((2.0 * std::f32::consts::PI * radius / wavelength).round() as usize)
+            .max(wavy::CIRCULAR_MIN_VERTEX_COUNT)
     }
 }
 
