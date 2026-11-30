@@ -7,14 +7,16 @@ use std::rc::Rc;
 
 use crate::accessibility::A11yInfoExt;
 use gpui::{
-    App, ClickEvent, Div, ElementId, FocusHandle, InteractiveElement, Interactivity, IntoElement,
-    MouseButton, ParentElement, Pixels, RenderOnce, ScrollHandle, Stateful,
+    App, ClickEvent, Div, Element, ElementId, FocusHandle, InteractiveElement, Interactivity,
+    IntoElement, MouseButton, ParentElement, Pixels, RenderOnce, ScrollHandle, Stateful,
     StatefulInteractiveElement, StyleRefinement, Styled, Window, accesskit, div,
     prelude::FluentBuilder,
 };
 
 type YearHandler = Rc<dyn Fn(&i32, &mut Window, &mut App)>;
 type YearBuilder = Box<dyn Fn(&YearCell, Stateful<Div>, &mut Window, &mut App) -> Stateful<Div>>;
+/// 選べる年を選ぶ処理
+type SelectYear = dyn Fn(i32, &mut Window, &mut App);
 
 /// [`YearGrid::year`] に渡す、1 年のセルの状態
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -53,6 +55,7 @@ pub struct YearCell {
 ///
 /// 支援技術には role `grid` として公開され、行は role `row`、年は role `gridcell` で、
 /// 選ばれているかどうかと選べるかどうかを持つ。格子と年の名前は `aria_label` で呼び出し側が与えること。
+/// 今年であることは支援技術に公開しないため、伝えるなら年の名前に含めること。
 /// 見た目は [`Styled`] と [`InteractiveElement`]、[`YearGrid::year`]、[`YearGrid::row`] で呼び出し側が付ける
 #[derive(IntoElement)]
 pub struct YearGrid {
@@ -361,36 +364,17 @@ impl RenderOnce for YearGrid {
                     Some(build) => build(&state, cell, window, cx),
                     None => cell,
                 };
-                cell.role(accesskit::Role::GridCell)
-                    .aria_column_index(column)
-                    .aria_selected(state.selected)
-                    // 格子が自分でスクロールする場合は、スクロールする前の位置を外側の ScrollArea に求めないよう置かない
-                    .when(!self_scrolls, |this| {
-                        this.child(scroll_into_view_on_focus(focus_handle))
-                    })
-                    .track_focus(&focus_handle.clone().tab_stop(tab_year == Some(year)))
-                    .when_some(select.clone().filter(|_| state.enabled), |this, select| {
-                        let on_click = select.clone();
-                        this.on_click(move |_: &ClickEvent, window, cx| on_click(year, window, cx))
-                            .on_a11y_action(accesskit::Action::Click, move |_, window, cx| {
-                                select(year, window, cx)
-                            })
-                    })
-                    .when(!state.enabled, |this| {
-                        let focus_handle = focus_handle.clone();
-                        // 押下を親に伝えず、親の on_click を呼ばせない。
-                        // 伝播を止めると track_focus によるクリック時のフォーカス移動も呼ばれないため、ここで移す
-                        this.on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                            window.focus(&focus_handle, cx);
-                            cx.stop_propagation();
-                        })
-                    })
-                    .a11y_info(move |node: &mut accesskit::Node| {
-                        if !state.enabled {
-                            node.set_disabled();
-                        }
-                    })
-                    .into_any_element()
+                let select = select.clone().map(|select| select as Rc<SelectYear>);
+                year_cell(
+                    cell,
+                    column,
+                    state,
+                    focus_handle,
+                    tab_year == Some(year),
+                    !self_scrolls,
+                    select,
+                )
+                .into_any_element()
             });
             let row_div = div().flex();
             let row_div = match &self.row {
@@ -445,6 +429,51 @@ impl InteractiveElement for YearGrid {
 
 impl StatefulInteractiveElement for YearGrid {}
 
+/// 年のセルに、格子のセルとしての役割・状態と、フォーカス・選択の操作を付ける
+///
+/// `column` は 0 始まりの列の位置。`tab_stop` は Tab で到達させるか。`scroll_on_focus` が true なら、
+/// フォーカスを受けたときに外側の ScrollArea にセルを表示範囲へ入れるよう求める。`select` は年を選ぶ処理で、
+/// `None` か、選べない年 (`state.enabled` が false) ならクリックと支援技術からのクリック操作を付けない
+fn year_cell(
+    cell: Stateful<Div>,
+    column: usize,
+    state: YearCell,
+    focus_handle: &FocusHandle,
+    tab_stop: bool,
+    scroll_on_focus: bool,
+    select: Option<Rc<SelectYear>>,
+) -> impl Element {
+    let year = state.year;
+    cell.role(accesskit::Role::GridCell)
+        .aria_column_index(column)
+        .aria_selected(state.selected)
+        .when(scroll_on_focus, |this| {
+            this.child(scroll_into_view_on_focus(focus_handle))
+        })
+        .track_focus(&focus_handle.clone().tab_stop(tab_stop))
+        .when_some(select.filter(|_| state.enabled), |this, select| {
+            let on_click = select.clone();
+            this.on_click(move |_: &ClickEvent, window, cx| on_click(year, window, cx))
+                .on_a11y_action(accesskit::Action::Click, move |_, window, cx| {
+                    select(year, window, cx)
+                })
+        })
+        .when(!state.enabled, |this| {
+            let focus_handle = focus_handle.clone();
+            // 押下を親に伝えず、親の on_click を呼ばせない。
+            // 伝播を止めると track_focus によるクリック時のフォーカス移動も呼ばれないため、ここで移す
+            this.on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                window.focus(&focus_handle, cx);
+                cx.stop_propagation();
+            })
+        })
+        .a11y_info(move |node: &mut accesskit::Node| {
+            if !state.enabled {
+                node.set_disabled();
+            }
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use std::cell::{Cell, RefCell};
@@ -453,6 +482,77 @@ mod tests {
 
     use super::*;
     use crate::test_window::add_test_window;
+
+    /// 年のセルの要素が支援技術に書き出すノード
+    fn year_node(cx: &mut TestAppContext, selected: bool, enabled: bool) -> accesskit::Node {
+        cx.update(|cx| {
+            let state = YearCell {
+                year: 2024,
+                selected,
+                enabled,
+                current: false,
+                focused: false,
+                focus_visible: false,
+            };
+            let focus_handle = cx.focus_handle();
+            let select: Rc<SelectYear> = Rc::new(|_, _, _| {});
+            let cell = year_cell(
+                div().id("year"),
+                1,
+                state,
+                &focus_handle,
+                true,
+                false,
+                Some(select),
+            );
+            let mut node = accesskit::Node::new(cell.a11y_role().expect("role を持つこと"));
+            cell.write_a11y_info(&mut node);
+            node
+        })
+    }
+
+    #[gpui::test]
+    fn 年のセルは選択と選べるかを公開し_選べないセルにクリック操作を付けない(
+        cx: &mut TestAppContext,
+    ) {
+        let node = year_node(cx, true, true);
+        assert_eq!(node.role(), accesskit::Role::GridCell);
+        assert_eq!(node.column_index(), Some(1));
+        assert_eq!(node.is_selected(), Some(true));
+        assert!(!node.is_disabled());
+        assert!(node.supports_action(accesskit::Action::Click));
+        assert!(node.supports_action(accesskit::Action::Focus));
+
+        let node = year_node(cx, false, true);
+        assert_eq!(
+            node.is_selected(),
+            Some(false),
+            "選ばれていない年を公開すること"
+        );
+        assert!(!node.is_disabled());
+        assert!(node.supports_action(accesskit::Action::Click));
+
+        let node = year_node(cx, true, false);
+        assert_eq!(
+            node.is_selected(),
+            Some(true),
+            "選べない年でも選ばれていれば公開すること"
+        );
+        assert!(node.is_disabled(), "選べない年は disabled にすること");
+        assert!(
+            !node.supports_action(accesskit::Action::Click),
+            "選べない年にクリック操作を付けないこと"
+        );
+        assert!(
+            node.supports_action(accesskit::Action::Focus),
+            "選べない年もフォーカスできること"
+        );
+
+        let node = year_node(cx, false, false);
+        assert_eq!(node.is_selected(), Some(false));
+        assert!(node.is_disabled());
+        assert!(!node.supports_action(accesskit::Action::Click));
+    }
 
     struct YearGridView {
         years: RangeInclusive<i32>,

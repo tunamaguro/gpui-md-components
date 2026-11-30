@@ -547,7 +547,8 @@ pub(crate) fn styled_calendar(
 /// role `label` で、変わったときに読み上げ中の内容を遮らずに知らせる。
 /// 表示している月のボタンは role `button` で、一覧を開いているかどうかを持ち、名前は表示している月に続けて、
 /// 閉じているときは Activate to change the year、開いているときは Activate to change month and date と書く。
-/// 年の一覧は role `grid` で名前は Year picker visible、年は role `gridcell` で名前は Navigate to year 2026 のように書く。
+/// 年の一覧は role `grid` で名前は Year picker visible、年は role `gridcell` で、名前は Navigate to year 2026 のように書き、
+/// 今年なら先頭に Current year, を付ける。
 /// 前後の月へ移るボタンの名前は Change to previous month と Change to next month。
 /// [`DatePickerDisplayMode::Input`] では、見出しは Entered date: に続けて日付 (無ければ None) を知らせ、
 /// 日付を入れる欄は role `textbox` で名前は Date、プレースホルダーは MM/DD/YYYY、誤りの理由は説明として公開する。
@@ -985,7 +986,11 @@ impl RenderOnce for DatePicker {
                     .w(dp(tokens::SELECTION_YEAR_CONTAINER_WIDTH))
                     .h(dp(tokens::SELECTION_YEAR_CONTAINER_HEIGHT))
                     .text_color(content)
-                    .aria_label(format!("Navigate to year {}", cell.year))
+                    .aria_label(if cell.current {
+                        format!("Current year, Navigate to year {}", cell.year)
+                    } else {
+                        format!("Navigate to year {}", cell.year)
+                    })
                     .child(Shaped::new(
                         container,
                         theme.clone(),
