@@ -270,16 +270,17 @@ impl Slider {
         self
     }
 
-    /// ポインタの位置を値に対応させる範囲を、部品の左右の端から `inset` だけ内側にする。既定は 0
+    /// ポインタの位置を値に対応させる範囲を、部品の値が変わる向きの両端 (横向きでは左右、縦向きでは上下) から `inset` だけ内側にする。
+    /// 既定は 0
     ///
-    /// 内側の範囲の左端が最小の値、右端が最大の値になり、その外側は端の値になる。
-    /// つまみの中心で値を示し、つまみを部品からはみ出させない場合に、つまみの幅の半分を渡す
+    /// 内側の範囲の最小の値の側の端 ([`Slider::orientation`] で決まる) が最小の値、反対の端が最大の値になり、その外側は端の値になる。
+    /// つまみの中心で値を示し、つまみを部品からはみ出させない場合に、つまみの値が変わる向きの長さの半分を渡す
     pub fn track_inset(mut self, inset: Pixels) -> Self {
         self.track_inset = inset;
         self
     }
 
-    /// 段階がある場合に、両端以外の段階の値の位置を、[`Slider::track_inset`] の内側の範囲の左右からさらに `inset` だけ内側の範囲に置く。
+    /// 段階がある場合に、両端以外の段階の値の位置を、[`Slider::track_inset`] の内側の範囲の両端からさらに `inset` だけ内側の範囲に置く。
     /// 既定は 0
     ///
     /// ポインタの位置には、位置が最も近い段階の値を求める。範囲の両端の値も、この内側の範囲の端にあるものとして比べる。
@@ -344,7 +345,6 @@ impl Slider {
 
     /// スライダーの向きと、最小の値を置く端を `orientation` にする。既定は [`SliderOrientation::Horizontal`]
     ///
-    /// [`Slider::track_inset`] と [`Slider::step_inset`] は、縦向きでは上下の端からの距離になる。
     /// キーの操作は向きによらない
     pub fn orientation(mut self, orientation: SliderOrientation) -> Self {
         self.orientation = orientation;

@@ -255,8 +255,6 @@ pub use navigation_drawer::{ModalNavigationDrawer, NavigationDrawer, NavigationD
     not(feature = "dialog")
 ))]
 pub use gpui_headless::dialog::DismissReason;
-#[cfg(feature = "slider")]
-pub use gpui_headless::slider::SliderOrientation;
 #[cfg(feature = "navigation-rail")]
 pub use navigation_rail::{NavigationRail, NavigationRailArrangement, NavigationRailItem};
 #[cfg(any(feature = "loading-indicator", feature = "progress-indicator"))]
@@ -281,7 +279,7 @@ pub use select::{Select, SelectOption, SelectVariant};
 #[cfg(feature = "side-sheet")]
 pub use side_sheet::{ModalSideSheet, SideSheet};
 #[cfg(feature = "slider")]
-pub use slider::{RangeSlider, Slider, SliderSize, SliderVariant};
+pub use slider::{RangeSlider, Slider, SliderOrientation, SliderSize, SliderVariant};
 #[cfg(feature = "snackbar")]
 pub use snackbar::{
     SnackbarDuration, SnackbarHost, SnackbarHostState, SnackbarMessage, SnackbarResult,

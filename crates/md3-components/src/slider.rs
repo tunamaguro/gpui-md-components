@@ -26,7 +26,7 @@ use gpui::{
     prelude::FluentBuilder, relative, size,
 };
 use gpui_headless::range_slider::{RangeSlider as HeadlessRangeSlider, RangeSliderThumb};
-use gpui_headless::slider::{Slider as HeadlessSlider, SliderOrientation};
+use gpui_headless::slider::{Slider as HeadlessSlider, SliderOrientation as HeadlessOrientation};
 
 use crate::shape::Shaped;
 use crate::util;
@@ -45,7 +45,7 @@ type ChangeHandler = Box<dyn Fn(&f32, &mut Window, &mut App)>;
 /// スライダーのトラックの種類
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SliderVariant {
-    /// トラックの左端から値の位置までを有効な部分として描く
+    /// トラックの最小の値の端から値の位置までを有効な部分として描く
     #[default]
     Standard,
     /// 範囲の中央の値 (`(始まり + 終わり) / 2`) の位置から値の位置までを有効な部分として描く。
@@ -53,7 +53,26 @@ pub enum SliderVariant {
     Centered,
 }
 
-/// スライダーの大きさ。トラックの高さと角丸、つまみの高さが変わる
+/// スライダーの向きと、最小の値を置く端
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SliderOrientation {
+    /// 横向きで、左端が最小の値
+    #[default]
+    Horizontal,
+    /// 縦向きで、上端が最小の値
+    TopToBottom,
+    /// 縦向きで、下端が最小の値
+    BottomToTop,
+}
+
+impl SliderOrientation {
+    fn is_vertical(self) -> bool {
+        self != SliderOrientation::Horizontal
+    }
+}
+
+/// スライダーの大きさ。トラックの太さと角丸、つまみの長さが変わる。
+/// 下の寸法の高さは、縦向きのスライダーでは幅になる
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SliderSize {
     /// トラックの高さ 16dp、つまみの高さ 44dp
@@ -177,7 +196,8 @@ impl Slider {
     /// 向きと最小の値を置く端を設定する。既定は [`SliderOrientation::Horizontal`]
     ///
     /// 縦向きではトラックを縦に描き、つまみは横に長くなる。押した位置は上下の位置で値に対応させる。
-    /// キーの操作は向きによらず同じ
+    /// キーの操作は向きによらず同じ。
+    /// 縦向きのスライダーは既定で親の高さいっぱいに広がるため、高さが決まった親に置くか、[`Styled`] で高さを指定すること
     pub fn orientation(mut self, orientation: SliderOrientation) -> Self {
         self.orientation = orientation;
         self
@@ -296,7 +316,9 @@ impl RenderOnce for Slider {
         let dimensions = self.size.tokens();
         let kind = match self.variant {
             SliderVariant::Standard => TrackKind::Standard {
-                shrink_corners: self.size != SliderSize::XSmall,
+                // 縦向きのスライダーは大きさによらず角丸を縮める (`VerticalSlider` は trackCornerSize に
+                // Dp.Unspecified を渡し、enableCornerShrinking を持つ `SliderDefaults.Track` を使う)
+                shrink_corners: self.size != SliderSize::XSmall || self.orientation.is_vertical(),
             },
             SliderVariant::Centered => TrackKind::Centered,
         };
@@ -327,7 +349,11 @@ impl RenderOnce for Slider {
             // 段階の値の位置は、つまみと目盛りと同じく角丸の内側の範囲に置く (`value_inset`)
             .step_inset(dp(dimensions.track_corner))
             .disabled(self.disabled)
-            .orientation(orientation)
+            .orientation(match orientation {
+                SliderOrientation::Horizontal => HeadlessOrientation::Horizontal,
+                SliderOrientation::TopToBottom => HeadlessOrientation::TopToBottom,
+                SliderOrientation::BottomToTop => HeadlessOrientation::BottomToTop,
+            })
             .track_focus(&focus_handle)
             .when_some(self.aria_label, |this, label| this.aria_label(label))
             .when_some(self.on_change, |this, on_change| this.on_change(on_change))
@@ -466,7 +492,7 @@ fn thumb(
                 .outset(outset),
             )
         });
-    // 最小の値の端からの割合
+    // 箱の左端 (縦向きでは上端) からの割合
     let along = if orientation == SliderOrientation::BottomToTop {
         1.0 - fraction
     } else {
@@ -1153,10 +1179,32 @@ mod tests {
         let (view, cx) = add_slider(cx, 0.5, 0, false);
         let primary: gpui::Background = color(cx, ColorRole::Primary).into();
         let container: gpui::Background = color(cx, ColorRole::SecondaryContainer).into();
+        // 塗りのある矩形の x, y, 幅, 高さと、左上・右上・右下・左下の角丸の半径、塗り。上から順に並べる
         let by_y = |cx: &mut VisualTestContext| {
-            let mut fills = fills(cx);
-            fills.sort_by(|a, b| a.0.1.total_cmp(&b.0.1));
-            fills
+            cx.update(|window, _| {
+                let scale = window.scale_factor();
+                let mut fills: Vec<_> = window
+                    .painted_quads()
+                    .into_iter()
+                    .filter(|quad| quad.border_widths.top.0 == 0.0)
+                    .map(|quad| {
+                        let (b, r) = (quad.bounds, quad.corner_radii);
+                        (
+                            (
+                                b.origin.x.0 / scale,
+                                b.origin.y.0 / scale,
+                                b.size.width.0 / scale,
+                                b.size.height.0 / scale,
+                            ),
+                            [r.top_left, r.top_right, r.bottom_right, r.bottom_left]
+                                .map(|radius| radius.0 / scale),
+                            quad.background,
+                        )
+                    })
+                    .collect();
+                fills.sort_by(|a, b| a.0.1.total_cmp(&b.0.1));
+                fills
+            })
         };
         view.update(cx, |view, cx| {
             view.orientation = SliderOrientation::TopToBottom;
@@ -1166,10 +1214,10 @@ mod tests {
         assert_eq!(
             by_y(cx),
             vec![
-                ((14.0, 2.0, 16.0, 192.0), (8.0, 8.0), primary),
-                ((0.0, 200.0, 44.0, 4.0), (2.0, 2.0), primary),
-                ((14.0, 210.0, 16.0, 192.0), (2.0, 2.0), container),
-                ((20.0, 392.0, 4.0, 4.0), (2.0, 2.0), primary),
+                ((14.0, 2.0, 16.0, 192.0), [8.0, 8.0, 2.0, 2.0], primary),
+                ((0.0, 200.0, 44.0, 4.0), [2.0; 4], primary),
+                ((14.0, 210.0, 16.0, 192.0), [2.0, 2.0, 8.0, 8.0], container),
+                ((20.0, 392.0, 4.0, 4.0), [2.0; 4], primary),
             ]
         );
         view.update(cx, |view, cx| {
@@ -1181,12 +1229,32 @@ mod tests {
         assert_eq!(
             by_y(cx),
             vec![
-                ((14.0, 2.0, 16.0, 292.0), (8.0, 8.0), container),
-                ((20.0, 8.0, 4.0, 4.0), (2.0, 2.0), primary),
-                ((0.0, 300.0, 44.0, 4.0), (2.0, 2.0), primary),
-                ((14.0, 310.0, 16.0, 92.0), (2.0, 2.0), primary),
+                ((14.0, 2.0, 16.0, 292.0), [8.0, 8.0, 2.0, 2.0], container),
+                ((20.0, 8.0, 4.0, 4.0), [2.0; 4], primary),
+                ((0.0, 300.0, 44.0, 4.0), [2.0; 4], primary),
+                ((14.0, 310.0, 16.0, 92.0), [2.0, 2.0, 8.0, 8.0], primary),
             ]
         );
+        // 縦向きでは XSmall でも、外側の角丸の半径より短い有効な部分を、角丸を比で縮めて描く。
+        // 値の位置は上端から 12dp で、有効な部分はつまみの側の隙間 8dp を引いた 4dp
+        view.update(cx, |view, cx| {
+            view.value = 0.03;
+            view.orientation = SliderOrientation::TopToBottom;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let active = by_y(cx)
+            .into_iter()
+            .find(|(bounds, _, fill)| bounds.0 == 14.0 && *fill == primary)
+            .expect("短い有効な部分も描くこと");
+        assert!((active.0.3 - 4.0).abs() < 0.01, "{active:?}");
+        assert!((active.1[0] - 3.2).abs() < 0.01, "{active:?}");
+        view.update(cx, |view, cx| {
+            view.value = 0.25;
+            view.orientation = SliderOrientation::BottomToTop;
+            cx.notify();
+        });
+        cx.run_until_parked();
         // トラックの下端から 75% の位置
         cx.simulate_click(point(px(22.), px(102.)), Modifiers::none());
         let changes = view.read_with(cx, |view, _| view.changes.clone());
