@@ -347,7 +347,8 @@ impl RenderOnce for Slider {
             fraction,
             steps,
             focus_visible,
-            !self.disabled,
+            // 無効なスライダーは押しても細くしない
+            self.disabled.then_some(false),
         )
         .id("thumb");
         let icon = self
@@ -453,7 +454,7 @@ fn narrow_inset() -> Pixels {
 }
 
 /// 割合 `fraction` の位置に置いたつまみ。`focus_visible` ならフォーカスリングを描いて細くする。
-/// `narrow_on_press` なら、スライダー (group [`GROUP`]) が押されている間も細くする
+/// `pressed` が `None` ならスライダー (group [`GROUP`]) が押されている間も細くし、`Some(true)` なら細くする
 #[expect(
     clippy::too_many_arguments,
     reason = "つまみの描き方を決める値をそれぞれ渡す。Slider と RangeSlider からだけ呼ぶ"
@@ -466,7 +467,7 @@ fn thumb(
     fraction: f32,
     steps: usize,
     focus_visible: bool,
-    narrow_on_press: bool,
+    pressed: Option<bool>,
 ) -> Div {
     let vertical = orientation.is_vertical();
     let thumb_width = dp(tokens::HANDLE_WIDTH);
@@ -479,14 +480,14 @@ fn thumb(
         .id("handle")
         .size_full()
         .cursor_pointer()
-        .when(focus_visible, |this| {
+        .when(focus_visible || pressed == Some(true), |this| {
             if vertical {
                 this.py(narrow_inset())
             } else {
                 this.px(narrow_inset())
             }
         })
-        .when(narrow_on_press, |this| {
+        .when(pressed.is_none(), |this| {
             this.group_active(GROUP, move |style| {
                 if vertical {
                     style.py(narrow_inset())
@@ -1001,15 +1002,12 @@ impl RenderOnce for RangeSlider {
         let dimensions = self.size.tokens();
         let start_thumb = (
             low_fraction,
-            start_focus.is_focused(window),
             gpui_headless::is_focus_visible(&start_focus, window, cx),
         );
         let end_thumb = (
             high_fraction,
-            end_focus.is_focused(window),
             gpui_headless::is_focus_visible(&end_focus, window, cx),
         );
-        let disabled = self.disabled;
         let thumb_theme = theme.clone();
         let thumb_colors = colors.clone();
 
@@ -1030,12 +1028,12 @@ impl RenderOnce for RangeSlider {
             .when_some(self.value_text, |this, text| {
                 this.aria_value_text(move |value| text(value))
             })
-            .thumb(move |which| {
-                let (fraction, focused, focus_visible) = match which {
+            .thumb(move |which, pressed| {
+                let (fraction, focus_visible) = match which {
                     RangeSliderThumb::Start => start_thumb,
                     RangeSliderThumb::End => end_thumb,
                 };
-                // 押している間は、押して動かしているつまみ (フォーカスを移したつまみ) を細くする
+                // 押している間は、押して動かしているつまみだけを細くする
                 thumb(
                     &thumb_theme,
                     &thumb_colors,
@@ -1044,7 +1042,7 @@ impl RenderOnce for RangeSlider {
                     fraction,
                     steps,
                     focus_visible,
-                    focused && !disabled,
+                    Some(pressed),
                 )
             })
             .group(GROUP)
@@ -1742,6 +1740,51 @@ mod tests {
         cx.update(|window, _| window.activate_window());
         cx.simulate_keystrokes("tab");
         assert_eq!(thumb_width(cx), 2.0);
+    }
+
+    /// 高さ 44 のつまみの幅を、左から順に並べる
+    fn thumb_widths(cx: &mut VisualTestContext) -> Vec<f32> {
+        let mut thumbs: Vec<_> = fills(cx)
+            .into_iter()
+            .filter(|((_, _, _, height), _, _)| *height == 44.0)
+            .map(|((x, _, width, _), _, _)| (x, width))
+            .collect();
+        thumbs.sort_by(|a, b| a.0.total_cmp(&b.0));
+        thumbs.into_iter().map(|(_, width)| width).collect()
+    }
+
+    #[gpui::test]
+    fn 範囲のスライダーはフォーカスが無いときに押しても押したつまみだけを細くする(
+        cx: &mut TestAppContext,
+    ) {
+        let cx = add_range(cx, 0.25..=0.75, 0);
+        assert_eq!(thumb_widths(cx), [4.0, 4.0]);
+        // 終わりのつまみ (302) の近くを押す
+        cx.simulate_mouse_down(
+            point(px(320.), px(22.)),
+            gpui::MouseButton::Left,
+            Modifiers::none(),
+        );
+        assert_eq!(thumb_widths(cx), [4.0, 2.0]);
+        cx.simulate_mouse_up(
+            point(px(320.), px(22.)),
+            gpui::MouseButton::Left,
+            Modifiers::none(),
+        );
+        assert_eq!(thumb_widths(cx), [4.0, 4.0]);
+        // フォーカスのあるつまみをもう一度押す
+        cx.simulate_mouse_down(
+            point(px(320.), px(22.)),
+            gpui::MouseButton::Left,
+            Modifiers::none(),
+        );
+        assert_eq!(thumb_widths(cx), [4.0, 2.0]);
+        cx.simulate_mouse_up(
+            point(px(320.), px(22.)),
+            gpui::MouseButton::Left,
+            Modifiers::none(),
+        );
+        assert_eq!(thumb_widths(cx), [4.0, 4.0]);
     }
 
     /// リングはつまみ (4×44dp) の外側 5dp に描き、角丸は形 (CornerFull) の半径 2dp を 5dp 広げた 7dp になる

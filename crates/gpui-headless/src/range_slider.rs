@@ -18,7 +18,7 @@ use crate::{
 };
 
 type ChangeHandler = Rc<dyn Fn(&RangeInclusive<f32>, &mut Window, &mut App)>;
-type ThumbBuilder = Box<dyn Fn(RangeSliderThumb) -> Div>;
+type ThumbBuilder = Box<dyn Fn(RangeSliderThumb, bool) -> Div>;
 
 /// 2 つのつまみが押した位置から両方ともこの距離以内にあるとき、最初に動かした向きでつまみを決める。
 /// 向きは、押した位置からこの距離だけ動いたときに決める
@@ -175,9 +175,10 @@ impl RangeSlider {
 
     /// 各つまみの見た目を `builder` で作る
     ///
+    /// `builder` には、つまみと、そのつまみをポインターで押して動かしている間か (押した描画から離すまで) を渡す。
     /// `builder` が返した要素に、部品が id、role、フォーカス、キー操作を付けて、部品の子として描く。
     /// `builder` は描画のたびに、始まり・終わりの順に 1 回ずつ呼ぶ。設定しない場合、つまみは位置・大きさ・見た目を持たない
-    pub fn thumb(mut self, builder: impl Fn(RangeSliderThumb) -> Div + 'static) -> Self {
+    pub fn thumb(mut self, builder: impl Fn(RangeSliderThumb, bool) -> Div + 'static) -> Self {
         self.thumb = Some(Box::new(builder));
         self
     }
@@ -229,6 +230,7 @@ impl RenderOnce for RangeSlider {
         let drag =
             window.use_keyed_state((self.id.clone(), "drag"), cx, |_, _| DragState::default());
         let disabled = self.availability.is_disabled();
+        let pressed = drag.read(cx).thumb.filter(|_| pointer.read(cx).dragging);
         let scale = Scale {
             start: *self.range.start(),
             end: *self.range.end(),
@@ -342,7 +344,7 @@ impl RenderOnce for RangeSlider {
                 RangeSliderThumb::End => end.clone(),
             });
             let element = match &self.thumb {
-                Some(builder) => builder(thumb),
+                Some(builder) => builder(thumb, pressed == Some(thumb)),
                 None => div(),
             };
             element
@@ -457,6 +459,8 @@ impl RenderOnce for RangeSlider {
                             drag.undecided_from = undecided.then_some(x);
                         });
                         pointer.update(cx, |pointer, _| pointer.dragging = true);
+                        // 押しているつまみを描き直す
+                        window.refresh();
                         window.focus(&focus_of(thumb), cx);
                         if !undecided {
                             request(thumb, value_at(bounds, x, thumb), window, cx);
@@ -593,7 +597,7 @@ mod tests {
                 .step_inset(px(self.step_inset))
                 .disabled(self.disabled)
                 // 見た目を付けても、つまみの操作は部品が付ける
-                .thumb(|_| div().absolute().size(px(4.)))
+                .thumb(|_, _| div().absolute().size(px(4.)))
                 .track_focus(&self.start_focus, &self.end_focus)
                 .aria_labels("Minimum", "Maximum")
                 .on_change(cx.listener(|view, value: &RangeInclusive<f32>, _, cx| {

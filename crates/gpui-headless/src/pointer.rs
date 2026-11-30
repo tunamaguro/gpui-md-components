@@ -107,6 +107,7 @@ impl<E: Element> Element for PointerLayer<E> {
             // ウィンドウの外でボタンを離した場合は離す操作が届かないため、移動のときにも確かめる
             if event.pressed_button != Some(MouseButton::Left) {
                 pointer.update(cx, |pointer, _| pointer.dragging = false);
+                window.refresh();
                 return;
             }
             if let Some(drag) = &drag {
@@ -121,6 +122,8 @@ impl<E: Element> Element for PointerLayer<E> {
                 && pointer.read(cx).dragging
             {
                 pointer.update(cx, |pointer, _| pointer.dragging = false);
+                // 押している間の見た目を戻すよう描き直す
+                window.refresh();
                 if let Some(release) = &release {
                     release(event.position, bounds, window, cx);
                 }
