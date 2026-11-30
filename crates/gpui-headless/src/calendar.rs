@@ -265,8 +265,9 @@ impl Calendar {
     /// キー操作で表示している月の外へフォーカスを移すときに、`handler` に移る先の日付を渡す。
     /// 複数回呼んだ場合は最後に渡した `handler` だけを呼ぶ
     ///
-    /// 次の描画でその日付の月を [`Calendar::new`] に渡し、その時点でフォーカスが移動元の日付にあれば、その日付にフォーカスが移る。
-    /// 次の描画で別の月を渡した場合と、それまでにフォーカスが移動元の日付から離れた場合は移さず、移る先は捨てる
+    /// 次の描画でその日付の月を [`Calendar::new`] に渡し、その日付が範囲の中にあり、描画の時点でフォーカスが移動元の日付にあれば、
+    /// その日付にフォーカスが移る。範囲の外になった場合は、日付のフォーカスの扱いは月を変えた場合と同じになる。
+    /// 次の描画で別の月を渡した場合と、描画の時点でフォーカスが移動元の日付に無い場合は移さず、移る先は捨てる
     pub fn on_month_change(
         mut self,
         handler: impl Fn(&Date, &mut Window, &mut App) + 'static,
@@ -474,16 +475,14 @@ impl RenderOnce for Calendar {
                     _ => return,
                 };
                 cx.stop_propagation();
-                // 月か年の移動以外の操作では、フォーカスが同じ日付に留まる場合も基準日を捨てる
-                if months.is_none() {
-                    anchor.update(cx, |anchor, _| *anchor = None);
-                }
                 let Some(target) = target
                     .filter(|target| range.as_ref().is_none_or(|range| range.contains(target)))
                 else {
                     return;
                 };
                 if (target.year, target.month) == (year, month) {
+                    // 月の中の移動では、フォーカスが同じ日付に留まる場合も基準日を捨てる
+                    anchor.update(cx, |anchor, _| *anchor = None);
                     window.focus(&handles[usize::from(target.day) - 1], cx);
                     return;
                 }
@@ -1032,6 +1031,22 @@ mod tests {
         assert_eq!(focused(&view, cx), Some(date(2026, 2, 28)));
         cx.simulate_keystrokes("pagedown");
         assert_eq!(focused(&view, cx), Some(date(2026, 3, 28)));
+    }
+
+    #[gpui::test]
+    fn 範囲の外へ動けないキー操作では基準日を捨てない(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = setup(cx, Some(date(2026, 1, 31)), true);
+        view.update(cx, |view, cx| {
+            view.month = 1;
+            view.range = Some(date(2026, 1, 1)..=date(2026, 2, 28));
+            cx.notify();
+        });
+        cx.simulate_keystrokes("tab pagedown right");
+        assert_eq!(focused(&view, cx), Some(date(2026, 2, 28)));
+        cx.simulate_keystrokes("pageup");
+        assert_eq!(focused(&view, cx), Some(date(2026, 1, 31)));
     }
 
     #[gpui::test]
