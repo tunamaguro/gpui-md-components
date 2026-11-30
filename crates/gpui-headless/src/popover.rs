@@ -126,7 +126,8 @@ impl RenderOnce for Popover {
                     if forward {
                         // ボタンがウィンドウの最後の要素なら、ボタンの次はまだダイアログの中になるため、外へ出るまで進める。
                         // ほかに要素が無ければボタンへ戻って止まる。
-                        // ここへ来るのは最初の focus_next でダイアログの外の要素へ出たときだけなので、その要素で必ず止まる
+                        // ここへ来るのは最初の focus_next でダイアログの外の要素へ出たときだけで、外に要素が少なくとも 1 つあるため、
+                        // ボタンから巡れば必ずそこに着いて止まる
                         loop {
                             window.focus_next(cx);
                             if !popup_focus.contains_focused(window, cx)
