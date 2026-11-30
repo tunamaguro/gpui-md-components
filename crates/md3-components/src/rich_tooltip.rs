@@ -48,7 +48,7 @@ type ActionHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 /// 支援技術には、トリガーは開くものがダイアログであることと開いているかどうかを持つボタンとして、
 /// 開いたツールチップはモーダルでない role `dialog` として公開される。ダイアログの名前は見出し
 /// (無ければトリガーの名前) に、説明は本文になる。
-/// [`Styled`] で指定したスタイルはトリガーとツールチップの位置の基準になる箱に付く
+/// [`Styled`] で指定したスタイルはトリガーを包む箱に付く。ツールチップの位置は箱によらずトリガーを基準に決める
 #[derive(IntoElement)]
 pub struct RichTooltip {
     id: ElementId,
@@ -196,12 +196,10 @@ impl RenderOnce for RichTooltip {
                 action,
             ));
 
-        let mut root = div()
-            .id(id)
-            .relative()
-            .flex_none()
-            .child(trigger)
-            .child(popover);
+        // ツールチップはアンカーの範囲に対して置き、外側の押下もアンカーの外で判定するため、
+        // Styled で広げられる外の箱とは別に、トリガーと同じ大きさのアンカーを置く
+        let anchor = div().relative().flex_none().child(trigger).child(popover);
+        let mut root = div().id(id).flex().child(anchor);
         root.style().refine(&self.style);
         root
     }
@@ -230,34 +228,33 @@ mod tests {
     struct RichTooltipView {
         expanded: bool,
         actions: Rc<Cell<usize>>,
+        text: &'static str,
+        /// `Some` なら、トリガーを包む箱をこの幅に広げる
+        width: Option<f32>,
     }
 
     impl Render for RichTooltipView {
         fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let actions = self.actions.clone();
             div().size_full().child(
-                RichTooltip::new(
-                    "rich",
-                    self.expanded,
-                    "About sync",
-                    "Files sync every hour.",
-                )
-                .title("Sync")
-                .action(
-                    "Learn more",
-                    cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        actions.set(actions.get() + 1);
-                        this.expanded = false;
+                RichTooltip::new("rich", self.expanded, "About sync", self.text)
+                    .title("Sync")
+                    .action(
+                        "Learn more",
+                        cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            actions.set(actions.get() + 1);
+                            this.expanded = false;
+                            cx.notify();
+                        }),
+                    )
+                    .on_expanded_change(cx.listener(|this, expanded: &bool, _, cx| {
+                        this.expanded = *expanded;
                         cx.notify();
-                    }),
-                )
-                .on_expanded_change(cx.listener(|this, expanded: &bool, _, cx| {
-                    this.expanded = *expanded;
-                    cx.notify();
-                }))
-                .absolute()
-                .left(px(200.))
-                .top(px(300.)),
+                    }))
+                    .absolute()
+                    .left(px(200.))
+                    .top(px(300.))
+                    .when_some(self.width, |this, width| this.w(px(width))),
             )
         }
     }
@@ -269,6 +266,8 @@ mod tests {
             RichTooltipView {
                 expanded: false,
                 actions: Rc::default(),
+                text: "Files sync every hour.",
+                width: None,
             }
         });
         cx.update(|window, _| window.activate_window());
@@ -349,10 +348,15 @@ mod tests {
         assert!(!expanded(&view, cx), "Shift+Tab で外へ出ると閉じること");
     }
 
-    /// トリガーの上端 300 から間隔 4dp を空けた上に、容器の下端を置く
+    /// トリガーの上端 300 から間隔 4dp を空けた上に、容器の下端を置く。
+    /// トリガーを包む箱を広げても、位置はトリガーを基準にし、箱の中のトリガーの外を押すと閉じる
     #[gpui::test]
     fn トリガーの上に間隔を空けて開く(cx: &mut TestAppContext) {
         let (view, cx) = setup(cx);
+        view.update(cx, |view, cx| {
+            view.width = Some(300.);
+            cx.notify();
+        });
         cx.simulate_click(
             point(px(TRIGGER_CENTER.0), px(TRIGGER_CENTER.1)),
             Modifiers::none(),
@@ -379,5 +383,20 @@ mod tests {
             assert_eq!(bottom, 296.0);
             assert_eq!(center_x, TRIGGER_CENTER.0);
         }
+        cx.simulate_click(point(px(400.), px(TRIGGER_CENTER.1)), Modifiers::none());
+        cx.run_until_parked();
+        assert!(!expanded(&view, cx), "トリガーの外を押すと閉じること");
+    }
+
+    #[gpui::test]
+    fn 改行を含む本文も描ける(cx: &mut TestAppContext) {
+        let (view, cx) = setup(cx);
+        view.update(cx, |view, cx| {
+            view.text = "First line\nSecond line";
+            view.expanded = true;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(expanded(&view, cx));
     }
 }

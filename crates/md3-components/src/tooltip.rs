@@ -132,16 +132,20 @@ fn padding_from_baseline(
     style.refine(&theme.text_style(scale));
     let font_size = style.font_size.to_pixels(window.rem_size());
     let line_height = style.line_height_in_pixels(window.rem_size());
-    let line =
-        window
-            .text_system()
-            .shape_line(text.clone(), font_size, &[style.to_run(text.len())], None);
+    // shape_line は改行を含む文字列を受け付けないため、最初の行で求める
+    let first_line: SharedString = text.lines().next().unwrap_or_default().to_owned().into();
+    let line = window.text_system().shape_line(
+        first_line.clone(),
+        font_size,
+        &[style.to_run(first_line.len())],
+        None,
+    );
     let baseline = (line_height - line.ascent - line.descent) / 2.0 + line.ascent;
     (distance - baseline).max(px(0.))
 }
 
 /// Rich のツールチップの容器 (`RichTooltip`)。見出し `title`、本文 `text`、アクションの行 `action` を縦に並べる。
-/// `action` には押せる要素を渡し、容器はフォーカスを受け取れる場所 ([`crate::RichTooltip`]) にだけ置くこと
+/// `action` を渡すのは、容器をフォーカスを受け取れる場所 ([`crate::RichTooltip`]) に置く場合に限ること
 pub(crate) fn rich_container(
     theme: &SharedTheme,
     window: &Window,
