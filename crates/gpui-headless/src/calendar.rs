@@ -739,6 +739,10 @@ mod tests {
             "範囲の中の選べない日付もフォーカスできること"
         );
 
+        let node = day_node(cx, false, false, true);
+        assert_eq!(node.is_selected(), Some(false));
+        assert!(node.is_disabled());
+
         let node = day_node(cx, false, false, false);
         assert_eq!(node.is_selected(), Some(false));
         assert!(node.is_disabled());
