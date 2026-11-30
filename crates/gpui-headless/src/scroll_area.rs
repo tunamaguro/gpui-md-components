@@ -228,6 +228,7 @@ impl RenderOnce for ScrollArea {
         // 内容が収まった後も、フォーカス中はフォーカスを保つ
         let focusable = scrollable || focus_handle.is_focused(window);
         let scope = Rc::new(Cell::new(None));
+        let focus_at_render = window.focused(cx);
         // このフレームで内容を配置したスクロールの位置。leave で位置を変えても、内容の座標が変わるのは次のフレーム
         let laid_out = Rc::new(Cell::new(scroll.offset().y));
 
@@ -262,7 +263,15 @@ impl RenderOnce for ScrollArea {
                     }
                     // フォーカスが移った後、最初に表示を求められた描画でだけ応じる。
                     // 仮想化した一覧の行やキャッシュした子は、移った描画で求めないことがあるため、求められるまで待つ
-                    let focused = window.focused(cx).map(|focus| focus.downgrade());
+                    let focused = window.focused(cx);
+                    // この領域を描いた後に同じ描画の中でフォーカスが移った場合、先に描いた要素は移る前のフォーカスで
+                    // 表示を求めているため、この描画では応じず、次の描画で応じる
+                    if focused != focus_at_render {
+                        scope.take();
+                        window.request_animation_frame();
+                        return;
+                    }
+                    let focused = focused.map(|focus| focus.downgrade());
                     if *state.seen_focus.borrow() != focused {
                         *state.seen_focus.borrow_mut() = focused;
                         state.pending.set(true);
@@ -403,8 +412,24 @@ mod tests {
         outside: FocusHandle,
         area: FocusHandle,
         buttons: Vec<FocusHandle>,
-        /// フォーカスのあるボタンが、ボタン自身の求めより前に追加で求める範囲。引数はボタンの範囲
+        /// ビューを描いたときにフォーカスのあったボタンが、ボタン自身の求めより前に追加で求める範囲。
+        /// 引数はボタンの範囲
         extra: Option<fn(Bounds<Pixels>) -> Bounds<Pixels>>,
+        /// 領域の内容の末尾を描くときに、フォーカスを移すボタンの番号。移した後は `None` に戻す
+        move_focus_to: Option<usize>,
+    }
+
+    /// 描くときにフォーカスを `0` に移す、見た目を持たない要素
+    #[derive(IntoElement)]
+    struct FocusOnRender(Option<FocusHandle>);
+
+    impl RenderOnce for FocusOnRender {
+        fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+            if let Some(focus) = self.0 {
+                window.focus(&focus, cx);
+            }
+            div()
+        }
     }
 
     fn color(index: usize) -> Hsla {
@@ -412,7 +437,11 @@ mod tests {
     }
 
     impl Render for AreaView {
-        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            let move_focus = self
+                .move_focus_to
+                .take()
+                .map(|index| self.buttons[index].clone());
             div()
                 .size_full()
                 .child(
@@ -427,7 +456,8 @@ mod tests {
                         .h(px(200.))
                         .children(self.buttons.iter().enumerate().map(|(index, focus)| {
                             let extra = self.extra;
-                            let focus_for_canvas = focus.clone();
+                            // md3 のフォーカスリングと同じく、描いたときのフォーカスで求める
+                            let focused = focus.is_focused(window);
                             Button::new(("item", index))
                                 .track_focus(focus)
                                 .flex_none()
@@ -435,9 +465,9 @@ mod tests {
                                 .bg(color(index))
                                 .child(
                                     canvas(
-                                        move |bounds, window, cx| {
+                                        move |bounds, _, cx| {
                                             if let Some(extra) = extra
-                                                && focus_for_canvas.is_focused(window)
+                                                && focused
                                             {
                                                 request_reveal(extra(bounds), cx);
                                             }
@@ -447,7 +477,8 @@ mod tests {
                                     .absolute()
                                     .size_full(),
                                 )
-                        })),
+                        }))
+                        .child(FocusOnRender(move_focus)),
                 )
         }
     }
@@ -458,6 +489,7 @@ mod tests {
             area: cx.focus_handle(),
             buttons: (0..10).map(|_| cx.focus_handle()).collect(),
             extra: None,
+            move_focus_to: None,
         })
     }
 
@@ -549,6 +581,28 @@ mod tests {
         next_frame(cx);
         // 先に求めた範囲の上端 45 を表示範囲の上端に合わせる
         assert_eq!(top(cx, 1), Some(5.));
+    }
+
+    #[gpui::test]
+    fn 領域を描いた後の同じ描画で移ったフォーカスには次の描画で応じる(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = setup(cx);
+        view.update(cx, |view, cx| {
+            view.extra = Some(|bounds| bounds);
+            cx.notify();
+        });
+        let buttons = view.read_with(cx, |view, _| view.buttons.clone());
+        cx.update(|window, cx| window.focus(&buttons[1], cx));
+        next_frame(cx);
+        view.update(cx, |view, cx| {
+            view.move_focus_to = Some(8);
+            cx.notify();
+        });
+        next_frame(cx);
+        next_frame(cx);
+        // 移る前のボタン 1 の求めを合わせると、ボタン 8 が表示範囲から外れる
+        assert_eq!(top(cx, 8), Some(150.));
     }
 
     #[gpui::test]

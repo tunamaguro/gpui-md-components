@@ -267,17 +267,25 @@ impl RenderOnce for YearGrid {
         // 自身でスクロールする間は、内容の中から外側の ScrollArea への表示の求めを受け取り、
         // 自身のスクロールで動かした後の位置に直して外側へ求める
         let reveal_scope = Rc::new(Cell::new(None));
-        let enter_reveal_scope = self_scrolls.then(|| {
+        // 受け取り始めたか。行が無い描画では受け取り始めない
+        let entered = Rc::new(Cell::new(false));
+        let mut enter_reveal_scope = self_scrolls.then(|| {
             let scope = reveal_scope.clone();
+            let entered = entered.clone();
             canvas(
-                move |_, _, cx| cx.default_global::<RevealScopes>().0.push(scope.clone()),
+                move |_, _, cx| {
+                    entered.set(true);
+                    cx.default_global::<RevealScopes>().0.push(scope.clone());
+                },
                 |_, _, _, _| {},
             )
             .absolute()
         });
         let scroll_into_view = self.scroll.clone().map(|scroll| {
             move |_: Vec<gpui::Bounds<Pixels>>, window: &mut Window, cx: &mut App| {
-                cx.default_global::<RevealScopes>().0.pop();
+                if entered.get() {
+                    cx.default_global::<RevealScopes>().0.pop();
+                }
                 let requested = reveal_scope.take();
                 let laid_out = scroll.offset().y;
                 let viewport = scroll.bounds();
@@ -288,8 +296,7 @@ impl RenderOnce for YearGrid {
                         request_reveal(requested.intersect(&viewport), cx);
                     }
                 };
-                // 子の先頭に求めを受け取る要素を置くため、行の子の位置は 1 つ後ろにずれる
-                let item = focused_row.and_then(|row| scroll.bounds_for_item(row + 1));
+                let item = focused_row.and_then(|row| scroll.bounds_for_item(row));
                 // 行の範囲はスクロールする前の位置なので、表示領域からの位置はスクロールで変わらず、配置が変わると変わる
                 let placement =
                     item.map(|item| (item.top() - viewport.top(), item.bottom() - viewport.top()));
@@ -412,6 +419,8 @@ impl RenderOnce for YearGrid {
                     .id(("row", row))
                     .role(accesskit::Role::Row)
                     .aria_row_index(row)
+                    // 格子の子の位置を行の番号と揃えるため、受け取り始める要素は最初の行の先頭に置く
+                    .when(row == 0, |this| this.children(enter_reveal_scope.take()))
                     .children(cells),
             );
         }
@@ -438,7 +447,6 @@ impl RenderOnce for YearGrid {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .flex()
             .flex_col()
-            .children(enter_reveal_scope)
             .children(grid_rows)
     }
 }
