@@ -23,3 +23,4 @@
   - アクセシビリティ要件の判断には [a11y スキル](../../.agents/skills/a11y/SKILL.md) の一次資料を使う
 - 操作可能な要素には安定した ID を持たせる
 - 操作の状態と、支援技術に伝える役割・状態・アクションを一致させる
+- 固定版の gpui では、別の要素の AccessKit の NodeId を得る公開 API が無い (`GlobalElementId::accesskit_node_id` は `pub(crate)`)。`a11y_info` で設定できるのは自分のノードだけで、`controls`・`labelled_by` などの関係は張れない

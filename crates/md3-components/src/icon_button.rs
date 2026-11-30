@@ -370,7 +370,8 @@ impl Look {
                 let this = this.when(focus_visible, |this| {
                     this.bg(state_layer(state::FOCUS_STATE_LAYER_OPACITY))
                 });
-                // gpui は group_hover を自身のスタイルの後に重ねるため、hover がフォーカスより優先される
+                // gpui は group_hover を自身のスタイルの後に重ねるが、キー入力の後はマウスを動かすか押すまで当てない。
+                // ポインタが載っていてもキー入力の後は hover の層を描かず、マウスを動かすと再び描く
                 this.group_hover(GROUP, |style| {
                     style.bg(state_layer(state::HOVER_STATE_LAYER_OPACITY))
                 })
@@ -1198,6 +1199,76 @@ mod tests {
             cx.init_md3_theme(window);
             view
         })
+    }
+
+    #[gpui::test]
+    fn 状態レイヤーは_tab_の後はフォーカスの層を_ボタン内でマウスを動かした後は_hover_の層を描く(
+        cx: &mut TestAppContext,
+    ) {
+        let cx = add_view(cx, || {
+            // 原点のマウスの位置で hover にならないよう、ボタンを原点から離す
+            div()
+                .pl(px(100.))
+                .pt(px(100.))
+                .child(
+                    IconButton::new("icon-button", md3_icons::ADD, "Add")
+                        .variant(IconButtonVariant::Filled),
+                )
+                .into_any_element()
+        });
+        // activate の後の最初のマウス移動で位置が原点に戻らないよう、先に済ませる
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        let painted = |cx: &mut VisualTestContext, opacity: f32| {
+            cx.update(|window, cx| {
+                let theme = cx.md3_theme();
+                let layer: gpui::Background = theme
+                    .color(filled_icon_button::CONTAINER_COLOR)
+                    .blend(theme.color(filled_icon_button::COLOR).opacity(opacity))
+                    .into();
+                window
+                    .painted_quads()
+                    .iter()
+                    .any(|quad| quad.background == layer)
+            })
+        };
+        let hover = |cx: &mut VisualTestContext| painted(cx, state::HOVER_STATE_LAYER_OPACITY);
+        let focus = |cx: &mut VisualTestContext| painted(cx, state::FOCUS_STATE_LAYER_OPACITY);
+        let ring = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                let color = cx.md3_theme().color(focus_ring::COLOR);
+                window
+                    .painted_quads()
+                    .iter()
+                    .any(|quad| quad.border_color == color && quad.border_widths.top.0 > 0.0)
+            })
+        };
+        let move_to = |cx: &mut VisualTestContext, x: f32| {
+            cx.simulate_mouse_move(point(px(x), px(120.)), None, Modifiers::none());
+            cx.run_until_parked();
+        };
+
+        assert!(!hover(cx) && !focus(cx), "乗る前はどちらの層も描かないこと");
+        move_to(cx, 120.);
+        assert!(hover(cx) && !focus(cx), "hover の層を描くこと");
+        cx.simulate_keystrokes("tab");
+        cx.run_until_parked();
+        assert!(
+            focus(cx) && !hover(cx) && ring(cx),
+            "hover 中に Tab でフォーカスするとフォーカスの層を描くこと"
+        );
+        move_to(cx, 122.);
+        assert!(
+            hover(cx) && !focus(cx) && ring(cx),
+            "ボタンの中でマウスを動かすと hover の層に戻り、リングは描き続けること"
+        );
+        move_to(cx, 300.);
+        assert!(focus(cx), "ポインタが離れるとフォーカスの層を描くこと");
+        move_to(cx, 120.);
+        assert!(
+            hover(cx) && !focus(cx),
+            "フォーカスの後に hover すると hover の層を描くこと"
+        );
     }
 
     /// 最初に描いた矩形 (容器) の左上の角丸の半径と塗りと枠線の太さ (論理ピクセル)。

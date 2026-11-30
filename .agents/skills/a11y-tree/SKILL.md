@@ -49,6 +49,8 @@ gpui のテスト用 platform は a11y を初期化しないため、`#[gpui::te
   - checkbox・radio button・slider などは `read-only` になり、`sensitive` が外れる
   - button などは `sensitive` のまま。手掛かりは Click 操作が無いことと、`Availability::Disabled` では `focusable` が無いことだけ
 - AccessKit のアダプタは invalid を OS に渡さない
+- AT-SPI のアダプタ (accesskit_atspi_common 0.19.1) は `aria-current` と expanded を OS に渡さない。ノードに設定していても dump には出ない
+- role description (`set_role_description`) を付けたノードは role Extended として渡る。accesskit_unix 0.22.1 は GetRoleName を実装していないため、dump では `(gone: Unknown method 'GetRoleName')` になり、支援技術も role を読めない
 - role が無い要素と id が無い要素はツリーに出ない。`&str`・`String`・`SharedString` をそのまま子にしたテキストも出ず、親の名前にもならない
 - 子孫のテキストから名前を求めるのは Button、CheckBox、Link、MenuItem 系、RadioButton などに限られる。Switch や Tab の名前は `aria_label` で与える
 - 支援技術の click は、部品が `on_a11y_action` で受けない限り、ノードの中央へのマウス操作として届く。覆われた部品には届かず、その位置の別の要素が押される

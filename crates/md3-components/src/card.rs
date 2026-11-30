@@ -293,9 +293,8 @@ impl RenderOnce for Card {
                         this.bg(container).shadow(theme.shadow(elevations.default))
                     }
                 })
-                // gpui は group_hover を自身のスタイルの後に重ねるため、hover がフォーカスより優先される。
-                // Compose の `animateElevation` と ripple の状態レイヤーは最後に起きた操作を採るため、
-                // hover 中にフォーカスした場合はフォーカスの値になる
+                // gpui は group_hover を自身のスタイルの後に重ねるが、キー入力の後はマウスを動かすか押すまで当てない。
+                // ポインタが載っていてもキー入力の後は hover の値にせず、マウスを動かすと再び hover の値にする
                 .when(interactive, |this| {
                     let hovered_shadow = theme.shadow(elevations.hovered);
                     this.group_hover(GROUP, |style| {

@@ -30,3 +30,4 @@
 ## チェック
 
 - 作業が完了したらコミット前に`nix fmt`, `nix flake check`を実行すること
+- `nix flake check` は git が追跡していないファイルをソースに含めない。新しいファイルを `mod` で参照したら、先に `git add` する

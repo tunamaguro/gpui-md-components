@@ -264,7 +264,8 @@ impl<T: PartialEq + 'static> RenderOnce for NavigationBar<T> {
                             .when(focus_visible, |this| {
                                 this.bg(state_color.opacity(state::FOCUS_STATE_LAYER_OPACITY))
                             })
-                            // gpui は group_hover を自身のスタイルの後に重ねるため、hover がフォーカスより優先される
+                            // gpui は group_hover を自身のスタイルの後に重ねるが、キー入力の後はマウスを動かすか押すまで当てない。
+                            // ポインタが載っていてもキー入力の後は hover の層を描かず、マウスを動かすと再び描く
                             .group_hover(GROUP, |style| {
                                 style.bg(state_color.opacity(state::HOVER_STATE_LAYER_OPACITY))
                             }),
