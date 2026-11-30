@@ -16,6 +16,7 @@ pub mod list;
 pub mod menu;
 mod navigation;
 mod pointer;
+pub mod popover;
 mod popup;
 pub mod press;
 pub mod progress;
