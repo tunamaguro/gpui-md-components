@@ -8,7 +8,7 @@ use gpui::{BoxShadow, Edges, Pixels};
 /// 囲む [`ScrollArea`] の表示範囲に収めるよう求める要素
 ///
 /// リングと同じく、フォーカスが見えている間だけ置くこと。
-/// 求めに応じるのは、フォーカスが移った後に最初に求められた描画だけ ([`gpui_headless::scroll_area::request_reveal`])
+/// 求めに応じる描画の条件は [`gpui_headless::scroll_area::request_reveal`] と同じ
 ///
 /// [`focus_ring::WIDTH`]: md3_theme::md3_tokens::focus_ring::WIDTH
 /// [`ScrollArea`]: gpui_headless::scroll_area::ScrollArea

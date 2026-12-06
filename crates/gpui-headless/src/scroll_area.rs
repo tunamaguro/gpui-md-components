@@ -27,10 +27,12 @@ impl Global for RevealScopes {}
 ///
 /// フォーカスのある要素と、その要素の外側に描く見た目 (フォーカスリングなど) の範囲を求めるときに使う。
 /// フォーカスがあるかは呼び出し側が確かめ、フォーカスがある間は描画ごとに求めること。
-/// 応じるのは [`scroll_into_view_on_focus`] と同じく、フォーカスが移った後に最初に求められた描画だけ。
+/// 応じるのは [`scroll_into_view_on_focus`] と同じく、フォーカスが移った後に最初に求められた描画と、
+/// 囲む [`ScrollArea`] の表示範囲が縮んだ描画 (条件は [`ScrollArea`] を参照)。
 /// 囲む [`ScrollArea`] を描いた後の同じ描画の中でフォーカスが移った場合は、次の描画で応じる。
 /// 同じフレームに複数回求めた場合は、すべての範囲を含む範囲を収める。
-/// 大きさが 0 の範囲は無視し、求められた範囲が無い間は応じるのを待つ。
+/// 大きさが 0 の範囲は無視する。フォーカスが移った後に求められた範囲が無い間は、応じるのを待つ。
+/// 表示範囲が縮んだ描画で求められた範囲が無い場合は、その縮小には応じない。
 /// 呼ぶ位置と囲む [`ScrollArea`] の間に `gpui::deferred` で遅らせて描く要素がある場合は届かない。
 /// 内容の外にはみ出す範囲は、スクロールできる範囲の端では収めきれない
 pub fn request_reveal(bounds: Bounds<Pixels>, cx: &mut App) {
@@ -77,6 +79,11 @@ struct ScrollState {
     seen_focus: RefCell<Option<WeakFocusHandle>>,
     /// フォーカスが移ってから、まだ表示を求められていない間 true
     pending: Cell<bool>,
+    /// 直前の prepaint での表示範囲の高さ
+    seen_view_height: Cell<Pixels>,
+    /// 求められた範囲を最後に収めていた (それ以上スクロールしても見せられなかった) ときのスクロールの位置。
+    /// フォーカスが移ったとき、スクロールすればさらに見せられる範囲を求められたとき、範囲か表示範囲が空のときは `None`
+    revealed_at: Cell<Option<Pixels>>,
 }
 
 /// 子の内容を縦に並べ、収まらない内容を縦にスクロールする、見た目を持たない領域
@@ -97,7 +104,9 @@ struct ScrollState {
 /// 要素が表示範囲より高い場合は、要素の上端を表示範囲の上端に合わせる。
 /// [`ScrollArea`] の中に [`ScrollArea`] を置いた場合は、内側で収めた後の範囲を外側でも収める。
 /// 内側の領域自身がフォーカスを受けた場合は、内側の表示範囲を外側で収める。
-/// ポインターやキーでスクロールした後も、フォーカスが移らない限りはスクロールし直さない。
+/// 表示範囲の高さが縮んだ描画では、その前に求められた範囲を縮む前にそれ以上スクロールしても見せられない状態で表示していて、
+/// その状態からスクロールしていなければ、その描画で求められた範囲を収め直す。その描画で範囲が求められない場合 (キャッシュした子など) は収め直さない。
+/// それ以外は、ポインターやキーでスクロールした後も、フォーカスが移らない限りはスクロールし直さない。
 /// [`scroll_into_view_on_focus`] を置かず [`request_reveal`] も呼ばない要素にフォーカスが移っても、スクロールしない
 ///
 /// 支援技術には role `scroll view` として、縦のスクロールの位置と範囲 (px) とともに公開される。
@@ -206,6 +215,17 @@ fn scrolled_by(scroll: &ScrollHandle, y: Pixels) -> Pixels {
     (scroll.offset().y + y).clamp(-scroll.max_offset().y, px(0.))
 }
 
+/// `target` を `view` に収めるために内容を動かす量。表示範囲より高い範囲は上端を合わせる
+fn reveal_delta(target: Bounds<Pixels>, view: Bounds<Pixels>) -> Pixels {
+    if target.top() < view.top() || target.size.height > view.size.height {
+        view.top() - target.top()
+    } else if target.bottom() > view.bottom() {
+        view.bottom() - target.bottom()
+    } else {
+        px(0.)
+    }
+}
+
 impl RenderOnce for ScrollArea {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let state = window
@@ -214,6 +234,8 @@ impl RenderOnce for ScrollArea {
                     scroll: ScrollHandle::new(),
                     seen_focus: RefCell::new(None),
                     pending: Cell::new(false),
+                    seen_view_height: Cell::new(px(0.)),
+                    revealed_at: Cell::new(None),
                 })
             })
             .read(cx)
@@ -231,6 +253,8 @@ impl RenderOnce for ScrollArea {
         let focusable = scrollable || focus_handle.is_focused(window);
         let scope = Rc::new(Cell::new(None));
         let focus_at_render = window.focused(cx);
+        // gpui が新しいスクロールできる範囲に収める前の位置。ポインターやキーでスクロールしたかを比べるのに使う
+        let rendered_offset = scroll.offset().y;
         // このフレームで内容を配置したスクロールの位置。leave で位置を変えても、内容の座標が変わるのは次のフレーム
         let laid_out = Rc::new(Cell::new(scroll.offset().y));
 
@@ -263,7 +287,7 @@ impl RenderOnce for ScrollArea {
                     if overflows(scroll) != scrollable {
                         window.request_animation_frame();
                     }
-                    // フォーカスが移った後、最初に表示を求められた描画でだけ応じる。
+                    // フォーカスが移った後は、最初に表示を求められた描画で応じる。
                     // 仮想化した一覧の行やキャッシュした子は、移った描画で求めないことがあるため、求められるまで待つ
                     let focused = window.focused(cx);
                     // この領域を描いた後に同じ描画の中でフォーカスが移った場合、先に描いた要素は移る前のフォーカスで
@@ -277,8 +301,15 @@ impl RenderOnce for ScrollArea {
                     if *state.seen_focus.borrow() != focused {
                         *state.seen_focus.borrow_mut() = focused;
                         state.pending.set(true);
+                        state.revealed_at.set(None);
                     }
                     let view = scroll.bounds();
+                    // Compose の ContentInViewNode と同じく、表示範囲が縮んだら、縮む前に収めていた範囲を収め直す。
+                    // 収めた後にポインターやキーでスクロールしていれば収め直さない
+                    let shrunk = view.size.height
+                        < state.seen_view_height.replace(view.size.height)
+                        && state.revealed_at.get() == Some(rendered_offset);
+                    // 内容の中の要素が求めなかった描画 (キャッシュした子など) では、収めていた位置を保ったまま応じない
                     let Some(target) = scope.take() else {
                         // 領域自身にフォーカスがあれば、外側の領域に表示範囲を収めるよう求める
                         if let Some(outer) = outer
@@ -293,23 +324,31 @@ impl RenderOnce for ScrollArea {
                     };
                     let mut shown = target;
                     // 要素か表示範囲が空の間は位置を決められないため、広がった描画まで待つ
-                    if !target.is_empty() && !view.is_empty() && state.pending.replace(false) {
+                    if !target.is_empty()
+                        && !view.is_empty()
+                        && (state.pending.replace(false) || shrunk)
+                    {
                         let offset = scroll.offset().y;
-                        let delta =
-                            if target.top() < view.top() || target.size.height > view.size.height {
-                                view.top() - target.top()
-                            } else if target.bottom() > view.bottom() {
-                                view.bottom() - target.bottom()
-                            } else {
-                                px(0.)
-                            };
-                        let y = scrolled_by(scroll, delta);
+                        let y = scrolled_by(scroll, reveal_delta(target, view));
                         if y / px(1.) != offset / px(1.) {
                             scroll.set_offset(point(scroll.offset().x, y));
                             shown.origin.y += y - offset;
                             window.request_animation_frame();
                         }
                     }
+                    // スクロールできる範囲の端で収めきれない範囲も、それ以上スクロールしても見せられなければ収めたものとする。
+                    // gpui は要素の位置を物理ピクセルに丸め、スクロールの位置は丸めないため、Compose の
+                    // ContentInViewNode の MinScrollThreshold と同じく 0.5px までの差は収めたものとする
+                    let offset = scroll.offset().y;
+                    state.revealed_at.set(
+                        (!shown.is_empty()
+                            && !view.is_empty()
+                            && ((scrolled_by(scroll, reveal_delta(shown, view)) - offset)
+                                / px(1.))
+                            .abs()
+                                <= 0.5)
+                            .then_some(offset),
+                    );
                     // 外側の領域には、この領域の表示範囲で切り取った範囲を収めるよう求める。
                     // 切り取った範囲が空なら、外側を動かしても見えないため求めない
                     let shown = shown.intersect(&view);
@@ -409,8 +448,11 @@ mod tests {
     use crate::button::Button;
     use crate::test_window::add_test_window;
 
-    /// 領域の前のボタンと、高さ 200 の領域に高さ 50 のボタンを 10 個並べたビュー。i 番目のボタンを色 `color(i)` で塗る
+    /// 領域の前のボタンと、高さ `height` (既定は 200) の領域に高さ 50 のボタンを 10 個並べたビュー。
+    /// i 番目のボタンを色 `color(i)` で塗る
     struct AreaView {
+        height: Pixels,
+        scroll: ScrollHandle,
         outside: FocusHandle,
         area: FocusHandle,
         buttons: Vec<FocusHandle>,
@@ -455,7 +497,8 @@ mod tests {
                     ScrollArea::new("area")
                         .aria_label("Items")
                         .track_focus(&self.area)
-                        .h(px(200.))
+                        .track_scroll(&self.scroll)
+                        .h(self.height)
                         .children(self.buttons.iter().enumerate().map(|(index, focus)| {
                             let extra = self.extra;
                             // md3 のフォーカスリングと同じく、描いたときのフォーカスで求める
@@ -487,6 +530,8 @@ mod tests {
 
     fn setup(cx: &mut TestAppContext) -> (gpui::Entity<AreaView>, &mut VisualTestContext) {
         add_test_window(cx, |_, cx| AreaView {
+            height: px(200.),
+            scroll: ScrollHandle::new(),
             outside: cx.focus_handle(),
             area: cx.focus_handle(),
             buttons: (0..10).map(|_| cx.focus_handle()).collect(),
@@ -557,6 +602,106 @@ mod tests {
             Some(200. - 150.),
             "フォーカスが移らなければスクロールし直さない"
         );
+    }
+
+    #[gpui::test]
+    fn 表示範囲が縮むと_収めていた要素を収め直す(cx: &mut TestAppContext) {
+        let (view, cx) = setup(cx);
+        let buttons = view.read_with(cx, |view, _| view.buttons.clone());
+        cx.update(|window, cx| window.focus(&buttons[8], cx));
+        next_frame(cx);
+        assert_eq!(top(cx, 8), Some(150.));
+        view.update(cx, |view, cx| {
+            view.height = px(120.);
+            cx.notify();
+        });
+        next_frame(cx);
+        // 下端 450 を縮めた表示範囲の下端 120 に合わせる
+        assert_eq!(top(cx, 8), Some(70.));
+    }
+
+    #[gpui::test]
+    fn 端数のある倍率とスクロールの位置でも_表示範囲が縮むと収め直す(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = setup(cx);
+        let buttons = view.read_with(cx, |view, _| view.buttons.clone());
+        let outside = view.read_with(cx, |view, _| view.outside.clone());
+        cx.simulate_scale_factor_change(1.75);
+        next_frame(cx);
+        for i in 0..20 {
+            // 領域の外へフォーカスを移し、高さ 200 で端数のある位置へスクロールしてから、ボタン 9 にフォーカスする
+            cx.update(|window, cx| window.focus(&outside, cx));
+            view.update(cx, |view, cx| {
+                view.height = px(200.);
+                view.scroll.set_offset(point(px(0.), px(-0.37 * i as f32)));
+                cx.notify();
+            });
+            next_frame(cx);
+            cx.update(|window, cx| window.focus(&buttons[9], cx));
+            next_frame(cx);
+            next_frame(cx);
+            let height = 150. + (i % 7) as f32 * 0.1;
+            view.update(cx, |view, cx| {
+                view.height = px(height);
+                cx.notify();
+            });
+            next_frame(cx);
+            next_frame(cx);
+            // 下端 500 を縮めた表示範囲の下端に合わせる (物理ピクセルへの丸めの差は許す)
+            let top = top(cx, 9);
+            assert!(
+                top.is_some_and(|top| (top + 50. - height).abs() < 1.),
+                "スクロールの位置 -0.37 × {i} で top が {top:?}"
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn 内容の末尾からはみ出す範囲も_表示範囲が縮むと収め直す(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = setup(cx);
+        // フォーカスリングのように、ボタンの下に 4 はみ出す範囲も求める
+        view.update(cx, |view, cx| {
+            view.extra = Some(|bounds| {
+                Bounds::new(
+                    bounds.origin,
+                    size(bounds.size.width, bounds.size.height + px(4.)),
+                )
+            });
+            cx.notify();
+        });
+        let buttons = view.read_with(cx, |view, _| view.buttons.clone());
+        cx.update(|window, cx| window.focus(&buttons[9], cx));
+        next_frame(cx);
+        // 末尾までスクロールしても、はみ出す 4 は収まらない
+        assert_eq!(top(cx, 9), Some(150.));
+        view.update(cx, |view, cx| {
+            view.height = px(120.);
+            cx.notify();
+        });
+        next_frame(cx);
+        assert_eq!(top(cx, 9), Some(70.));
+    }
+
+    #[gpui::test]
+    fn 収めた後のスクロールと表示範囲の縮みが同じ描画に重なると_収め直さない(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = setup(cx);
+        let buttons = view.read_with(cx, |view, _| view.buttons.clone());
+        cx.update(|window, cx| window.focus(&buttons[8], cx));
+        next_frame(cx);
+        assert_eq!(top(cx, 8), Some(150.));
+        // 同じ描画に、ボタン 8 が表示範囲に収まったまま内容を 20 進めるスクロールと、表示範囲を縮める変更を反映する
+        view.update(cx, |view, cx| {
+            view.scroll.set_offset(point(px(0.), px(-270.)));
+            view.height = px(120.);
+            cx.notify();
+        });
+        next_frame(cx);
+        assert_eq!(top(cx, 6), Some(300. - 270.), "スクロールした位置を保つ");
     }
 
     #[gpui::test]
@@ -724,8 +869,9 @@ mod tests {
         }
     }
 
-    /// 高さ 200 の領域に、高さ 400 の空白とキャッシュして描く [`CachedButton`] を置いたビュー
+    /// 高さ `height` (既定は 200) の領域に、高さ 400 の空白とキャッシュして描く [`CachedButton`] を置いたビュー
     struct CachedView {
+        height: Pixels,
         button: gpui::Entity<CachedButton>,
     }
 
@@ -733,7 +879,7 @@ mod tests {
         fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
             div().size_full().child(div().h(px(10.))).child(
                 ScrollArea::new("area")
-                    .h(px(200.))
+                    .h(self.height)
                     .child(div().flex_none().h(px(400.)))
                     .child(
                         gpui::AnyView::from(self.button.clone())
@@ -748,6 +894,7 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         let (view, cx) = add_test_window(cx, |_, cx| CachedView {
+            height: px(200.),
             button: cx.new(|cx| CachedButton {
                 focus: cx.focus_handle(),
             }),
@@ -766,6 +913,35 @@ mod tests {
         });
         next_frame(cx);
         assert_eq!(top(cx, 0), Some(180.), "ホイールで動かした位置を保つ");
+    }
+
+    #[gpui::test]
+    fn キャッシュした子が求めない描画を挟んでも_縮んだ描画で求めれば収め直す(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = add_test_window(cx, |_, cx| CachedView {
+            height: px(200.),
+            button: cx.new(|cx| CachedButton {
+                focus: cx.focus_handle(),
+            }),
+        });
+        let (focus, button) = view.read_with(cx, |view, cx| {
+            (view.button.read(cx).focus.clone(), view.button.clone())
+        });
+        cx.update(|window, cx| window.focus(&focus, cx));
+        next_frame(cx);
+        assert_eq!(top(cx, 0), Some(150.));
+        // 領域だけを描き直し、キャッシュしたボタンは描き直さない
+        view.update(cx, |_, cx| cx.notify());
+        next_frame(cx);
+        // 縮める描画で、ボタンも描き直して範囲を求めさせる
+        view.update(cx, |view, cx| {
+            view.height = px(120.);
+            cx.notify();
+        });
+        button.update(cx, |_, cx| cx.notify());
+        next_frame(cx);
+        assert_eq!(top(cx, 0), Some(70.));
     }
 
     #[gpui::test]
