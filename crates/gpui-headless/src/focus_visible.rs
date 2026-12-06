@@ -2,7 +2,10 @@
 
 use std::collections::HashSet;
 
-use gpui::{App, DispatchPhase, FocusHandle, Global, MouseDownEvent, Window, WindowId};
+use gpui::{
+    App, DispatchPhase, ElementId, FocusHandle, Global, MouseDownEvent, WeakFocusHandle, Window,
+    WindowId,
+};
 
 /// 最後に押されたのがマウスボタンではなくキーだったウィンドウ
 #[derive(Default)]
@@ -56,6 +59,21 @@ pub fn is_focus_visible(focus_handle: &FocusHandle, window: &Window, cx: &App) -
         && cx
             .try_global::<KeyboardWindows>()
             .is_some_and(|windows| windows.0.contains(&window.window_handle().window_id()))
+}
+
+/// ウィンドウのフォーカスのある要素が、同じ `id` で前に呼んだときから変わったかどうか
+///
+/// 描画のたびに同じ `id` で呼ぶこと。`id` は id を持つ最も近い祖先の中で一意にする。
+/// 最初の呼び出しでは、フォーカスのある要素があれば `true` を返す。
+/// `id` で呼ばない描画があると、次に呼んだときに最初の呼び出しとして扱う
+pub fn focus_moved(id: impl Into<ElementId>, window: &mut Window, cx: &mut App) -> bool {
+    let seen = window.use_keyed_state(id, cx, |_, _| None::<WeakFocusHandle>);
+    let focused = window.focused(cx).map(|focused| focused.downgrade());
+    let moved = *seen.read(cx) != focused;
+    if moved {
+        seen.update(cx, |seen, _| *seen = focused);
+    }
+    moved
 }
 
 /// WCAG 2.4.7 Focus Visible の解説 (understanding/20/focus-visible.html) にある、
@@ -153,5 +171,48 @@ mod tests {
             focus_visible(&view, cx),
             "キーを押すとフォーカスを表示すること"
         );
+    }
+
+    struct MovedView {
+        focus_handle: FocusHandle,
+        moved: Vec<bool>,
+    }
+
+    impl Render for MovedView {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let moved = focus_moved("watch", window, cx);
+            self.moved.push(moved);
+            div().size_full().child(
+                Button::new("button")
+                    .track_focus(&self.focus_handle)
+                    .size(px(50.)),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn フォーカスが移った描画でだけ移ったと返す(cx: &mut TestAppContext) {
+        let (view, cx) = add_test_window(cx, |_, cx| MovedView {
+            focus_handle: cx.focus_handle(),
+            moved: Vec::new(),
+        });
+        let take = |view: &Entity<MovedView>, cx: &mut VisualTestContext| {
+            view.update(cx, |view, _| std::mem::take(&mut view.moved))
+        };
+        cx.run_until_parked();
+        assert!(
+            !take(&view, cx).contains(&true),
+            "フォーカスが無ければ移っていない"
+        );
+        view.update_in(cx, |view, window, cx| {
+            window.focus(&view.focus_handle, cx);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        view.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        let moved = take(&view, cx);
+        assert_eq!(moved.first(), Some(&true), "{moved:?}");
+        assert!(!moved[1..].contains(&true), "{moved:?}");
     }
 }
