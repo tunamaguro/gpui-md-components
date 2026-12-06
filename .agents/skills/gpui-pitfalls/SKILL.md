@@ -13,7 +13,7 @@ Cargo.toml で固定している gpui (zed@37faef81) で確かめた内容。gpu
 - ポップアップの大きさを親の幅に縛らずに決めるには `AnyElement::layout_as_root(size(AvailableSpace::MaxContent, AvailableSpace::MaxContent), window, cx)` を使う
 - `defer_draw` は描く順を変えるだけで入力を遮らない。背後のボタンを押させないには `block_mouse_except_scroll()` を付ける
 - `defer_draw` で描いた要素は、a11y ツリーではウィンドウの直下に入る
-- `defer_draw` で遅れて描く要素の中の prepaint から、`window.request_animation_frame()` や `cx.refresh_windows()` で描き直しを求めても、次のフレームが描かれない。prepaint の後の状態に合わせて描き直すのではなく、描画時に直前の prepaint の値 (`ScrollHandle::max_offset` など) で判定する
+- `ScrollHandle::scroll_to_item` は、子の範囲はそのフレームの値を使うが、スクロールする箱の範囲と `overflow` はハンドルに最後に記録した値を使う。そのため、まだ箱を描いていないハンドルで箱を最初に描くフレームでは、対象の子があっても動かさずに要求を消費する。記録した子の範囲に対象の番号が無ければ要求を残す。子が 0 件のフレームでは子の範囲を記録し直さないため、最後に記録した子の範囲で判定する。最初の描画で見えない対象は、測った後のフレームで動かし直す
 - `uniform_list` (項目を測る場合) と `list` (`ListSizingBehavior::Infer` など) は、1 フレームに同じ項目の `request_layout` を何度も呼ぶ。フレームごとに 1 回だけ進めたい状態は `paint` で更新する
 - `Element` を import していると `div().id(..)` が `Element::id` と曖昧になる (E0061)。`InteractiveElement::id(div(), ..)` と書く
 
