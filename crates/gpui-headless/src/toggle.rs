@@ -1,17 +1,17 @@
 //! 押下状態を持つ、見た目を持たないボタンとそのグループ
 
-use crate::scroll_area::scroll_into_view_on_focus;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, Div, ElementId, FocusHandle, InteractiveElement, Interactivity, IntoElement,
-    MouseButton, ParentElement, RenderOnce, Stateful, StatefulInteractiveElement, StyleRefinement,
-    Styled, Window, accesskit, div, prelude::FluentBuilder,
+    AnyElement, App, ClickEvent, Div, ElementId, FocusHandle, InteractiveElement, Interactivity,
+    IntoElement, ParentElement, RenderOnce, Stateful, StatefulInteractiveElement, StyleRefinement,
+    Styled, Window, accesskit, div,
 };
 
 use crate::{
     Availability,
-    accessibility::{A11yInfoExt, on_click_with_a11y},
+    accessibility::A11yInfoExt,
+    button::pressable,
     roving::{self, GroupChild, RovingItem},
 };
 
@@ -106,7 +106,6 @@ impl ToggleButton {
         })
     }
 
-    // TODO: フォーカス・無効状態・クリックの扱いは [`Button`](crate::button::Button) と同じ処理を複製している。1 つにまとめたい
     /// `focus_handle` をフォーカスとして使い、`tab_stop` なら Tab で到達できる要素にする
     fn into_element_with(
         self,
@@ -114,43 +113,32 @@ impl ToggleButton {
         tab_stop: bool,
         window: &Window,
     ) -> impl IntoElement + use<> {
-        // フォーカス中に無効になった場合は、フォーカスが外れるまでフォーカスを保つ
-        let focusable = self.availability.is_focusable() || focus_handle.is_focused(window);
         let disabled = self.availability.is_disabled();
-        let on_change = self.on_change.filter(|_| !disabled);
         let next = !self.pressed;
-        self.inner
+        let inner = self
+            .inner
             .role(accesskit::Role::Button)
             .aria_toggled(if self.pressed {
                 accesskit::Toggled::True
             } else {
                 accesskit::Toggled::False
-            })
-            .when(disabled, |this| {
-                let focus_handle = focus_handle.clone();
-                // 押下を親に伝えず、親の on_click を呼ばせない。
-                // 伝播を止めると track_focus によるクリック時のフォーカス移動も呼ばれないため、ここで移す
-                this.on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                    if focusable {
-                        window.focus(&focus_handle, cx);
-                    }
-                    cx.stop_propagation();
-                })
-            })
-            .when(focusable, |this| {
-                this.child(scroll_into_view_on_focus(&focus_handle))
-                    .track_focus(&focus_handle.clone().tab_stop(tab_stop))
-            })
-            .when_some(on_change, |this, on_change| {
-                on_click_with_a11y(this, &focus_handle, move |_, window, cx| {
-                    on_change(&next, window, cx)
-                })
-            })
-            .a11y_info(move |node: &mut accesskit::Node| {
-                if disabled {
-                    node.set_disabled();
-                }
-            })
+            });
+        let on_click = self.on_change.map(|on_change| {
+            move |_: &ClickEvent, window: &mut Window, cx: &mut App| on_change(&next, window, cx)
+        });
+        pressable(
+            inner,
+            &focus_handle,
+            tab_stop,
+            self.availability,
+            on_click,
+            window,
+        )
+        .a11y_info(move |node: &mut accesskit::Node| {
+            if disabled {
+                node.set_disabled();
+            }
+        })
     }
 }
 
@@ -315,7 +303,7 @@ mod tests {
 
     use gpui::{
         Context, Element, Entity, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, Render,
-        TestAppContext, VisualTestContext, point, px,
+        TestAppContext, VisualTestContext, point, prelude::FluentBuilder, px,
     };
 
     use super::*;

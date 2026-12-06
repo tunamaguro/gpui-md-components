@@ -1,18 +1,17 @@
 //! 1 つだけを選ぶ、見た目を持たないラジオボタンのグループ
 
-use crate::scroll_area::scroll_into_view_on_focus;
 use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, ClickEvent, Div, ElementId, FocusHandle, InteractiveElement, Interactivity,
-    IntoElement, KeyboardButton, KeyboardClickEvent, MouseButton, ParentElement, RenderOnce,
-    Stateful, StatefulInteractiveElement, StyleRefinement, Styled, Window, accesskit, div,
-    prelude::FluentBuilder,
+    IntoElement, KeyboardButton, KeyboardClickEvent, ParentElement, RenderOnce, Stateful,
+    StatefulInteractiveElement, StyleRefinement, Styled, Window, accesskit, div,
 };
 
 use crate::{
     Availability,
-    accessibility::{A11yInfoExt, on_click_with_a11y},
+    accessibility::A11yInfoExt,
+    button::pressable,
     roving::{self, GroupChild, RovingItem},
 };
 
@@ -168,7 +167,6 @@ impl<T: PartialEq + 'static> RenderOnce for RadioGroup<T> {
     }
 }
 
-// TODO: フォーカス・無効状態・クリックの扱いは [`Button`](crate::button::Button) と同じ処理を複製している。1 つにまとめたい
 /// `inner` を、グループの中の位置に応じたラジオボタンの項目にする
 ///
 /// `on_select` は項目が操作されたときに呼ぶ。無効な項目では呼ばない
@@ -183,51 +181,40 @@ fn item_element<S>(
 where
     S: Fn(&mut Window, &mut App) + 'static,
 {
-    let focus_handle = item.focus_handle.clone();
-    // フォーカス中に無効になった場合は、フォーカスが外れるまでフォーカスを保つ
-    let focusable = item.availability.is_focusable() || focus_handle.is_focused(window);
     let disabled = item.availability.is_disabled();
-    let on_select = on_select.filter(|_| !disabled);
-    inner
+    let inner = inner
         .role(accesskit::Role::RadioButton)
         .aria_toggled(if checked {
             accesskit::Toggled::True
         } else {
             accesskit::Toggled::False
-        })
-        .when(disabled, |this| {
-            let focus_handle = focus_handle.clone();
-            // 押下を親に伝えず、親の on_click を呼ばせない。
-            // 伝播を止めると track_focus によるクリック時のフォーカス移動も呼ばれないため、ここで移す
-            this.on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                if focusable {
-                    window.focus(&focus_handle, cx);
-                }
-                cx.stop_propagation();
-            })
-        })
-        .when(focusable, |this| {
-            this.child(scroll_into_view_on_focus(&focus_handle))
-                .track_focus(&focus_handle.clone().tab_stop(tab_stop))
-        })
-        .when_some(on_select, |this, on_select| {
-            on_click_with_a11y(this, &focus_handle, move |event, window, cx| {
-                // APG の Radio Group パターンは Enter での操作を定義していない
-                if let ClickEvent::Keyboard(KeyboardClickEvent {
-                    button: KeyboardButton::Enter,
-                    ..
-                }) = event
-                {
-                    return;
-                }
-                on_select(window, cx);
-            })
-        })
-        .a11y_info(move |node: &mut accesskit::Node| {
-            if disabled {
-                node.set_disabled();
+        });
+    let on_click = on_select.map(|on_select| {
+        move |event: &ClickEvent, window: &mut Window, cx: &mut App| {
+            // APG の Radio Group パターンは Enter での操作を定義していない
+            if let ClickEvent::Keyboard(KeyboardClickEvent {
+                button: KeyboardButton::Enter,
+                ..
+            }) = event
+            {
+                return;
             }
-        })
+            on_select(window, cx);
+        }
+    });
+    pressable(
+        inner,
+        &item.focus_handle,
+        tab_stop,
+        item.availability,
+        on_click,
+        window,
+    )
+    .a11y_info(move |node: &mut accesskit::Node| {
+        if disabled {
+            node.set_disabled();
+        }
+    })
 }
 
 impl<T: PartialEq + 'static> Styled for RadioGroup<T> {
@@ -353,7 +340,7 @@ mod tests {
 
     use gpui::{
         Context, Element, Entity, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, Render,
-        TestAppContext, VisualTestContext, point, px,
+        TestAppContext, VisualTestContext, point, prelude::FluentBuilder, px,
     };
 
     use super::*;
