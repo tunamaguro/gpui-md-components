@@ -126,54 +126,82 @@ impl Button {
     }
 }
 
+/// `inner` を、`focus_handle` でフォーカスを受け、クリックで `on_click` を呼ぶ要素にする
+///
+/// - フォーカスできる間は `focus_handle` でフォーカスを受け、`tab_stop` なら Tab で到達できる。
+///   フォーカス中に無効になった場合は、フォーカスが外れるまでフォーカスを受ける。
+///   フォーカスを受けると、[`scroll_into_view_on_focus`] を子に置いた要素と同じく、
+///   囲む [`ScrollArea`](crate::scroll_area::ScrollArea) に要素の表示を求める
+/// - 無効な間は、左ボタンの押下を親に伝えず、`on_click` を呼ばない。押下でフォーカスできる場合はフォーカスを移す
+/// - `on_click` は、マウスのクリック・フォーカス中の Enter と Space・支援技術からのクリック操作で呼ぶ。
+///   支援技術からのクリック操作では、先に `focus_handle` にフォーカスを移し、回数 1 で位置が要素の位置を表さない
+///   マウスのクリックとして渡す ([`on_click_with_a11y`] と同じ)。`None` なら、クリックのハンドラも支援技術のクリック操作も付けない
+///
+/// role や a11y ノードの無効の状態は付けないため、呼び出し側で付けること
+pub(crate) fn pressable(
+    inner: Stateful<Div>,
+    focus_handle: &FocusHandle,
+    tab_stop: bool,
+    availability: Availability,
+    on_click: Option<impl Fn(&ClickEvent, &mut Window, &mut App) + 'static>,
+    window: &Window,
+) -> Stateful<Div> {
+    let focusable = availability.is_focusable() || focus_handle.is_focused(window);
+    let disabled = availability.is_disabled();
+    inner
+        .when(disabled, |this| {
+            let focus_handle = focus_handle.clone();
+            // 押下を親に伝えず、親の on_click を呼ばせない。
+            // 伝播を止めると track_focus によるクリック時のフォーカス移動も呼ばれないため、ここで移す
+            this.on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                if focusable {
+                    window.focus(&focus_handle, cx);
+                }
+                cx.stop_propagation();
+            })
+        })
+        .when(focusable, |this| {
+            this.track_focus(&focus_handle.clone().tab_stop(tab_stop))
+                .child(scroll_into_view_on_focus(focus_handle))
+        })
+        .when_some(on_click.filter(|_| !disabled), |this, on_click| {
+            on_click_with_a11y(this, focus_handle, on_click)
+        })
+}
+
 impl RenderOnce for Button {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let focus_handle = self.focus_handle(window, cx);
-        // フォーカス中に無効になった場合は、フォーカスが外れるまでフォーカスを保つ
-        let focusable = self.availability.is_focusable() || focus_handle.is_focused(window);
         let disabled = self.availability.is_disabled();
-        let on_click = self.on_click.filter(|_| !disabled);
         let has_menu = self.menu.is_some();
         let dialog_expanded = self.dialog_expanded;
         let id = self.id;
-        self.inner
-            .role(accesskit::Role::Button)
-            .when(disabled, |this| {
-                let focus_handle = focus_handle.clone();
-                // 押下を親に伝えず、親の on_click を呼ばせない。
-                // 伝播を止めると track_focus によるクリック時のフォーカス移動も呼ばれないため、ここで移す
-                this.on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                    if focusable {
-                        window.focus(&focus_handle, cx);
-                    }
-                    cx.stop_propagation();
-                })
+        pressable(
+            self.inner.role(accesskit::Role::Button),
+            &focus_handle,
+            self.tab_stop,
+            self.availability,
+            self.on_click,
+            window,
+        )
+        .when_some(self.menu, |this, menu| {
+            // 同じ親に並ぶ別のボタンのメニューと状態を分けるため、ボタンの id の下に置く
+            window.with_element_namespace(id, |window| {
+                menu.attach_to_trigger(this, &focus_handle, disabled, window, cx)
             })
-            .when(focusable, |this| {
-                this.track_focus(&focus_handle.clone().tab_stop(self.tab_stop))
-                    .child(scroll_into_view_on_focus(&focus_handle))
-            })
-            .when_some(on_click, |this, on_click| {
-                on_click_with_a11y(this, &focus_handle, on_click)
-            })
-            .when_some(self.menu, |this, menu| {
-                // 同じ親に並ぶ別のボタンのメニューと状態を分けるため、ボタンの id の下に置く
-                window.with_element_namespace(id, |window| {
-                    menu.attach_to_trigger(this, &focus_handle, disabled, window, cx)
-                })
-            })
-            .a11y_info(move |node: &mut accesskit::Node| {
-                if disabled {
-                    node.set_disabled();
-                }
-                if has_menu {
-                    node.set_has_popup(accesskit::HasPopup::Menu);
-                }
-                if let Some(expanded) = dialog_expanded {
-                    node.set_has_popup(accesskit::HasPopup::Dialog);
-                    node.set_expanded(expanded);
-                }
-            })
+        })
+        .a11y_info(move |node: &mut accesskit::Node| {
+            if disabled {
+                node.set_disabled();
+            }
+            if has_menu {
+                node.set_has_popup(accesskit::HasPopup::Menu);
+            }
+            if let Some(expanded) = dialog_expanded {
+                node.set_has_popup(accesskit::HasPopup::Dialog);
+                node.set_expanded(expanded);
+            }
+        })
     }
 }
 

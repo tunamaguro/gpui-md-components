@@ -1,17 +1,13 @@
 //! オンとオフを切り替える、見た目を持たない部品
 
-use crate::scroll_area::scroll_into_view_on_focus;
 use gpui::{
     AnyElement, App, ClickEvent, Div, ElementId, FocusHandle, InteractiveElement, Interactivity,
-    IntoElement, KeyboardButton, KeyboardClickEvent, MouseButton, ParentElement, RenderOnce,
-    SharedString, Stateful, StatefulInteractiveElement, StyleRefinement, Styled, Window, accesskit,
-    div, prelude::FluentBuilder,
+    IntoElement, KeyboardButton, KeyboardClickEvent, ParentElement, RenderOnce, SharedString,
+    Stateful, StatefulInteractiveElement, StyleRefinement, Styled, Window, accesskit, div,
+    prelude::FluentBuilder,
 };
 
-use crate::{
-    Availability, InteractionSource,
-    accessibility::{A11yInfoExt, on_click_with_a11y},
-};
+use crate::{Availability, InteractionSource, accessibility::A11yInfoExt, button::pressable};
 
 /// チェックボックスの状態
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
@@ -236,62 +232,52 @@ impl<K: ChoiceKind> Choice<K> {
     }
 }
 
-// TODO: フォーカス・無効状態・クリックの扱いは [`Button`](crate::button::Button) と同じ処理を複製している。1 つにまとめたい
 impl<K: ChoiceKind> RenderOnce for Choice<K> {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let focus_handle = self.focus_handle(window, cx);
-        // フォーカス中に無効になった場合は、フォーカスが外れるまでフォーカスを保つ
-        let focusable = self.availability.is_focusable() || focus_handle.is_focused(window);
         let disabled = self.availability.is_disabled();
-        let on_change = self.on_change.filter(|_| !disabled);
         let next = self.state.toggle();
-        self.inner
+        let on_click = self.on_change.map(|on_change| {
+            move |event: &ClickEvent, window: &mut Window, cx: &mut App| {
+                // APG は Enter での操作を、Checkbox パターンでは定義せず、Switch パターンでは任意としている
+                if let ClickEvent::Keyboard(KeyboardClickEvent {
+                    button: KeyboardButton::Enter,
+                    ..
+                }) = event
+                {
+                    return;
+                }
+                on_change(&next, window, cx);
+            }
+        });
+        let inner = self
+            .inner
             .role(K::ROLE)
             .aria_toggled(self.state.into())
-            .when_some(self.group, |this, group| this.group(group))
-            .when(disabled, |this| {
-                let focus_handle = focus_handle.clone();
-                // 押下を親に伝えず、親の on_click を呼ばせない。
-                // 伝播を止めると track_focus によるクリック時のフォーカス移動も呼ばれないため、ここで移す
-                this.on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                    if focusable {
-                        window.focus(&focus_handle, cx);
-                    }
-                    cx.stop_propagation();
-                })
-            })
-            .when(focusable, |this| {
-                this.child(scroll_into_view_on_focus(&focus_handle))
-                    .track_focus(&focus_handle.clone().tab_stop(true))
-            })
-            .when_some(on_change, |this, on_change| {
-                on_click_with_a11y(this, &focus_handle, move |event, window, cx| {
-                    // APG は Enter での操作を、Checkbox パターンでは定義せず、Switch パターンでは任意としている
-                    if let ClickEvent::Keyboard(KeyboardClickEvent {
-                        button: KeyboardButton::Enter,
-                        ..
-                    }) = event
-                    {
-                        return;
-                    }
-                    on_change(&next, window, cx);
-                })
-            })
-            .a11y_info(move |node: &mut accesskit::Node| {
-                if disabled {
-                    node.set_disabled();
-                }
-                if let Some(error) = &self.error {
-                    node.set_invalid(accesskit::Invalid::True);
-                    // AccessKit のアダプタは invalid や error_message を OS に渡さないため、
-                    // メッセージを description に含めて読み上げさせる
-                    let description = match node.description() {
-                        Some(description) => format!("{error} {description}"),
-                        None => error.to_string(),
-                    };
-                    node.set_description(description);
-                }
-            })
+            .when_some(self.group, |this, group| this.group(group));
+        pressable(
+            inner,
+            &focus_handle,
+            true,
+            self.availability,
+            on_click,
+            window,
+        )
+        .a11y_info(move |node: &mut accesskit::Node| {
+            if disabled {
+                node.set_disabled();
+            }
+            if let Some(error) = &self.error {
+                node.set_invalid(accesskit::Invalid::True);
+                // AccessKit のアダプタは invalid や error_message を OS に渡さないため、
+                // メッセージを description に含めて読み上げさせる
+                let description = match node.description() {
+                    Some(description) => format!("{error} {description}"),
+                    None => error.to_string(),
+                };
+                node.set_description(description);
+            }
+        })
     }
 }
 
