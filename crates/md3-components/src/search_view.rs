@@ -14,14 +14,16 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, Bounds, ElementId, FocusHandle, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, Pixels, Refineable, RenderOnce, SharedString, StatefulInteractiveElement,
-    StyleRefinement, Styled, Window, accesskit, canvas, div, prelude::FluentBuilder,
+    AnimationExt, AnyElement, App, Bounds, ElementId, FocusHandle, InteractiveElement, IntoElement,
+    MouseButton, ParentElement, Pixels, Refineable, RenderOnce, SharedString, SpringAnimation,
+    SpringPlayback, StatefulInteractiveElement, StyleRefinement, Styled, Window, accesskit, canvas,
+    div, prelude::FluentBuilder, px,
 };
-use gpui_headless::dialog::Dialog as HeadlessDialog;
+use gpui_headless::dialog::{Dialog as HeadlessDialog, DismissReason};
 use gpui_headless::text_field::TextField as HeadlessTextField;
 use md3_theme::md3_color::ColorRole;
-use md3_theme::md3_tokens::component::search_view as tokens;
+use md3_theme::md3_tokens::component::{search_bar, search_view as tokens};
+use md3_theme::md3_tokens::motion::MotionSchemeKey;
 use md3_theme::md3_tokens::{Dp, supplement::text_field as supplement};
 use md3_theme::{SharedTheme, ThemeExt, dp};
 
@@ -64,6 +66,14 @@ type TrailingBuilder = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
 /// - [`SearchViewVariant::Docked`] は、直前の描画での検索バーの位置から、検索バーと同じ幅で下へ広がる。
 ///   見出しは検索バーと同じ形の入力欄で、高さは子の要素に合わせ、240dp (ウィンドウが低ければ最大の高さ) 以上、
 ///   ウィンドウの高さの 2/3 以下になる。幕は描かないが、ダイアログの外を押すと閉じるよう求める
+///
+/// 開くときは、ダイアログを直前の描画での検索バーの範囲から SlowSpatial のバネで広げる。
+/// [`SearchViewVariant::FullScreen`] は検索バーの範囲と角丸からウィンドウ全体へ広げ、区切り線と子の要素を不透明にしていく。
+/// 見出しは広がる容器の上端に置いたまま描く (Compose は入力欄を検索バーの位置から動かす)。
+/// 広がる途中に容器の外を押しても閉じない。
+/// [`SearchViewVariant::Docked`] は高さの上限を検索バーの高さから広げる。
+/// Compose と異なり、閉じるときは動かさずにすぐ閉じる。最初から開いて描いた場合 (直前の描画が無い場合) と、
+/// [`gpui::App::reduce_motion`] が `true` の間は、開くときも動かさない
 ///
 /// 開いているかどうかと文字列は呼び出し側が持ち、[`SearchView::new`] に毎回渡す。
 /// 次の操作で、[`SearchView::on_expanded_change`] のハンドラに開閉を求める
@@ -341,8 +351,20 @@ impl RenderOnce for SearchView {
 
         let dismiss = request.clone();
         let mut dialog = HeadlessDialog::new((self.id.clone(), "dialog"), self.expanded)
-            .on_dismiss(move |_, window, cx| dismiss(false, window, cx))
+            .on_dismiss({
+                let full_screen = self.variant == SearchViewVariant::FullScreen;
+                move |reason, window, cx| {
+                    // ウィンドウ全体を覆う形では、開く途中に見える幕を押しても閉じない
+                    if !(full_screen && *reason == DismissReason::Scrim) {
+                        dismiss(false, window, cx)
+                    }
+                }
+            })
             .initial_focus(&view_focus);
+        // 検索バーの位置に開いたときの最小と最大の高さ
+        let mut docked_heights = None;
+        // ウィンドウ全体を覆って開いたときの、見出しと、区切り線と子の要素
+        let mut full_screen_body = None;
         if self.expanded && self.variant == SearchViewVariant::Docked {
             let mut header = SearchBar::new(
                 (self.id.clone(), "header"),
@@ -370,6 +392,8 @@ impl RenderOnce for SearchView {
             let measured = bar_bounds.get();
             let bounds = measured.unwrap_or_default();
             let max_height = window.viewport_size().height * DOCKED_MAX_HEIGHT_RATIO;
+            let min_height = dp(DOCKED_MIN_HEIGHT).min(max_height);
+            docked_heights = Some((min_height, max_height));
             // extra large の形は 4 つの角が同じ丸め
             let radius = theme
                 .corner_radii(tokens::DOCKED_CONTAINER_SHAPE, bounds.size)
@@ -382,7 +406,7 @@ impl RenderOnce for SearchView {
                 .left(bounds.origin.x)
                 .top(bounds.origin.y)
                 .w(bounds.size.width)
-                .min_h(dp(DOCKED_MIN_HEIGHT).min(max_height))
+                .min_h(min_height)
                 .max_h(max_height)
                 .flex()
                 .flex_col()
@@ -492,28 +516,78 @@ impl RenderOnce for SearchView {
             dialog = dialog
                 .scrim(div().size_full())
                 .aria_label(self.label)
-                .size_full()
                 .flex()
                 .flex_col()
                 .bg(theme.color(tokens::CONTAINER_COLOR))
-                .text_color(theme.color(ColorRole::OnSurface))
-                .child(header)
-                .child(
-                    div()
-                        .flex_none()
-                        .h(dp(DIVIDER_THICKNESS))
-                        .bg(theme.color(tokens::DIVIDER_COLOR)),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .flex_1()
-                        .min_h_0()
-                        .overflow_hidden()
-                        .children(self.children),
-                );
+                .text_color(theme.color(ColorRole::OnSurface));
+            full_screen_body = Some((
+                header,
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .child(
+                        div()
+                            .flex_none()
+                            .h(dp(DIVIDER_THICKNESS))
+                            .bg(theme.color(tokens::DIVIDER_COLOR)),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_hidden()
+                            .children(self.children),
+                    ),
+            ));
         }
+        // 開くときは、検索バーの範囲から開いた後の範囲へ SlowSpatial のバネで広げる (Compose の SearchBarState の既定)。
+        // 閉じるときはすぐに閉じるため、バネも 0 に確定させる
+        let bar = bar_bounds.get();
+        let bar_radius = bar.map(|bar| {
+            theme
+                .corner_radii(search_bar::CONTAINER_SHAPE, bar.size)
+                .top_left
+        });
+        let viewport = window.viewport_size();
+        let dialog = dialog.with_spring(
+            "expand",
+            SpringAnimation::new(theme.spring(MotionSchemeKey::SlowSpatial))
+                .to(if self.expanded { 1. } else { 0. })
+                .playback(if self.expanded {
+                    SpringPlayback::Running
+                } else {
+                    SpringPlayback::Completed
+                }),
+            move |dialog, progress| {
+                let progress = progress.min(1.);
+                let lerp = |from: Pixels, to: Pixels| from + (to - from) * progress;
+                match (bar.zip(bar_radius), docked_heights, full_screen_body) {
+                    // 検索バーの位置から、最大の高さを検索バーの高さから広げる (Compose の `DockedSearchBarLayoutImpl`)
+                    (Some((bar, _)), Some((min_height, max_height)), _) if progress < 1. => {
+                        let max_height = lerp(bar.size.height, max_height);
+                        dialog.max_h(max_height).min_h(min_height.min(max_height))
+                    }
+                    // 検索バーの範囲と角丸から、ウィンドウ全体へ広げ、区切り線と子の要素を不透明にしていく
+                    // (Compose の `FullScreenSearchBarLayout`)
+                    (Some((bar, radius)), None, Some((header, body))) if progress < 1. => dialog
+                        .absolute()
+                        .left(lerp(bar.origin.x, px(0.)))
+                        .top(lerp(bar.origin.y, px(0.)))
+                        .w(lerp(bar.size.width, viewport.width))
+                        .h(lerp(bar.size.height, viewport.height))
+                        .rounded(radius * (1. - progress))
+                        .overflow_hidden()
+                        .child(header)
+                        .child(body.opacity(progress.max(0.))),
+                    (_, _, Some((header, body))) => dialog.size_full().child(header).child(body),
+                    _ => dialog,
+                }
+            },
+        );
         root.child(dialog)
     }
 }
@@ -600,6 +674,8 @@ mod tests {
         cx.update(crate::init);
         let (view, cx) = cx.add_window_view(|window, cx| {
             cx.init_md3_theme(window);
+            // 開くときの動きは、動きのテストで確かめる
+            cx.set_reduce_motion(true);
             let mut view = SearchViewView {
                 value: SharedString::default(),
                 expanded: false,
@@ -865,6 +941,72 @@ mod tests {
     fn styled_は検索バーを置く箱に適用する(cx: &mut TestAppContext) {
         let (_, cx) = setup(cx, |view| view.grow = true);
         assert_eq!(bar_widths(cx), [760.], "flex_1 で親の残りの幅に広がること");
+    }
+
+    /// バネが止まるまで実時間で待ち、次のフレームを描く。gpui のバネは `Instant::now` で進む
+    fn settle(cx: &mut VisualTestContext) {
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn 全画面に開くときは検索バーの範囲から広げ_子を不透明にしていく(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = setup(cx, |_| ());
+        cx.update(|_, cx| cx.set_reduce_motion(false));
+        cx.simulate_click(point(px(200.), px(128.)), Modifiers::none());
+        // 開いた直後の描画では、容器は検索バー (100, 100, 360, 56) に近く、子はまだ不透明でない
+        let quads = container_quads(cx);
+        assert!(
+            quads
+                .iter()
+                .any(|&(x, y, width, _)| x > 50. && y > 50. && width < 1000.)
+                && !quads.iter().any(|&(_, _, width, _)| width >= 1920.),
+            "{quads:?}"
+        );
+        assert_eq!(content(cx), None, "見出しの下の子は容器に切り取られること");
+        assert!(
+            !quads.iter().any(|&(x, y, width, height)| {
+                (x..x + width).contains(&1000.) && (y..y + height).contains(&800.)
+            }),
+            "押す位置 (1000, 800) は容器の外であること: {quads:?}"
+        );
+        cx.simulate_click(point(px(1000.), px(800.)), Modifiers::none());
+        assert!(
+            state(&view, cx).1,
+            "広がる途中に容器の外を押しても閉じないこと"
+        );
+        settle(cx);
+        assert!(
+            container_quads(cx).contains(&(0., 0., 1920., 1080.)),
+            "{:?}",
+            container_quads(cx)
+        );
+        assert_eq!(content(cx), Some((0., 73., 1920.)));
+    }
+
+    #[gpui::test]
+    fn docked_は開くとき検索バーの高さから広げる(cx: &mut TestAppContext) {
+        let (_, cx) = setup(cx, |view| view.variant = SearchViewVariant::Docked);
+        cx.update(|_, cx| cx.set_reduce_motion(false));
+        cx.simulate_click(point(px(200.), px(128.)), Modifiers::none());
+        // 2 つ目の矩形が開いた容器。開いた直後は検索バーの高さ 56 に近い
+        let quads = container_quads(cx);
+        assert!(
+            quads
+                .iter()
+                .any(|&(x, y, width, height)| (x, y, width) == (100., 100., 360.)
+                    && (56. ..200.).contains(&height)),
+            "{quads:?}"
+        );
+        settle(cx);
+        assert!(
+            container_quads(cx).contains(&(100., 100., 360., 240.)),
+            "{:?}",
+            container_quads(cx)
+        );
     }
 
     #[gpui::test]
