@@ -75,6 +75,7 @@ pub struct Carousel {
     item_count: usize,
     variant: CarouselVariant,
     item_spacing: Pixels,
+    content_padding: (Pixels, Pixels),
     snap: Option<CarouselSnap>,
     item: Option<Rc<ItemFn>>,
     on_click: Option<Rc<ClickFn>>,
@@ -93,6 +94,7 @@ impl Carousel {
             item_count,
             variant,
             item_spacing: px(0.0),
+            content_padding: (px(0.0), px(0.0)),
             snap: None,
             item: None,
             on_click: None,
@@ -105,6 +107,25 @@ impl Carousel {
     /// 項目の間隔。既定は 0
     pub fn item_spacing(mut self, spacing: Pixels) -> Self {
         self.item_spacing = spacing;
+        self
+    }
+
+    /// 最初の項目の前と最後の項目の後ろの余白 (Compose の `contentPadding` の横の値)。既定はどちらも 0
+    ///
+    /// 先頭までスクロールした間は最初の項目を `before` だけ後ろに、末尾までスクロールした間は最後の項目を
+    /// `after` だけ前に置く。途中では、項目はこの余白の範囲にも並ぶ。
+    /// スクロールできない (項目がすべて収まる) 間は先頭までスクロールした配置になり、`after` は空けない。
+    /// 負の値と有限でない値は 0 とみなす。次の側には余白を空けない
+    ///
+    /// - 余白がカルーセルの幅以上の側と、余白に合わせて縮めると最も大きい項目の大きさが残らない側
+    /// - 既定の配置 (どちらの端までもスクロールしていない配置) で、その側の端の最も大きい項目が
+    ///   カルーセルの端で切り取られ、その外側に小さい項目が並ばない側 (Compose と同じ)
+    ///
+    /// 余白の位置は Compose と同じ計算で決める。項目の大きさやスクロールできる量に比べて大きい余白では、
+    /// 端までスクロールしても空く幅が指定した値からずれる、スクロールの途中で項目が重なる・位置が跳ぶことがある (Compose と同じ)。
+    /// 上下の余白は [`Styled`] で付けること
+    pub fn content_padding(mut self, before: Pixels, after: Pixels) -> Self {
+        self.content_padding = (before, after);
         self
     }
 
@@ -187,6 +208,7 @@ impl RenderOnce for Carousel {
         let build = self.item;
         let mut carousel = HeadlessCarousel::new(self.id, count, keylines)
             .item_spacing(self.item_spacing)
+            .content_padding(self.content_padding.0, self.content_padding.1)
             .snap(self.snap.unwrap_or(variant.snap()))
             .item(move |item, container, window, cx| {
                 // extra large の形は 4 つの角が同じ丸め
