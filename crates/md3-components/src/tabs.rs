@@ -1305,6 +1305,49 @@ mod tests {
         }
     }
 
+    /// 幅 400 の親に `deferred` で遅らせて置いた、末尾のタブを選んだスクロールする並び
+    struct DeferredScrollRowView;
+
+    impl Render for DeferredScrollRowView {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            div().w(px(400.)).child(gpui::deferred(
+                TabRow::new("row", Some(9))
+                    .variant(TabRowVariant::Secondary)
+                    .layout(TabRowLayout::Scrollable)
+                    .aria_label("Tabs")
+                    .tabs(
+                        SHORT
+                            .iter()
+                            .enumerate()
+                            .map(|(index, label)| Tab::new(index, index, *label)),
+                    ),
+            ))
+        }
+    }
+
+    #[gpui::test]
+    fn 遅らせて描く並びも最初の描画の次のフレームで選ばれたタブへ寄せる(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| {
+            crate::init(cx);
+            cx.set_reduce_motion(true);
+        });
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            cx.init_md3_theme(window);
+            DeferredScrollRowView
+        });
+        assert_eq!(
+            indicator(cx),
+            [],
+            "最初の描画では表示範囲の外にある末尾のタブのインジケーターが見えないこと"
+        );
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+        // 末尾はスクロールできる範囲 52 * 2 + 900 - 400 = 604 で止まる
+        assert_eq!(indicator(cx), [(52. + 810. - 604., 90.)]);
+    }
+
     /// gpui のバネは実時間で進むため、実時間を待って動き終えさせる
     #[gpui::test]
     fn スクロールする並びは選ばれたタブを動かして中央へ寄せ_寄せ終えた後のスクロールを妨げない(
