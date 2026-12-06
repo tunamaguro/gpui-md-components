@@ -706,6 +706,8 @@ pub(crate) struct Strategy {
     end_steps: Vec<KeylineList>,
     available_space: f32,
     item_spacing: f32,
+    before_padding: f32,
+    after_padding: f32,
     start_shift_distance: f32,
     end_shift_distance: f32,
     start_shift_points: Vec<f32>,
@@ -723,14 +725,16 @@ impl Strategy {
         before_padding: f32,
         after_padding: f32,
     ) -> Self {
-        let start_steps = start_steps(&default, available_space, item_spacing, before_padding);
-        let end_steps = end_steps(&default, available_space, item_spacing, after_padding);
+        let (start_steps, before_applied) =
+            start_steps(&default, available_space, item_spacing, before_padding);
+        let (end_steps, after_applied) =
+            end_steps(&default, available_space, item_spacing, after_padding);
         let start_shift_distance =
             start_steps
                 .first()
                 .zip(start_steps.last())
                 .map_or(0.0, |(first, last)| {
-                    (last.0[0].unadjusted_offset - first.0[0].unadjusted_offset).max(before_padding)
+                    (last.0[0].unadjusted_offset - first.0[0].unadjusted_offset).max(before_applied)
                 });
         let end_shift_distance =
             end_steps
@@ -738,7 +742,7 @@ impl Strategy {
                 .zip(end_steps.last())
                 .map_or(0.0, |(first, last)| {
                     let (first, last) = (first.0[first.0.len() - 1], last.0[last.0.len() - 1]);
-                    (first.unadjusted_offset - last.unadjusted_offset).max(after_padding)
+                    (first.unadjusted_offset - last.unadjusted_offset).max(after_applied)
                 });
         let start_shift_points = shift_points(start_shift_distance, &start_steps, true);
         let end_shift_points = shift_points(end_shift_distance, &end_steps, false);
@@ -748,12 +752,16 @@ impl Strategy {
             min_item_size = min_item_size.min(step.min_size());
             max_item_size = max_item_size.max(step.max_size());
         }
+        // 余白で縮めた段階は負の大きさを持つことがある
+        let min_item_size = min_item_size.max(0.0);
         Self {
             default,
             start_steps,
             end_steps,
             available_space,
             item_spacing,
+            before_padding,
+            after_padding,
             start_shift_distance,
             end_shift_distance,
             start_shift_points,
@@ -763,16 +771,20 @@ impl Strategy {
         }
     }
 
-    /// `default`・`available_space`・`item_spacing` から作った段階か。前後の余白は比べない
+    /// 同じ引数から作った段階か
     pub(crate) fn is_built_from(
         &self,
         default: &KeylineList,
         available_space: f32,
         item_spacing: f32,
+        before_padding: f32,
+        after_padding: f32,
     ) -> bool {
         self.default == *default
             && self.available_space == available_space
             && self.item_spacing == item_spacing
+            && self.before_padding == before_padding
+            && self.after_padding == after_padding
     }
 
     /// キーラインがあり、項目の大きさが 0 でないか
@@ -794,7 +806,7 @@ impl Strategy {
         self.item_spacing
     }
 
-    /// すべての位置でのキーラインの大きさの最小と最大
+    /// すべての位置でのキーラインの大きさの最小と最大。最小は 0 以上
     pub(crate) fn size_range(&self) -> (f32, f32) {
         (self.min_item_size, self.max_item_size)
     }
@@ -877,59 +889,49 @@ fn start_steps(
     main_axis_size: f32,
     item_spacing: f32,
     before_padding: f32,
-) -> Vec<KeylineList> {
+) -> (Vec<KeylineList>, f32) {
     if default.0.is_empty() {
-        return Vec::new();
+        return (Vec::new(), 0.0);
     }
     let mut steps = vec![default.clone()];
-    if default.is_first_focal_item_at_start() {
-        if before_padding != 0.0 {
-            steps.push(shift_for_padding(
-                default,
-                main_axis_size,
-                item_spacing,
-                before_padding,
-                default.first_focal(),
-                default.first_focal_index(),
-            ));
-        }
-        return steps;
-    }
-    let start = default.first_non_anchor_index();
-    let end = default.first_focal_index();
-    if end <= start && default.first_focal().cutoff > 0.0 {
-        steps.push(move_keyline(default, 0, 0, main_axis_size, item_spacing));
-        return steps;
-    }
-    for i in 0..end.saturating_sub(start) {
-        let prev = steps.last().expect("steps start with the default keylines");
-        let original = start + i;
-        let dst = if original > 0 {
-            prev.first_index_after_focal_range_with_size(default.0[original - 1].size) - 1
+    let at_edge = default.is_first_focal_item_at_start();
+    if !at_edge {
+        let start = default.first_non_anchor_index();
+        let end = default.first_focal_index();
+        if end <= start && default.first_focal().cutoff > 0.0 {
+            // Compose と同じく、端の項目が切り欠かれて並ぶ配置では余白を空けないが、
+            // 切り欠きを戻す段階へ動かす距離には余白を使う
+            steps.push(move_keyline(default, 0, 0, main_axis_size, item_spacing));
+            return (steps, before_padding);
         } else {
-            default.0.len() - 1
-        };
-        let next = move_keyline(
-            prev,
-            default.first_non_anchor_index(),
-            dst,
-            main_axis_size,
-            item_spacing,
-        );
-        steps.push(next);
+            for i in 0..end.saturating_sub(start) {
+                let prev = steps.last().expect("steps start with the default keylines");
+                let original = start + i;
+                let dst = if original > 0 {
+                    prev.first_index_after_focal_range_with_size(default.0[original - 1].size) - 1
+                } else {
+                    default.0.len() - 1
+                };
+                let next = move_keyline(
+                    prev,
+                    default.first_non_anchor_index(),
+                    dst,
+                    main_axis_size,
+                    item_spacing,
+                );
+                steps.push(next);
+            }
+        }
     }
-    if before_padding != 0.0 {
-        let last = steps.pop().expect("steps start with the default keylines");
-        steps.push(shift_for_padding(
-            &last,
-            main_axis_size,
-            item_spacing,
-            before_padding,
-            last.first_focal(),
-            last.first_focal_index(),
-        ));
-    }
-    steps
+    let applied = apply_padding(
+        &mut steps,
+        main_axis_size,
+        item_spacing,
+        before_padding,
+        true,
+        at_edge,
+    );
+    (steps, applied)
 }
 
 fn end_steps(
@@ -937,72 +939,75 @@ fn end_steps(
     main_axis_size: f32,
     item_spacing: f32,
     after_padding: f32,
-) -> Vec<KeylineList> {
+) -> (Vec<KeylineList>, f32) {
     if default.0.is_empty() {
-        return Vec::new();
+        return (Vec::new(), 0.0);
     }
     let mut steps = vec![default.clone()];
-    if default.is_last_focal_item_at_end(main_axis_size) {
-        if after_padding != 0.0 {
-            steps.push(shift_for_padding(
-                default,
-                main_axis_size,
-                item_spacing,
-                -after_padding,
-                default.last_focal(),
-                default.last_focal_index(),
-            ));
-        }
-        return steps;
-    }
-    let start = default.last_focal_index();
-    let end = default.last_non_anchor_index();
-    if end <= start && default.last_focal().cutoff > 0.0 {
-        steps.push(move_keyline(default, 0, 0, main_axis_size, item_spacing));
-        return steps;
-    }
-    for i in 0..end.saturating_sub(start) {
-        let prev = steps.last().expect("steps start with the default keylines");
-        let original = end - i;
-        let dst = if original < default.0.len() - 1 {
-            prev.last_index_before_focal_range_with_size(default.0[original + 1].size) + 1
+    let at_edge = default.is_last_focal_item_at_end(main_axis_size);
+    if !at_edge {
+        let start = default.last_focal_index();
+        let end = default.last_non_anchor_index();
+        if end <= start && default.last_focal().cutoff > 0.0 {
+            // Compose と同じく、端の項目が切り欠かれて並ぶ配置では余白を空けないが、
+            // 切り欠きを戻す段階へ動かす距離には余白を使う
+            steps.push(move_keyline(default, 0, 0, main_axis_size, item_spacing));
+            return (steps, after_padding);
         } else {
-            0
-        };
-        let next = move_keyline(
-            prev,
-            default.last_non_anchor_index(),
-            dst,
-            main_axis_size,
-            item_spacing,
-        );
-        steps.push(next);
+            for i in 0..end.saturating_sub(start) {
+                let prev = steps.last().expect("steps start with the default keylines");
+                let original = end - i;
+                let dst = if original < default.0.len() - 1 {
+                    prev.last_index_before_focal_range_with_size(default.0[original + 1].size) + 1
+                } else {
+                    0
+                };
+                let next = move_keyline(
+                    prev,
+                    default.last_non_anchor_index(),
+                    dst,
+                    main_axis_size,
+                    item_spacing,
+                );
+                steps.push(next);
+            }
+        }
     }
-    if after_padding != 0.0 {
-        let last = steps.pop().expect("steps start with the default keylines");
-        steps.push(shift_for_padding(
-            &last,
-            main_axis_size,
-            item_spacing,
-            -after_padding,
-            last.last_focal(),
-            last.last_focal_index(),
-        ));
-    }
-    steps
+    let applied = apply_padding(
+        &mut steps,
+        main_axis_size,
+        item_spacing,
+        after_padding,
+        false,
+        at_edge,
+    );
+    (steps, applied)
 }
 
-fn shift_for_padding(
-    from: &KeylineList,
+/// 端までスクロールした段階 (`steps` の最後) を余白の分だけずらし、空けた余白を返す
+///
+/// `at_edge` (既定のキーラインで焦点の項目が端に揃う) なら、ずらした段階を足し、そうでなければ最後の段階を置き換える。
+/// 縮めた焦点の項目の大きさが残らないか、余白が幅以上の場合は、ずらさずに 0 を返す
+fn apply_padding(
+    steps: &mut Vec<KeylineList>,
     main_axis_size: f32,
     item_spacing: f32,
     padding: f32,
-    pivot: Keyline,
-    pivot_index: usize,
-) -> KeylineList {
-    let non_anchor = from.0.iter().filter(|k| !k.is_anchor).count() as f32;
-    let reduction = padding / non_anchor;
-    let sizes: Vec<(f32, bool)> = from
+    start: bool,
+    at_edge: bool,
+) -> f32 {
+    if padding == 0.0 {
+        return 0.0;
+    }
+    let last = steps.last().expect("steps start with the default keylines");
+    let (padding_shift, pivot, pivot_index) = if start {
+        (padding, last.first_focal(), last.first_focal_index())
+    } else {
+        (-padding, last.last_focal(), last.last_focal_index())
+    };
+    let non_anchor = last.0.iter().filter(|k| !k.is_anchor).count() as f32;
+    let reduction = padding_shift / non_anchor;
+    let sizes: Vec<(f32, bool)> = last
         .0
         .iter()
         .map(|k| (k.size - reduction.abs(), k.is_anchor))
@@ -1011,20 +1016,32 @@ fn shift_for_padding(
         main_axis_size,
         item_spacing,
         pivot_index,
-        pivot.offset - reduction / 2.0 + padding,
+        pivot.offset - reduction / 2.0 + padding_shift,
         &sizes,
     );
-    KeylineList(
+    // 縮めた焦点の項目の大きさが残らないか、余白が幅を使い切るなら、余白を空けない
+    if shifted.0.is_empty() || padding >= main_axis_size {
+        return 0.0;
+    }
+    let shifted = KeylineList(
         shifted
             .0
             .into_iter()
-            .zip(&from.0)
+            .zip(&last.0)
             .map(|(k, original)| Keyline {
                 unadjusted_offset: original.unadjusted_offset,
                 ..k
             })
             .collect(),
-    )
+    );
+    if at_edge {
+        steps.push(shifted);
+    } else {
+        *steps
+            .last_mut()
+            .expect("steps start with the default keylines") = shifted;
+    }
+    padding
 }
 
 fn move_keyline(
@@ -1087,14 +1104,51 @@ mod tests {
     }
 
     #[test]
-    fn 段階はキーライン_幅_間隔が同じときだけ同じ入力から作ったとみなす() {
+    fn 段階はキーライン_幅_間隔_余白が同じときだけ同じ入力から作ったとみなす() {
         let keylines = multi_browse(360.0, 186.0, 8.0, 10, 40.0, 56.0);
         let strategy = Strategy::new(keylines.clone(), 360.0, 8.0, 0.0, 0.0);
-        assert!(strategy.is_built_from(&keylines, 360.0, 8.0));
-        assert!(!strategy.is_built_from(&keylines, 361.0, 8.0));
-        assert!(!strategy.is_built_from(&keylines, 360.0, 4.0));
+        assert!(strategy.is_built_from(&keylines, 360.0, 8.0, 0.0, 0.0));
+        assert!(!strategy.is_built_from(&keylines, 361.0, 8.0, 0.0, 0.0));
+        assert!(!strategy.is_built_from(&keylines, 360.0, 4.0, 0.0, 0.0));
+        assert!(!strategy.is_built_from(&keylines, 360.0, 8.0, 16.0, 0.0));
+        assert!(!strategy.is_built_from(&keylines, 360.0, 8.0, 0.0, 16.0));
         let other = multi_browse(360.0, 150.0, 8.0, 10, 40.0, 56.0);
-        assert!(!strategy.is_built_from(&other, 360.0, 8.0));
+        assert!(!strategy.is_built_from(&other, 360.0, 8.0, 0.0, 0.0));
+    }
+
+    #[test]
+    fn 端の項目が切り欠かれる側でも余白を段階へ動かす距離に使う() {
+        let list = uncontained(350.0, 180.0, 0.0);
+        let without = Strategy::new(list.clone(), 350.0, 0.0, 0.0, 0.0);
+        let with = Strategy::new(list, 350.0, 0.0, 0.0, 24.0);
+        assert_eq!(
+            with.end_shift_distance,
+            without.end_shift_distance.max(24.0)
+        );
+        assert_eq!(with.end_steps, without.end_steps);
+    }
+
+    #[test]
+    fn 縮めた焦点の項目がわずかにはみ出しても余白を空ける() {
+        let list = uncontained(345.0, 340.0, 0.0);
+        let strategy = Strategy::new(list.clone(), 345.0, 0.0, 16.0, 16.0);
+        let first = strategy
+            .keylines_for_scroll_offset(0.0, 100.0)
+            .first_focal();
+        assert!(
+            (first.offset - first.size / 2.0 - 16.0).abs() < 0.01,
+            "{first:?}"
+        );
+    }
+
+    #[test]
+    fn 縮めた焦点の項目が残らないか余白が幅を使い切るなら余白を空けない() {
+        let list = hero(360.0, None, 0.0, 2, true, 40.0, 56.0);
+        let strategy = Strategy::new(list.clone(), 360.0, 0.0, 360.0, 0.0);
+        assert_eq!(strategy.keylines_for_scroll_offset(0.0, 100.0), list);
+        let hero = hero(24.0, None, 0.0, 1, true, 40.0, 56.0);
+        let strategy = Strategy::new(hero.clone(), 24.0, 0.0, 24.0, 0.0);
+        assert_eq!(strategy.keylines_for_scroll_offset(0.0, 0.0), hero);
     }
 
     #[test]

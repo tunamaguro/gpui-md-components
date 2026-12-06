@@ -193,6 +193,7 @@ pub struct Carousel {
     inner: Stateful<Div>,
     item_count: usize,
     item_spacing: Pixels,
+    content_padding: (Pixels, Pixels),
     keylines: Rc<KeylinesFn>,
     snap: CarouselSnap,
     item: Option<Rc<ItemFn>>,
@@ -216,6 +217,7 @@ impl Carousel {
             inner: div().id(id),
             item_count,
             item_spacing: px(0.0),
+            content_padding: (px(0.0), px(0.0)),
             keylines: Rc::new(keylines),
             snap: CarouselSnap::default(),
             item: None,
@@ -226,6 +228,31 @@ impl Carousel {
     /// 項目の間隔。既定は 0
     pub fn item_spacing(mut self, spacing: Pixels) -> Self {
         self.item_spacing = spacing;
+        self
+    }
+
+    /// 最初の項目の前と最後の項目の後ろの余白 (Compose の `contentPadding` の横の値)。既定はどちらも 0
+    ///
+    /// 先頭までスクロールした間は最初の項目を `before` だけ後ろに、末尾までスクロールした間は最後の項目を
+    /// `after` だけ前に置く。途中では、項目はこの余白の範囲にも並ぶ。
+    /// スクロールできない (項目がすべて収まる) 間は先頭までスクロールした配置になり、`after` は空けない。
+    /// 負の値と有限でない値は 0 とみなす。次の側には余白を空けない
+    ///
+    /// - 余白がカルーセルの幅以上の側と、余白に合わせて縮めると最も大きい項目の大きさが残らない側
+    /// - 既定の配置 (どちらの端までもスクロールしていない配置) で、その側の端の最も大きい項目が
+    ///   カルーセルの端で切り取られ、その外側に小さい項目が並ばない側 (Compose と同じ)
+    ///
+    /// 余白の位置は Compose と同じ計算で決める。項目の大きさやスクロールできる量に比べて大きい余白では、
+    /// 端までスクロールしても空く幅が指定した値からずれる、スクロールの途中で項目が重なる・位置が跳ぶことがある (Compose と同じ)
+    pub fn content_padding(mut self, before: Pixels, after: Pixels) -> Self {
+        let valid = |padding: Pixels| {
+            if f32::from(padding).is_finite() {
+                padding.max(px(0.))
+            } else {
+                px(0.)
+            }
+        };
+        self.content_padding = (valid(before), valid(after));
         self
     }
 
@@ -388,6 +415,7 @@ impl RenderOnce for Carousel {
             offset: target,
             item_count: self.item_count,
             item_spacing: self.item_spacing,
+            content_padding: self.content_padding,
             keylines: self.keylines,
             item: self.item,
             on_click: self.on_click,
@@ -425,6 +453,7 @@ struct Track {
     offset: f32,
     item_count: usize,
     item_spacing: Pixels,
+    content_padding: (Pixels, Pixels),
     keylines: Rc<KeylinesFn>,
     item: Option<Rc<ItemFn>>,
     on_click: Option<Rc<ClickFn>>,
@@ -478,14 +507,18 @@ impl Element for Track {
         let width = f32::from(bounds.size.width);
         let spacing = f32::from(self.item_spacing);
         let keylines = (self.keylines)(width, spacing);
-        // 段階を作るのは重いため、キーライン・幅・間隔が前の描画と同じなら前の段階を使う。前後の余白は常に 0
+        let (before, after) = (
+            f32::from(self.content_padding.0),
+            f32::from(self.content_padding.1),
+        );
+        // 段階を作るのは重いため、キーライン・幅・間隔・余白が前の描画と同じなら前の段階を使う
         let strategy = self.state.update(cx, |state, _| {
             state
                 .layout
                 .as_ref()
                 .map(|layout| layout.strategy.clone())
-                .filter(|strategy| strategy.is_built_from(&keylines, width, spacing))
-                .unwrap_or_else(|| Rc::new(Strategy::new(keylines, width, spacing, 0.0, 0.0)))
+                .filter(|strategy| strategy.is_built_from(&keylines, width, spacing, before, after))
+                .unwrap_or_else(|| Rc::new(Strategy::new(keylines, width, spacing, before, after)))
         });
         if !strategy.is_valid() || self.item_count == 0 {
             self.state.update(cx, |state, _| state.layout = None);
@@ -530,10 +563,13 @@ impl Element for Track {
                 let before = keylines.keyline_before(unadjusted);
                 let after = keylines.keyline_after(unadjusted);
                 let (item_width, center) = if before == after {
-                    (
-                        before.size,
-                        before.offset + (unadjusted - before.unadjusted_offset) / before.size,
-                    )
+                    // 大きさが 0 以下のキーラインに重ねる項目は見えないため、そのキーラインの位置に置く
+                    let outside = if before.size > 0.0 {
+                        (unadjusted - before.unadjusted_offset) / before.size
+                    } else {
+                        0.0
+                    };
+                    (before.size, before.offset + outside)
                 } else {
                     let progress = (unadjusted - before.unadjusted_offset)
                         / (after.unadjusted_offset - before.unadjusted_offset);
@@ -542,6 +578,9 @@ impl Element for Track {
                         before.offset + (after.offset - before.offset) * progress,
                     )
                 };
+                // 余白で縮めたキーラインは負の大きさを持つことがある。Compose は大きさを切り抜きにだけ使うが、
+                // ここでは項目のレイアウトの寸法に使うため、補間した後に 0 で止める
+                let item_width = item_width.max(0.0);
                 let info = CarouselItem {
                     index,
                     size: size(px(item_width), bounds.size.height),
@@ -653,7 +692,12 @@ mod tests {
     struct CarouselView {
         count: usize,
         width: f32,
+        spacing: f32,
+        /// 大きさ `Some(size)` の項目を同じ大きさで並べる (Uncontained)。`None` なら大中小を並べる
+        uncontained: Option<f32>,
         snap: CarouselSnap,
+        /// 最初の項目の前と最後の項目の後ろの余白
+        padding: (f32, f32),
         before: FocusHandle,
         /// 描いた項目の状態と位置
         items: Rc<RefCell<DrawnItems>>,
@@ -669,28 +713,32 @@ mod tests {
             items.borrow_mut().clear();
             let clicks = self.clicks.clone();
             let count = self.count;
-            let carousel = Carousel::new("carousel", count, move |width, spacing| {
-                keylines::multi_browse(width, 186.0, spacing, count, 40.0, 56.0)
-            })
-            .item_spacing(px(8.))
-            .snap(self.snap)
-            .item(move |info, item, _, _| {
-                let items = items.clone();
-                item.child(
-                    canvas(
-                        move |bounds, _, _| {
-                            items.borrow_mut().insert(info.index, (info, bounds));
-                        },
-                        |_, _, _, _| {},
+            let uncontained = self.uncontained;
+            let carousel =
+                Carousel::new("carousel", count, move |width, spacing| match uncontained {
+                    Some(size) => keylines::uncontained(width, size, spacing),
+                    None => keylines::multi_browse(width, 186.0, spacing, count, 40.0, 56.0),
+                })
+                .item_spacing(px(self.spacing))
+                .content_padding(px(self.padding.0), px(self.padding.1))
+                .snap(self.snap)
+                .item(move |info, item, _, _| {
+                    let items = items.clone();
+                    item.child(
+                        canvas(
+                            move |bounds, _, _| {
+                                items.borrow_mut().insert(info.index, (info, bounds));
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .size_full(),
                     )
-                    .size_full(),
-                )
-            })
-            .on_click(move |index, _, _| clicks.borrow_mut().push(*index))
-            .w(px(self.width))
-            .h(px(200.))
-            .render(window, cx)
-            .into_element();
+                })
+                .on_click(move |index, _, _| clicks.borrow_mut().push(*index))
+                .w(px(self.width))
+                .h(px(200.))
+                .render(window, cx)
+                .into_element();
             // テスト用ウィンドウは支援技術を有効にできず a11y ツリーを組み立てないため、
             // 描画する要素から直接ノードを書き出す
             let mut node = accesskit::Node::new(carousel.a11y_role().expect("role を持つこと"));
@@ -715,7 +763,10 @@ mod tests {
             let mut view = CarouselView {
                 count: 10,
                 width: 360.,
+                spacing: 8.,
+                uncontained: None,
                 snap: CarouselSnap::Nearest,
+                padding: (0., 0.),
                 before: cx.focus_handle().tab_stop(true),
                 items: Rc::default(),
                 clicks: Rc::default(),
@@ -974,6 +1025,102 @@ mod tests {
     }
 
     #[gpui::test]
+    fn 前後の余白は先頭と末尾までスクロールした間に最初と最後の項目の外側に空ける(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = setup(cx, |view| view.padding = (16., 24.));
+        assert_eq!(left(&view, cx, 0), 16.);
+        cx.simulate_keystrokes("tab tab end");
+        let right = left(&view, cx, 9) + width(&view, cx, 9);
+        assert!((right - (360. - 24.)).abs() < 0.01, "{right}");
+    }
+
+    #[gpui::test]
+    fn 端の項目が切り欠かれて並ぶ配置では末尾の余白を空けない(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = setup(cx, |view| {
+            view.count = 3;
+            view.width = 350.;
+            view.spacing = 0.;
+            view.uncontained = Some(180.);
+            view.snap = CarouselSnap::None;
+            view.padding = (0., 24.);
+        });
+        // 既定の配置では 2 つ目の項目が右端で切り取られるため、末尾までスクロールしても余白を空けず、
+        // 最後の項目は 180 の大きさのまま右端に揃う
+        scroll(cx, -10000.);
+        cx.run_until_parked();
+        assert_eq!((left(&view, cx, 2), width(&view, cx, 2)), (170., 180.));
+    }
+
+    #[gpui::test]
+    fn 空けられない余白は反対側の配置に影響しない(cx: &mut TestAppContext) {
+        let lefts = |cx: &mut TestAppContext, after: f32| {
+            let (view, cx) = setup(cx, |view| {
+                view.snap = CarouselSnap::None;
+                view.padding = (24., after);
+            });
+            // 末尾の 100 手前までスクロールする
+            scroll(cx, -10000.);
+            scroll(cx, 100.);
+            cx.run_until_parked();
+            (0..10)
+                .map(|index| (left(&view, cx, index), width(&view, cx, index)))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(lefts(cx, 600.), lefts(cx, 0.));
+    }
+
+    #[gpui::test]
+    fn 余白で縮めた途中の配置でも項目の大きさは負にならず重ならない(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = setup(cx, |view| {
+            view.spacing = 0.;
+            view.uncontained = Some(180.);
+            view.snap = CarouselSnap::None;
+            view.padding = (80., 0.);
+        });
+        scroll(cx, -24.);
+        cx.run_until_parked();
+        for index in 0..10 {
+            let info = item(&view, cx, index).0;
+            let (size, min) = (f32::from(info.size.width), f32::from(info.min_size));
+            assert!(size >= 0. && min >= 0., "{index}: {size} {min}");
+        }
+        for index in 0..9 {
+            let (left_edge, size) = (left(&view, cx, index), width(&view, cx, index));
+            let next = left(&view, cx, index + 1);
+            // 配置は画素に揃えるため、1 未満のずれは許す
+            assert!(
+                left_edge + size <= next + 1.,
+                "{index}: {} > {next}",
+                left_edge + size
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn 余白で大きさが_0_になる項目も有限の位置に置く(cx: &mut TestAppContext) {
+        let (view, cx) = setup(cx, |view| {
+            view.spacing = 0.;
+            view.uncontained = Some(180.);
+            view.padding = (20., 20.);
+        });
+        for at_end in [false, true] {
+            if at_end {
+                cx.simulate_keystrokes("tab tab end");
+            }
+            let drawn = view.read_with(cx, |view, _| view.items.borrow().clone());
+            for (index, (_, bounds)) in drawn {
+                let left = f32::from(bounds.left());
+                assert!(left.is_finite(), "{at_end} {index}: {left}");
+            }
+        }
+    }
+
+    #[gpui::test]
     fn 広さが変わっても止めた項目の位置を保つ(cx: &mut TestAppContext) {
         let (view, cx) = setup(cx, |_| {});
         cx.simulate_keystrokes("tab tab right right");
@@ -1061,6 +1208,7 @@ mod tests {
                 offset: 0.0,
                 item_count: 10,
                 item_spacing: px(8.),
+                content_padding: (px(0.), px(0.)),
                 keylines: Rc::new(|_, _| KeylineList::default()),
                 item: None,
                 on_click,
