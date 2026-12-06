@@ -120,3 +120,4 @@ time-picker = []
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
+gpui-headless = { workspace = true, features = ["test-support"] }

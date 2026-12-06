@@ -186,6 +186,7 @@ pub struct TextField {
     selection_color: Option<Hsla>,
     caret_color: Option<Hsla>,
     caret_blink: bool,
+    value_revision: u64,
 }
 
 impl TextField {
@@ -213,7 +214,20 @@ impl TextField {
             selection_color: None,
             caret_color: None,
             caret_blink: true,
+            value_revision: 0,
         }
+    }
+
+    /// 呼び出し側が文字列を、編集を受け入れた結果ではなく外から置き換えたことを、前の描画と違う `revision` で伝える。既定は 0
+    ///
+    /// 前の描画と違う `revision` を渡すと、[`TextField::new`] の `value` が部品の持つ文字列と同じでも、
+    /// 外から置き換えたものとして部品の側の IME の変換を終える。その後に IME が変換を取り消しても、変換を始める前の文字列に戻さない。
+    /// IME の側で変換が終わるかはプラットフォームと IME による。終わらずに後から確定が届いた場合は、通常の入力として扱う。
+    /// 文字列とカーソルは、`revision` を変えない場合と同じく `value` に従う。
+    /// 置き換えるたびに、前の描画と違う値を渡すこと
+    pub fn value_revision(mut self, revision: u64) -> Self {
+        self.value_revision = revision;
+        self
     }
 
     /// 文字列を編集する操作をされたときに `handler` を呼ぶ。複数回呼んだ場合は最後に渡した `handler` だけを呼ぶ
@@ -247,6 +261,8 @@ impl TextField {
     /// 変換中の編集を受け入れなかった場合は変換を終える。変換中にフォーカスが外れた場合は、
     /// フォーカスが無い状態で描いたときに、そのときの文字列のまま変換を終える。
     /// 受け入れなかった編集で文字列が戻る場合は、選択も編集する前に戻す。
+    /// [`TextField::value_revision`] で変換を終えた後に IME から届く確定の文字列は、通常の入力として、IME が指定した範囲か、指定が無ければ選択している範囲に入れて渡す。
+    /// その後に届く空の変換中の文字列と変換の終わりの通知では、ハンドラを呼ばない。
     /// [`TextField::on_change`] と両方を呼んだ場合は、後に呼んだ方のハンドラだけを呼ぶ
     pub fn on_edit(mut self, handler: impl Fn(&TextEdit, &mut Window, &mut App) + 'static) -> Self {
         self.on_change = Some(Rc::new(handler));
@@ -394,12 +410,13 @@ impl RenderOnce for TextField {
             on_change: None,
             before_edit: None,
             composition: None,
+            value_revision: self.value_revision,
             layout: None,
             scroll: px(0.),
             selecting: false,
         });
         let focused = focus_handle.is_focused(window);
-        let (synced, model) = state.update(cx, |state, _| {
+        let (replaced, model) = state.update(cx, |state, _| {
             state.focus_handle = focus_handle.clone();
             state.on_change = on_change.clone();
             if disabled {
@@ -411,8 +428,10 @@ impl RenderOnce for TextField {
                 .as_ref()
                 .map(|_| (state.model.text.clone(), state.model.cursor()));
             let synced = state.model.sync(&self.value);
+            let revised = state.value_revision != self.value_revision;
+            state.value_revision = self.value_revision;
             // IME が変換を終えずにフォーカスが外れた場合も、戻ったときの入力で変換中だった範囲を置き換えないよう変換を終える
-            if synced || !focused {
+            if synced || revised || !focused {
                 state.model.marked = None;
                 state.composition = None;
             }
@@ -431,9 +450,10 @@ impl RenderOnce for TextField {
                 let end = state.model.text.len();
                 state.model.select(end, end);
             }
-            (synced, state.model.clone())
+            (synced || revised, state.model.clone())
         });
-        if synced {
+        // 文字列を置き換えたことを IME に伝える
+        if replaced {
             window.notify_text_input_changed(&focus_handle);
         }
         let caret_visible = {
@@ -1118,6 +1138,8 @@ struct EditState {
     before_edit: Option<EditModel>,
     /// IME の変換中に保つ状態。変換中でなければ `None`
     composition: Option<Composition>,
+    /// 最後の描画で渡された [`TextField::value_revision`]
+    value_revision: u64,
     /// 最後に描いた文字列の形と、その左上の位置と行の高さ
     layout: Option<(ShapedLine, Point<Pixels>, Pixels)>,
     /// 文字列を左にずらして描く量
@@ -1605,6 +1627,12 @@ impl Element for TextLine {
         cx: &mut App,
     ) {
         let focus_handle = self.state.read(cx).focus_handle.clone();
+        #[cfg(any(test, feature = "test-support"))]
+        if focus_handle.is_focused(window) {
+            cx.default_global::<test_support::Focused>()
+                .0
+                .insert(window.window_handle().window_id(), self.state.downgrade());
+        }
         window.handle_input(
             &focus_handle,
             ElementInputHandler::new(bounds, self.state.clone()),
@@ -1658,6 +1686,55 @@ impl Element for TextLine {
                 state.update(cx, |state, _| state.selecting = false);
             }
         });
+    }
+}
+
+/// テストから IME の入力を送る手段
+///
+/// gpui のテスト用のウィンドウは IME の入力を送る手段を公開していないため、
+/// 部品を組み合わせた側のテストから IME の変換を再現するときに使う
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support {
+    use std::collections::HashMap;
+
+    use gpui::{App, EntityInputHandler, Global, WeakEntity, Window, WindowId};
+
+    use super::EditState;
+
+    /// ウィンドウごとに、最後に描いたときにフォーカスがあった [`TextField`](super::TextField) の状態
+    #[derive(Default)]
+    pub(super) struct Focused(pub(super) HashMap<WindowId, WeakEntity<EditState>>);
+
+    impl Global for Focused {}
+
+    /// `window` でフォーカスのある [`TextField`](super::TextField) で、変換中の文字列を `text` にする。
+    /// 変換中でなければ選択を `text` に置き換えて変換を始め、空の `text` は変換を取り消す。
+    /// IME の入力と同じく、編集できない欄では何もしない
+    ///
+    /// # Panics
+    ///
+    /// フォーカスのある [`TextField`](super::TextField) を描いた後でない場合
+    pub fn replace_and_mark_text(text: &str, window: &mut Window, cx: &mut App) {
+        focused(window, cx).update(cx, |state, cx| {
+            state.replace_and_mark_text_in_range(None, text, None, window, cx);
+        });
+    }
+
+    /// `window` でフォーカスのある [`TextField`](super::TextField) で、変換中の文字列を確定する
+    ///
+    /// # Panics
+    ///
+    /// フォーカスのある [`TextField`](super::TextField) を描いた後でない場合
+    pub fn unmark_text(window: &mut Window, cx: &mut App) {
+        focused(window, cx).update(cx, |state, cx| state.unmark_text(window, cx));
+    }
+
+    fn focused(window: &Window, cx: &App) -> gpui::Entity<EditState> {
+        cx.try_global::<Focused>()
+            .and_then(|focused| focused.0.get(&window.window_handle().window_id()))
+            .and_then(WeakEntity::upgrade)
+            .filter(|state| state.read(cx).focus_handle.is_focused(window))
+            .expect("focused TextField has not been painted")
     }
 }
 
@@ -1808,6 +1885,7 @@ mod tests {
         has_popup: Option<accesskit::HasPopup>,
         error: Option<SharedString>,
         caret_blink: bool,
+        value_revision: u64,
     }
 
     impl Render for FieldView {
@@ -1846,6 +1924,7 @@ mod tests {
                 .has_popup(self.has_popup)
                 .caret_color(CARET_COLOR())
                 .caret_blink(self.caret_blink)
+                .value_revision(self.value_revision)
                 .selection_color(SELECTION_COLOR())
                 .track_focus(&self.focus)
                 .aria_label("Name")
@@ -1915,6 +1994,7 @@ mod tests {
             has_popup: None,
             error: None,
             caret_blink: true,
+            value_revision: 0,
         })
     }
 
@@ -2337,6 +2417,89 @@ mod tests {
                 ("0923".into(), 4..4, "火".into(), false),
             ]
         );
+    }
+
+    #[gpui::test]
+    fn 変換中に外から同じ文字列に置き換えたことを伝えると_取り消しても置き換えた文字列を保つ(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = setup(cx, "09");
+        focus(cx);
+        if cfg!(target_os = "macos") {
+            cx.simulate_keystrokes("cmd-a");
+        } else {
+            cx.simulate_keystrokes("ctrl-a");
+        }
+        let state = view
+            .read_with(cx, |view, _| view.edit_state.clone())
+            .expect("描画済みであること");
+        state.update_in(cx, |state, window, cx| {
+            state.replace_and_mark_text_in_range(None, "12", None, window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(value(&view, cx), "12", "変換中の文字列を受け入れること");
+        // 変換中の文字列と同じ文字列を、外から置き換えた値として渡す
+        update(&view, cx, |view| view.value_revision += 1);
+        state.update_in(cx, |state, window, cx| {
+            state.replace_and_mark_text_in_range(None, "", None, window, cx);
+            state.unmark_text(window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(value(&view, cx), "12", "変換を始める前の 09 に戻さないこと");
+        assert_eq!(
+            *view.read_with(cx, |view, _| view.changes.clone()).borrow(),
+            ["12"],
+            "取り消しの編集を求めないこと"
+        );
+    }
+
+    #[gpui::test]
+    fn 外から置き換えたことを伝えた後の確定は_指定された範囲か選択している範囲に入れる(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = setup(cx, "09");
+        let edits = Rc::new(RefCell::new(Vec::new()));
+        update(&view, cx, |view| view.edits = Some(edits.clone()));
+        focus(cx);
+        let state = view
+            .read_with(cx, |view, _| view.edit_state.clone())
+            .expect("描画済みであること");
+        let last_edit = |edits: &Rc<RefCell<Vec<TextEdit>>>| {
+            let edits = edits.borrow();
+            let edit = edits.last().expect("編集を渡すこと");
+            (
+                edit.old_text.to_string(),
+                edit.range.clone(),
+                edit.inserted.to_string(),
+                edit.composing,
+            )
+        };
+        // 末尾で 1 を変換中に、同じ文字列を外から置き換えた値として渡す。確定は変換中の範囲を置き換える編集にならない
+        state.update_in(cx, |state, window, cx| {
+            state.replace_and_mark_text_in_range(None, "1", None, window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(value(&view, cx), "091");
+        update(&view, cx, |view| view.value_revision += 1);
+        // IME が範囲を指定した確定は、その範囲を置き換える
+        state.update_in(cx, |state, window, cx| {
+            state.replace_text_in_range(Some(0..1), "1", window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(last_edit(&edits), ("091".into(), 0..1, "1".into(), false));
+        // 確定した範囲の後ろで変換中に置き換えた値として渡すと、範囲を指定しない確定は選択している範囲
+        // (変換中だった文字列の後ろのカーソル) に入れる
+        state.update_in(cx, |state, window, cx| {
+            state.replace_and_mark_text_in_range(None, "2", None, window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(value(&view, cx), "1291");
+        update(&view, cx, |view| view.value_revision += 1);
+        state.update_in(cx, |state, window, cx| {
+            state.replace_text_in_range(None, "2", window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(last_edit(&edits), ("1291".into(), 2..2, "2".into(), false));
     }
 
     #[gpui::test]
@@ -2990,6 +3153,7 @@ mod tests {
                 on_change: None,
                 before_edit: None,
                 composition: None,
+                value_revision: 0,
                 layout: Some((shape("aaa", window), point(px(0.), px(0.)), px(20.))),
                 scroll: px(0.),
                 selecting: false,
