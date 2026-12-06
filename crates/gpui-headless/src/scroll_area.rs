@@ -2,14 +2,17 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::time::Duration;
 
 use gpui::{
     AnyElement, App, Bounds, DispatchPhase, Div, ElementId, FocusHandle, Global, HitboxBehavior,
     InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels, RenderOnce, ScrollEvent,
-    ScrollHandle, SharedString, StatefulInteractiveElement, StyleRefinement, Styled,
+    ScrollHandle, SharedString, StatefulInteractiveElement, StyleRefinement, Styled, Task,
     WeakFocusHandle, Window, accesskit, canvas, div, point, prelude::FluentBuilder, px,
 };
 
+/// [`ScrollArea::on_scroll_end`] で、スクロールの入力が終わったとみなすまでの、入力が途切れた時間
+pub const SCROLL_END_DELAY: Duration = Duration::from_millis(150);
 /// 矢印キーで 1 回にスクロールする量
 const LINE_STEP: Pixels = px(40.);
 /// Page Up と Page Down で 1 回にスクロールする量の、表示範囲の高さに対する比。
@@ -84,6 +87,8 @@ struct ScrollState {
     /// 求められた範囲を最後に収めていた (それ以上スクロールしても見せられなかった) ときのスクロールの位置。
     /// フォーカスが移ったとき、スクロールすればさらに見せられる範囲を求められたとき、範囲か表示範囲が空のときは `None`
     revealed_at: Cell<Option<Pixels>>,
+    /// 入力が途切れたら [`ScrollArea::on_scroll_end`] のハンドラを呼ぶ処理
+    scroll_end: RefCell<Option<Task<()>>>,
 }
 
 /// 子の内容を縦に並べ、収まらない内容を縦にスクロールする、見た目を持たない領域
@@ -129,9 +134,11 @@ pub struct ScrollArea {
     scroll_handle: Option<ScrollHandle>,
     tab_stop: bool,
     pre_scroll: Option<Rc<PreScrollFn>>,
+    scroll_end: Option<Rc<ScrollEndFn>>,
 }
 
 type PreScrollFn = dyn Fn(Pixels, &mut Window, &mut App) -> bool;
+type ScrollEndFn = dyn Fn(&mut Window, &mut App);
 
 impl ScrollArea {
     /// 子を持たない領域を作る
@@ -151,6 +158,7 @@ impl ScrollArea {
             scroll_handle: None,
             tab_stop: true,
             pre_scroll: None,
+            scroll_end: None,
         }
     }
 
@@ -200,6 +208,18 @@ impl ScrollArea {
         handler: impl Fn(Pixels, &mut Window, &mut App) -> bool + 'static,
     ) -> Self {
         self.pre_scroll = Some(Rc::new(handler));
+        self
+    }
+
+    /// 表示範囲の上のホイール・トラックパッド・タッチのパンのスクロールの入力が [`SCROLL_END_DELAY`] の間途切れたら、
+    /// `handler` を 1 回呼ぶ
+    ///
+    /// 入力の範囲は [`ScrollArea::on_pre_scroll`] と同じ。横の入力、[`ScrollArea::on_pre_scroll`] で先取りした入力、
+    /// 領域や内容の中の領域をスクロールしなかった入力も、入力として数える。
+    /// 指を離したかどうかは見ないため、タッチやトラックパッドに指を置いたまま止めた場合も呼ぶ。
+    /// 途切れる前に、領域を描かなくなるか、`on_scroll_end` を付けずに描くと呼ばない
+    pub fn on_scroll_end(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.scroll_end = Some(Rc::new(handler));
         self
     }
 
@@ -258,10 +278,14 @@ impl RenderOnce for ScrollArea {
                     pending: Cell::new(false),
                     seen_view_height: Cell::new(px(0.)),
                     revealed_at: Cell::new(None),
+                    scroll_end: RefCell::new(None),
                 })
             })
             .read(cx)
             .clone();
+        if self.scroll_end.is_none() {
+            state.scroll_end.borrow_mut().take();
+        }
         let focus_handle = self.focus_handle.unwrap_or_else(|| {
             window
                 .use_keyed_state((self.id.clone(), "focus"), cx, |_, cx| cx.focus_handle())
@@ -453,35 +477,56 @@ impl RenderOnce for ScrollArea {
                 }
             })
             .child(enter)
-            .when_some(self.pre_scroll, |this, handler| {
-                let scroll = scroll.clone();
-                // 内容より先に置き、内容の中の領域より先に capture の段階で入力を受ける
-                this.child(
-                    canvas(
-                        move |_, window, _| {
-                            window.insert_hitbox(scroll.bounds(), HitboxBehavior::Normal)
-                        },
-                        move |_, hitbox, window, _| {
-                            let line_height = window.line_height();
-                            window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
-                                if phase != DispatchPhase::Capture
-                                    || !hitbox.should_handle_scroll(window)
-                                {
-                                    return;
-                                }
-                                let delta = event.delta.pixel_delta(line_height);
-                                if delta.x.abs() >= delta.y.abs() {
-                                    return;
-                                }
-                                if handler(delta.y, window, cx) {
-                                    cx.stop_propagation();
-                                }
-                            });
-                        },
+            .when(
+                self.pre_scroll.is_some() || self.scroll_end.is_some(),
+                |this| {
+                    let scroll = scroll.clone();
+                    let pre_scroll = self.pre_scroll;
+                    let scroll_end = self.scroll_end;
+                    let state = state.clone();
+                    // 内容より先に置き、内容の中の領域より先に capture の段階で入力を受ける
+                    this.child(
+                        canvas(
+                            move |_, window, _| {
+                                window.insert_hitbox(scroll.bounds(), HitboxBehavior::Normal)
+                            },
+                            move |_, hitbox, window, _| {
+                                let line_height = window.line_height();
+                                window.on_mouse_event(
+                                    move |event: &ScrollEvent, phase, window, cx| {
+                                        if phase != DispatchPhase::Capture
+                                            || !hitbox.should_handle_scroll(window)
+                                        {
+                                            return;
+                                        }
+                                        if let Some(handler) = scroll_end.clone() {
+                                            // 前の入力で待っていた処理は、置き換えて取り消す
+                                            *state.scroll_end.borrow_mut() =
+                                                Some(window.spawn(cx, async move |cx| {
+                                                    cx.background_executor()
+                                                        .timer(SCROLL_END_DELAY)
+                                                        .await;
+                                                    cx.update(|window, cx| handler(window, cx))
+                                                        .ok();
+                                                }));
+                                        }
+                                        let delta = event.delta.pixel_delta(line_height);
+                                        if delta.x.abs() >= delta.y.abs() {
+                                            return;
+                                        }
+                                        if let Some(handler) = &pre_scroll
+                                            && handler(delta.y, window, cx)
+                                        {
+                                            cx.stop_propagation();
+                                        }
+                                    },
+                                );
+                            },
+                        )
+                        .absolute(),
                     )
-                    .absolute(),
-                )
-            })
+                },
+            )
             // スクロール領域の直下の子は縮むため、内容の高さを保つ箱に入れる
             .child(div().flex().flex_col().flex_none().children(self.children))
             .child(leave)
@@ -1199,5 +1244,83 @@ mod tests {
     fn 横の量が縦の量以上の入力は先取りに渡さない(cx: &mut TestAppContext) {
         let (received, ..) = pre_scroll(cx, true, (-30., -30.));
         assert!(received.is_empty(), "{received:?}");
+    }
+
+    /// 高さ 100 の領域に `on_scroll_end` を付け、その下に高さ 100 の余白を置くビュー
+    struct ScrollEndView {
+        /// ハンドラを呼んだ回数
+        ended: Rc<Cell<usize>>,
+        /// `on_scroll_end` を付けるか
+        attached: bool,
+    }
+
+    impl Render for ScrollEndView {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            let ended = self.ended.clone();
+            div()
+                .size_full()
+                .child(
+                    ScrollArea::new("area")
+                        .when(self.attached, |this| {
+                            this.on_scroll_end(move |_, _| ended.set(ended.get() + 1))
+                        })
+                        .flex_none()
+                        .h(px(100.))
+                        .child(div().flex_none().h(px(400.))),
+                )
+                .child(div().flex_none().h(px(100.)))
+        }
+    }
+
+    #[gpui::test]
+    fn 入力が途切れてから_1_回だけ終わりを知らせる(cx: &mut TestAppContext) {
+        let (view, cx) = add_test_window(cx, |_, _| ScrollEndView {
+            ended: Rc::default(),
+            attached: true,
+        });
+        next_frame(cx);
+        let ended = view.read_with(cx, |view, _| view.ended.clone());
+        let wheel = |cx: &mut VisualTestContext, y: f32| {
+            cx.simulate_event(ScrollEvent {
+                position: point(px(10.), px(y)),
+                delta: ScrollDelta::Pixels(point(px(0.), px(-10.))),
+                ..Default::default()
+            });
+            next_frame(cx);
+        };
+        let wait = |cx: &mut VisualTestContext, ms: u64| {
+            cx.executor().advance_clock(Duration::from_millis(ms));
+            cx.run_until_parked();
+        };
+        wheel(cx, 50.);
+        wait(cx, 100);
+        wheel(cx, 50.);
+        wait(cx, 100);
+        assert_eq!(ended.get(), 0, "途切れる前の入力は待つ時間を延ばすこと");
+        wait(cx, 50);
+        assert_eq!(ended.get(), 1);
+        wait(cx, 1000);
+        assert_eq!(ended.get(), 1);
+        // 領域の外の入力は数えない
+        wheel(cx, 150.);
+        wait(cx, 1000);
+        assert_eq!(ended.get(), 1);
+        // 横の入力も数える
+        cx.simulate_event(ScrollEvent {
+            position: point(px(10.), px(50.)),
+            delta: ScrollDelta::Pixels(point(px(-10.), px(0.))),
+            ..Default::default()
+        });
+        wait(cx, 150);
+        assert_eq!(ended.get(), 2);
+        // 途切れる前にハンドラを外して描くと呼ばない
+        wheel(cx, 50.);
+        view.update(cx, |view, cx| {
+            view.attached = false;
+            cx.notify();
+        });
+        next_frame(cx);
+        wait(cx, 1000);
+        assert_eq!(ended.get(), 2);
     }
 }
