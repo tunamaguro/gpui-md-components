@@ -48,6 +48,8 @@ type ValidityHandler = Box<dyn Fn(bool, &mut Window, &mut App)>;
 ///
 /// - 入力欄には 2 桁までの数字だけを入れる。数字以外を含む編集と 3 桁になる貼り付けは取り消し、
 ///   2 桁の入力欄にカーソルを置いて 1 桁を入れると入れた数字だけを残す。
+///   IME で変換中の文字列は数字以外も含めてそのまま表示し、確定したときに受け付けるかを決める。
+///   変換を終えずにフォーカスが外れると、受け付けた文字列の表示に戻す。
 ///   範囲内の数になると時刻を変えるよう求め、範囲外か空なら求めない。
 ///   範囲外か空の間は入力欄をエラーの色にし、補足の文を範囲を示す文に変える
 /// - 入力欄の文字列は描画をまたいで保つ。渡された時刻か時の表し方が入力欄の受け付けた時刻と違えば、
@@ -156,6 +158,8 @@ struct Fields {
     format: HourFormat,
     /// 範囲内の数を受け付けた時刻。範囲外か空の入力欄は、最後に受け付けた数を持つ
     time: Time,
+    /// 渡された時刻か時の表し方で両方の入力欄を置き換えた回数
+    revision: u64,
     hour: FieldText,
     minute: FieldText,
 }
@@ -164,6 +168,8 @@ struct Fields {
 struct FieldText {
     text: String,
     valid: bool,
+    /// IME で変換中の間、`text` の代わりに表示する文字列
+    composing: Option<String>,
 }
 
 impl Fields {
@@ -178,14 +184,24 @@ impl Fields {
         Self {
             format,
             time,
+            revision: 0,
             hour: FieldText {
                 text: format!("{hour:02}"),
                 valid: true,
+                composing: None,
             },
             minute: FieldText {
                 text: format!("{:02}", time.minute),
                 valid: true,
+                composing: None,
             },
+        }
+    }
+
+    fn field(&self, kind: Field) -> &FieldText {
+        match kind {
+            Field::Hour => &self.hour,
+            Field::Minute => &self.minute,
         }
     }
 
@@ -218,7 +234,10 @@ impl RenderOnce for TimeInput {
             let replace = fields.time != time || fields.format != format;
             let was_valid = fields.valid();
             if replace {
-                *fields = Fields::new(time, format);
+                *fields = Fields {
+                    revision: fields.revision + 1,
+                    ..Fields::new(time, format)
+                };
             }
             replace && !was_valid
         });
@@ -237,12 +256,18 @@ impl RenderOnce for TimeInput {
                 },
             ));
             let focus_handle = util::keyed_focus_handle(&field_id, window, cx);
-            let FieldText { text, valid } = match kind {
-                Field::Hour => &fields.read(cx).hour,
-                Field::Minute => &fields.read(cx).minute,
-            };
-            let (text, valid) = (text.clone(), *valid);
             let selected = focus_handle.is_focused(window);
+            // IME が変換を終えずにフォーカスが外れた場合も、変換中の文字列を残さず確定した文字列の表示へ戻す
+            if !selected && fields.read(cx).field(kind).composing.is_some() {
+                fields.update(cx, |fields, _| fields.field_mut(kind).composing = None);
+            }
+            let revision = fields.read(cx).revision;
+            let FieldText {
+                text,
+                valid,
+                composing,
+            } = fields.read(cx).field(kind);
+            let (text, valid) = (composing.as_ref().unwrap_or(text).clone(), *valid);
             let (container, content) = match (valid, selected) {
                 (false, true) => (ColorRole::ErrorContainer, ColorRole::Error),
                 (false, false) => (ColorRole::ErrorContainer, ColorRole::OnErrorContainer),
@@ -268,7 +293,9 @@ impl RenderOnce for TimeInput {
                 (Field::Minute, _) => ("Minute", "Minute must be 0–59"),
             };
 
+            // 変換中の文字列と同じ文字列で置き換えた場合も、変換を終えて置き換えた文字列を保たせる
             let mut input = HeadlessTextField::new((field_id.clone(), "input"), text)
+                .value_revision(revision)
                 .track_focus(&focus_handle.clone().tab_index(0))
                 .caret_blink(caret_blink)
                 .caret_color(theme.color(ColorRole::Primary))
@@ -291,29 +318,23 @@ impl RenderOnce for TimeInput {
                 let minute_focus = minute_focus.clone();
                 let fields = fields.clone();
                 input = input.on_edit(move |edit: &TextEdit, window, cx| {
-                    // 文字列を編集する前に戻して取り消す。変換中の文字列を表示していた場合も戻す
-                    let reject = |window: &mut Window, cx: &mut App| {
-                        fields.update(cx, |fields, cx| {
-                            fields.field_mut(kind).text = edit.old_text.to_string();
-                            cx.notify();
-                        });
-                        window.refresh();
-                    };
                     // IME で変換中の文字列はそのまま表示し、確定したときに判定する。
-                    // 変換の取り消しのように何も入れず文字列を変えない編集も、表示を戻すだけにする
+                    // 変換を終えたら、受け入れなかった場合も確定した文字列の表示へ戻す
+                    fields.update(cx, |fields, cx| {
+                        fields.field_mut(kind).composing =
+                            edit.composing.then(|| edit.new_text.to_string());
+                        cx.notify();
+                    });
+                    window.refresh();
+                    // 変換の取り消しのように何も入れず文字列を変えない編集では、確定した文字列を表示し直すだけにする。
+                    // 変換中に外から時刻が変わった場合は、変換の前ではなくその時刻の文字列を表示する
                     if edit.composing
                         || (edit.inserted.is_empty() && edit.new_text == edit.old_text)
                     {
-                        fields.update(cx, |fields, cx| {
-                            fields.field_mut(kind).text = edit.new_text.to_string();
-                            cx.notify();
-                        });
-                        window.refresh();
                         return;
                     }
                     // 数字以外を含む編集は取り消す
                     if !edit.new_text.chars().all(|c| c.is_ascii_digit()) {
-                        reject(window, cx);
                         return;
                     }
                     let mut digits = edit.new_text.to_string();
@@ -323,7 +344,6 @@ impl RenderOnce for TimeInput {
                         digits = edit.inserted.to_string();
                     }
                     if digits.len() > 2 {
-                        reject(window, cx);
                         return;
                     }
                     let number = digits.parse::<u8>().ok();
@@ -891,5 +911,118 @@ mod tests {
         cx.simulate_keystrokes("end");
         cx.simulate_input("x");
         assert!(changes(&view, cx).is_empty());
+    }
+
+    /// フォーカスのある入力欄で、IME の変換中の文字列を `text` にする
+    fn compose(cx: &mut VisualTestContext, text: &str) {
+        cx.update(|window, cx| {
+            gpui_headless::text_field::test_support::replace_and_mark_text(text, window, cx)
+        });
+        cx.run_until_parked();
+    }
+
+    /// フォーカスのある入力欄の文字列をすべて選択する
+    fn select_all(cx: &mut VisualTestContext) {
+        if cfg!(target_os = "macos") {
+            cx.simulate_keystrokes("cmd-a");
+        } else {
+            cx.simulate_keystrokes("ctrl-a");
+        }
+    }
+
+    /// フォーカスのある入力欄が表示している文字列。すべてを選択してクリップボードに写して読む
+    fn displayed(cx: &mut VisualTestContext) -> Option<String> {
+        select_all(cx);
+        if cfg!(target_os = "macos") {
+            cx.simulate_keystrokes("cmd-c");
+        } else {
+            cx.simulate_keystrokes("ctrl-c");
+        }
+        cx.read_from_clipboard().and_then(|item| item.text())
+    }
+
+    #[gpui::test]
+    fn 変換中に外から時刻が変わってから変換を取り消すと渡された時刻を表示する(
+        cx: &mut TestAppContext,
+    ) {
+        // 変換中の文字列を受け付けた文字列と分けて持つことを確かめる。
+        // 置き換えで変換を終えることは、変換の終わりの通知のテストで確かめる
+        let (view, cx) = setup(cx, Time::new(9, 5), HourFormat::Hour24);
+        press(cx, "tab");
+        select_all(cx);
+        compose(cx, "12");
+        assert_eq!(
+            displayed(cx).as_deref(),
+            Some("12"),
+            "変換中の文字列を表示すること"
+        );
+        // 変換中の入力欄と同じ文字列になる時刻を外から渡す
+        view.update(cx, |view, cx| {
+            view.time = Time::new(12, 30);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        compose(cx, "");
+        assert!(changes(&view, cx).is_empty(), "取り消しでは時刻を求めない");
+        // 表示している文字列の末尾を消し、残った数で表示を確かめる
+        cx.simulate_keystrokes("end backspace");
+        assert_eq!(
+            changes(&view, cx),
+            [Time::new(1, 30)],
+            "変換の前の 09 ではなく、渡された時刻の 12 を表示していること"
+        );
+    }
+
+    #[gpui::test]
+    fn 変換中に外から時刻が変わると変換を終え_後から届く変換の終わりの通知では分の入力欄へ移らない(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = setup(cx, Time::new(9, 5), HourFormat::Hour24);
+        press(cx, "tab");
+        select_all(cx);
+        compose(cx, "12");
+        view.update(cx, |view, cx| {
+            view.time = Time::new(12, 30);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.update(gpui_headless::text_field::test_support::unmark_text);
+        cx.run_until_parked();
+        assert!(
+            changes(&view, cx).is_empty(),
+            "変換の終わりの通知では時刻を求めない"
+        );
+        assert_eq!(
+            displayed(cx).as_deref(),
+            Some("12"),
+            "時の入力欄にフォーカスが残ること"
+        );
+    }
+
+    #[gpui::test]
+    fn 変換を終えずにフォーカスが外れると確定した文字列の表示へ戻す(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = setup(cx, Time::new(9, 5), HourFormat::Hour24);
+        press(cx, "tab");
+        select_all(cx);
+        compose(cx, "12");
+        assert_eq!(
+            displayed(cx).as_deref(),
+            Some("12"),
+            "変換中の文字列を表示すること"
+        );
+        press(cx, "tab");
+        press(cx, "shift-tab");
+        assert!(
+            changes(&view, cx).is_empty(),
+            "変換中の文字列では時刻を求めない"
+        );
+        cx.simulate_keystrokes("end backspace");
+        assert_eq!(
+            changes(&view, cx),
+            [Time::new(0, 5)],
+            "変換中の 12 ではなく、確定した 09 を表示していること"
+        );
     }
 }

@@ -706,6 +706,36 @@ mod tests {
     }
 
     #[gpui::test]
+    fn 検索バーは変換中の編集と変換の取り消しでは開かず_確定すると開く(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = setup(cx, |_| ());
+        cx.simulate_keystrokes("tab");
+        let compose = |cx: &mut VisualTestContext, text: &str| {
+            cx.update(|window, cx| {
+                gpui_headless::text_field::test_support::replace_and_mark_text(text, window, cx)
+            });
+            cx.run_until_parked();
+        };
+        compose(cx, "か");
+        assert_eq!(
+            state(&view, cx),
+            ("か".into(), false),
+            "変換中の文字列は求め、開かないこと"
+        );
+        compose(cx, "");
+        assert_eq!(
+            state(&view, cx),
+            (String::new(), false),
+            "取り消しでは開かないこと"
+        );
+        compose(cx, "か");
+        cx.update(gpui_headless::text_field::test_support::unmark_text);
+        cx.run_until_parked();
+        assert_eq!(state(&view, cx), ("か".into(), true), "確定すると開くこと");
+    }
+
+    #[gpui::test]
     fn escape_と戻るボタンで閉じて検索バーへフォーカスを戻す(
         cx: &mut TestAppContext,
     ) {

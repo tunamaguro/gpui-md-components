@@ -14,5 +14,9 @@ workspace = true
 gpui.workspace = true
 web-time.workspace = true
 
+[features]
+# テストから IME の入力を送る `text_field::test_support` を公開する
+test-support = []
+
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
