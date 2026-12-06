@@ -4,10 +4,10 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, Bounds, Div, ElementId, FocusHandle, Global, InteractiveElement, IntoElement,
-    KeyDownEvent, ParentElement, Pixels, RenderOnce, ScrollHandle, SharedString,
-    StatefulInteractiveElement, StyleRefinement, Styled, WeakFocusHandle, Window, accesskit,
-    canvas, div, point, prelude::FluentBuilder, px,
+    AnyElement, App, Bounds, DispatchPhase, Div, ElementId, FocusHandle, Global, HitboxBehavior,
+    InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels, RenderOnce, ScrollEvent,
+    ScrollHandle, SharedString, StatefulInteractiveElement, StyleRefinement, Styled,
+    WeakFocusHandle, Window, accesskit, canvas, div, point, prelude::FluentBuilder, px,
 };
 
 /// 矢印キーで 1 回にスクロールする量
@@ -128,7 +128,10 @@ pub struct ScrollArea {
     focus_handle: Option<FocusHandle>,
     scroll_handle: Option<ScrollHandle>,
     tab_stop: bool,
+    pre_scroll: Option<Rc<PreScrollFn>>,
 }
+
+type PreScrollFn = dyn Fn(Pixels, &mut Window, &mut App) -> bool;
 
 impl ScrollArea {
     /// 子を持たない領域を作る
@@ -147,6 +150,7 @@ impl ScrollArea {
             focus_handle: None,
             scroll_handle: None,
             tab_stop: true,
+            pre_scroll: None,
         }
     }
 
@@ -178,6 +182,24 @@ impl ScrollArea {
     /// 表示範囲を動かせる場合 (選択肢の一覧など) に、Tab の止まる先を内容の要素だけにするために使う
     pub fn tab_stop(mut self, tab_stop: bool) -> Self {
         self.tab_stop = tab_stop;
+        self
+    }
+
+    /// 表示範囲の上のホイール・トラックパッド・タッチのパン (指を離した後の慣性を含む) のスクロールの入力を、
+    /// この領域や内容の中の領域がスクロールする前に `handler` に渡す (Compose の `NestedScrollConnection.onPreScroll`)
+    ///
+    /// `handler` は入力の縦の量を論理ピクセルで受け取る (内容を上へ動かす入力は負)。
+    /// `true` を返すと、その入力ではこの領域・内容の中の領域・祖先のどれもスクロールしない。
+    /// 横の量が縦の量以上の入力は渡さない。gpui は縦にだけスクロールする領域で横だけの入力を縦に読み替えるが、
+    /// その入力も渡さない。キーや支援技術の操作、フォーカスの移動によるスクロールは渡さない。
+    /// 表示範囲は直前の描画で決まった範囲を使い、入力の位置が範囲の外の入力と、
+    /// 手前に重なった要素がスクロールの入力を遮る範囲の入力は渡さない。
+    /// タッチのパンは指を置いた位置を入力の位置とするため、パンの途中で領域が動いて外れると、以降の入力は渡さない
+    pub fn on_pre_scroll(
+        mut self,
+        handler: impl Fn(Pixels, &mut Window, &mut App) -> bool + 'static,
+    ) -> Self {
+        self.pre_scroll = Some(Rc::new(handler));
         self
     }
 
@@ -431,6 +453,35 @@ impl RenderOnce for ScrollArea {
                 }
             })
             .child(enter)
+            .when_some(self.pre_scroll, |this, handler| {
+                let scroll = scroll.clone();
+                // 内容より先に置き、内容の中の領域より先に capture の段階で入力を受ける
+                this.child(
+                    canvas(
+                        move |_, window, _| {
+                            window.insert_hitbox(scroll.bounds(), HitboxBehavior::Normal)
+                        },
+                        move |_, hitbox, window, _| {
+                            let line_height = window.line_height();
+                            window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
+                                if phase != DispatchPhase::Capture
+                                    || !hitbox.should_handle_scroll(window)
+                                {
+                                    return;
+                                }
+                                let delta = event.delta.pixel_delta(line_height);
+                                if delta.x.abs() >= delta.y.abs() {
+                                    return;
+                                }
+                                if handler(delta.y, window, cx) {
+                                    cx.stop_propagation();
+                                }
+                            });
+                        },
+                    )
+                    .absolute(),
+                )
+            })
             // スクロール領域の直下の子は縮むため、内容の高さを保つ箱に入れる
             .child(div().flex().flex_col().flex_none().children(self.children))
             .child(leave)
@@ -1055,5 +1106,98 @@ mod tests {
             cx.update(|window, _| buttons[0].is_focused(window)),
             "領域の次は内容"
         );
+    }
+
+    /// 高さ 200 の外側の領域の中に、高さ 100 の余白と高さ 100 の内側の領域を置き、
+    /// 外側の領域に `on_pre_scroll` を付けたビュー
+    struct PreScrollView {
+        outer: ScrollHandle,
+        inner: ScrollHandle,
+        /// `on_pre_scroll` のハンドラが返す値
+        consume: bool,
+        /// ハンドラが受けた縦の量
+        received: Rc<RefCell<Vec<f32>>>,
+        /// ルートまで伝わった入力の数
+        bubbled: Rc<Cell<usize>>,
+    }
+
+    impl Render for PreScrollView {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            let consume = self.consume;
+            let received = self.received.clone();
+            let bubbled = self.bubbled.clone();
+            div()
+                .id("root")
+                .size_full()
+                .on_scroll(move |_, _, _| bubbled.set(bubbled.get() + 1))
+                .child(
+                    ScrollArea::new("outer")
+                        .track_scroll(&self.outer)
+                        .on_pre_scroll(move |delta, _, _| {
+                            received.borrow_mut().push(delta / px(1.));
+                            consume
+                        })
+                        .flex_none()
+                        .h(px(200.))
+                        .child(div().flex_none().h(px(100.)))
+                        .child(
+                            ScrollArea::new("inner")
+                                .track_scroll(&self.inner)
+                                .flex_none()
+                                .h(px(100.))
+                                .child(div().flex_none().h(px(400.))),
+                        )
+                        .child(div().flex_none().h(px(400.))),
+                )
+        }
+    }
+
+    fn pre_scroll(
+        cx: &mut TestAppContext,
+        consume: bool,
+        delta: (f32, f32),
+    ) -> (Vec<f32>, f32, f32, usize) {
+        let (view, cx) = add_test_window(cx, move |_, _| PreScrollView {
+            outer: ScrollHandle::new(),
+            inner: ScrollHandle::new(),
+            consume,
+            received: Rc::default(),
+            bubbled: Rc::default(),
+        });
+        next_frame(cx);
+        cx.simulate_event(ScrollEvent {
+            position: point(px(10.), px(150.)),
+            delta: ScrollDelta::Pixels(point(px(delta.0), px(delta.1))),
+            ..Default::default()
+        });
+        view.read_with(cx, |view, _| {
+            (
+                view.received.borrow().clone(),
+                view.outer.offset().y / px(1.),
+                view.inner.offset().y / px(1.),
+                view.bubbled.get(),
+            )
+        })
+    }
+
+    #[gpui::test]
+    fn 先取りした入力では内側の領域も外側の領域も祖先もスクロールしない(
+        cx: &mut TestAppContext,
+    ) {
+        assert_eq!(pre_scroll(cx, true, (0., -30.)), (vec![-30.], 0., 0., 0));
+    }
+
+    #[gpui::test]
+    fn 先取りしなかった入力は内側の領域がスクロールする(
+        cx: &mut TestAppContext,
+    ) {
+        let (received, _, inner, _) = pre_scroll(cx, false, (0., -30.));
+        assert_eq!((received, inner), (vec![-30.], -30.));
+    }
+
+    #[gpui::test]
+    fn 横の量が縦の量以上の入力は先取りに渡さない(cx: &mut TestAppContext) {
+        let (received, ..) = pre_scroll(cx, true, (-30., -30.));
+        assert!(received.is_empty(), "{received:?}");
     }
 }

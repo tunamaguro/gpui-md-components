@@ -385,7 +385,7 @@ impl RenderOnce for TopAppBar {
             .collapsed
             .filter(|_| self.variant != TopAppBarVariant::Small)
         {
-            // 上の行だけを描く。下の行は TopAppBarScaffold が内容の先頭に置く。
+            // 上の行だけを描く。下の行は TopAppBarScaffold が内容の先頭か、バーの下に置く。
             // Compose の `TwoRowsTopAppBar` と同じく、上の行に Small の書体のタイトルを置いて折りたたんだ割合で
             // 現し、半分以上折りたたむと下の行の代わりに支援技術に公開する。
             // 途中の色は Compose の Oklab ではなく、sRGB で重ねて求める
@@ -505,13 +505,34 @@ pub enum TopAppBarScrollBehavior {
     /// 内容が短くても折りたためるよう、内容の末尾に、内容の領域の高さに足りない分の余白を空ける。
     /// Small のバーでは [`TopAppBarScrollBehavior::Pinned`] と同じ
     ExitUntilCollapsed,
+    /// 内容の領域の上でホイール・トラックパッド・タッチのパン (指を離した後の慣性を含む) で内容を下へ送ると
+    /// バーを上へ動かして隠し、上へ戻すとどの位置からでもすぐに現す
+    /// (Compose の `enterAlwaysScrollBehavior`)。バーが動いた入力では、内容をスクロールしない。
+    /// 横の量が縦の量以上の入力ではバーを動かさない。
+    /// Small のバーはバー全体を隠し、内容がバーの下に入り込んでいる間はスクロール中の色で塗る。
+    /// Medium と Large のバーは大きなタイトルの行だけを隠し、隠すにつれて上の行に小さなタイトルと補足の文を表示し、
+    /// バーをスクロール中の色に変える。
+    /// キーやフォーカスの移動によるスクロールではバーを動かさない。キーボードでフォーカスを内容の領域の外へ移すと
+    /// (隠したバーの中の操作へ Tab で移った場合を含む)、移った次の描画で 1 度だけバーを現す。
+    /// Small のバーは、キーボードでフォーカスを内容の領域の外へ移した後、次にフォーカスが移るまで隠さない
+    /// (隠す向きの入力は内容に届く)。
+    /// 内容が収まっている間は、内容の中の要素へ移った場合も内容の領域の外として扱うことがある
+    /// (現し、フォーカスがある間は隠さない)。
+    /// クリックでバーの中の操作にフォーカスを移した後にバーを隠すと、フォーカスは見えない操作に残り、キーで実行できる
+    /// (Compose と同じ)。
+    /// バーが現れて内容の領域が下へ動き、入力の位置がバーの上になると、以降の入力ではバーを動かさない
+    /// (Compose のホイールと同じ。タッチのパンは Compose と異なり、パンの途中でもそこで止まる)。
+    /// Compose と異なり、入力が終わっても隠す途中の位置から端へ寄せない
+    EnterAlways,
 }
 
 /// MD3 のトップアプリバーと、その下で縦にスクロールする内容
 ///
 /// 置いた場所の大きさいっぱいに、上端にバーを、その下に子の要素を縦に並べた内容の領域を置く。
-/// 内容が収まらない場合は、内容の領域が縦にスクロールし、バーは [`TopAppBarScaffold::scroll_behavior`] に従って変わる。
-/// バーの [`TopAppBar::scrolled`] は内容のスクロールの位置から決めるため、渡した値は使わない
+/// 内容が収まらない場合は、内容の領域が縦にスクロールする。
+/// バーは [`TopAppBarScaffold::scroll_behavior`] に従って変わる。
+/// バーの色は振る舞いに応じて内容のスクロールの位置やバーを隠した量から決めるため、
+/// [`TopAppBar::scrolled`] に渡した値は使わない
 ///
 /// - 内容の中の要素にフォーカスが移ると、その要素が表示範囲に収まるよう内容をスクロールする。対象は
 ///   `gpui_headless::scroll_area::scroll_into_view_on_focus` を子に置いた要素で、内容との間に `gpui::deferred` で遅らせて描く要素が無いもの
@@ -521,8 +542,11 @@ pub enum TopAppBarScrollBehavior {
 ///   半分以上折りたたむと、上の行の小さなタイトルを公開する
 ///
 /// 支援技術には、内容の領域がバーのタイトルを名前とするスクロールの領域として公開される。
-/// バーに [`Styled`] で付けたスタイルは、上端に固定される部分に適用する。ただし背景は、
-/// 折りたたむ振る舞いで内容と一緒にスクロールする大きなタイトルの行にも適用する。
+/// バーに [`Styled`] で付けたスタイルは、バーの本体 (Medium と Large を折りたたむ振る舞いでは上の行) に適用する。
+/// [`TopAppBarScrollBehavior::EnterAlways`] の Small のバーでは、隠すときにスタイルごと動き、
+/// 隠していない間もバーの外へはみ出す部分 (影など) は切り取られる。背景は、
+/// [`TopAppBarScrollBehavior::ExitUntilCollapsed`] と [`TopAppBarScrollBehavior::EnterAlways`] で
+/// 折りたたむ大きなタイトルの行にも適用する。
 /// この要素に [`Styled`] で付けたスタイルは、バーと内容の領域を包む要素に適用する
 #[derive(IntoElement)]
 pub struct TopAppBarScaffold {
@@ -573,16 +597,21 @@ impl RenderOnce for TopAppBarScaffold {
             .theme
             .clone()
             .unwrap_or_else(|| cx.md3_theme().clone());
-        let (scroll, row_height) = window.with_element_namespace(self.id.clone(), |window| {
-            (
-                window
-                    .use_keyed_state("scroll", cx, |_, _| ScrollHandle::new())
-                    .read(cx)
-                    .clone(),
-                // 前の描画で測った、内容の先頭に置いた大きなタイトルの行の高さ
-                window.use_keyed_state("expanded-row", cx, |_, _| None::<Pixels>),
-            )
-        });
+        let (scroll, row_height, bar_height, hidden_state) =
+            window.with_element_namespace(self.id.clone(), |window| {
+                (
+                    window
+                        .use_keyed_state("scroll", cx, |_, _| ScrollHandle::new())
+                        .read(cx)
+                        .clone(),
+                    // 前の描画で測った、大きなタイトルの行の高さ
+                    window.use_keyed_state("expanded-row", cx, |_, _| None::<Pixels>),
+                    // 前の描画で測った、隠していないときのバーの高さ
+                    window.use_keyed_state("bar-height", cx, |_, _| None::<Pixels>),
+                    // EnterAlways でバーを隠している量
+                    window.use_keyed_state("hidden", cx, |_, _| 0f32),
+                )
+            });
         let content_focus =
             util::keyed_focus_handle(&(self.id.clone(), "content").into(), window, cx);
         let content_focus_visible = gpui_headless::is_focus_visible(&content_focus, window, cx);
@@ -591,14 +620,61 @@ impl RenderOnce for TopAppBarScaffold {
         // 直前の prepaint で記録した内容の領域の高さ。変わったときは下の行で測って描き直す
         let viewport = scroll.bounds().size.height;
         let label = self.bar.title.clone();
-        let collapsing = self.behavior == TopAppBarScrollBehavior::ExitUntilCollapsed
-            && self.bar.variant != TopAppBarVariant::Small;
-        let (bar, expanded_row) = if collapsing {
-            // 大きなタイトルの行を内容と一緒にスクロールし、隠れた割合を折りたたんだ割合にする (`collapsedFraction`)
-            let fraction = row_height
-                .read(cx)
-                .filter(|height| *height / px(1.) > 0.)
-                .map_or(0., |height| (offset / height).min(1.));
+        let two_rows = self.bar.variant != TopAppBarVariant::Small;
+        let collapsing = self.behavior == TopAppBarScrollBehavior::ExitUntilCollapsed && two_rows;
+        let enter_always = self.behavior == TopAppBarScrollBehavior::EnterAlways;
+        // EnterAlways で隠せる高さ。2 行のバーは大きなタイトルの行、1 行のバーはバー全体
+        let hide_limit = match (enter_always, two_rows) {
+            (false, _) => 0.,
+            (true, true) => row_height.read(cx).map_or(0., |height| height / px(1.)),
+            (true, false) => bar_height.read(cx).map_or(0., |height| height / px(1.)),
+        };
+        // キーボードで移したフォーカスと、移った先が内容の領域の中かを確かめたか。次にフォーカスが移るまで保つ
+        let keyboard_focus =
+            window.use_keyed_state((self.id.clone(), "keyboard-focus"), cx, |_, _| None::<bool>);
+        if gpui_headless::focus_moved((self.id.clone(), "focus"), window, cx) {
+            let keyboard = window
+                .focused(cx)
+                .is_some_and(|focused| gpui_headless::is_focus_visible(&focused, window, cx));
+            keyboard_focus.update(cx, |state, _| *state = keyboard.then_some(false));
+            if keyboard {
+                window.request_animation_frame();
+            }
+        } else if *keyboard_focus.read(cx) == Some(false) {
+            // 要素の親子関係は直前に描いたフレームから判定するため、移った描画では、同じ更新で足した要素が
+            // 内容の領域の中かを判定できない。次の描画で確かめ、外なら 1 度だけバーを現す
+            keyboard_focus.update(cx, |state, _| *state = Some(true));
+            if enter_always && !content_focus.contains_focused(window, cx) {
+                hidden_state.update(cx, |hidden, _| *hidden = 0.);
+            }
+        }
+        let keyboard_outside =
+            *keyboard_focus.read(cx) == Some(true) && !content_focus.contains_focused(window, cx);
+        // EnterAlways 以外では隠さない。振る舞いを切り替えて戻したときに、前に隠した量から始めない。
+        // バーの高さが変わったら、隠した量を測り直した上限に収める
+        let hidden = if enter_always {
+            hidden_state.read(cx).clamp(0., hide_limit)
+        } else {
+            0.
+        };
+        if *hidden_state.read(cx) != hidden {
+            hidden_state.update(cx, |stored, _| *stored = hidden);
+        }
+        let natural_row = *row_height.read(cx);
+        let natural_bar = *bar_height.read(cx);
+        let (bar, expanded_row) = if collapsing || (enter_always && two_rows) {
+            // ExitUntilCollapsed は大きなタイトルの行を内容と一緒にスクロールし、EnterAlways はバーの中で隠し、
+            // 隠れた割合を折りたたんだ割合にする (`collapsedFraction`)
+            let fraction = if collapsing {
+                row_height
+                    .read(cx)
+                    .filter(|height| *height / px(1.) > 0.)
+                    .map_or(0., |height| (offset / height).min(1.))
+            } else if hide_limit > 0. {
+                hidden / hide_limit
+            } else {
+                0.
+            };
             let container = theme.color(app_bar::CONTAINER_COLOR);
             let scrolled_container = theme.color(app_bar::ON_SCROLL_CONTAINER_COLOR);
             let measure = canvas(
@@ -646,13 +722,68 @@ impl RenderOnce for TopAppBarScaffold {
             // Pixels の比較は -0 を 0 より小さいとするため、f32 で比べる
             (self.bar.scrolled(offset / px(1.) > 0.), None)
         };
+        // EnterAlways では、隠している分だけバーや大きなタイトルの行を上へずらし、下端で切り取る
+        let (bar_section, expanded_row) = match (enter_always, expanded_row) {
+            (true, Some(row)) => (
+                div().id("bar").flex_none().child(bar).child(
+                    div()
+                        .flex_none()
+                        .overflow_hidden()
+                        .when_some(natural_row, |this, height| this.h(height - px(hidden)))
+                        .child(div().mt(px(-hidden)).child(row)),
+                ),
+                None,
+            ),
+            (true, None) => {
+                let measure = canvas(
+                    move |bounds, window, cx| {
+                        let height = Some(bounds.size.height);
+                        if *bar_height.read(cx) != height {
+                            bar_height.update(cx, |bar_height, _| *bar_height = height);
+                            window.request_animation_frame();
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full();
+                (
+                    div()
+                        .id("bar")
+                        .flex_none()
+                        .overflow_hidden()
+                        .when_some(natural_bar, |this, height| this.h(height - px(hidden)))
+                        .child(div().relative().mt(px(-hidden)).child(bar).child(measure)),
+                    None,
+                )
+            }
+            (false, row) => (div().id("bar").flex_none().child(bar), row),
+        };
+        // バーが動いた入力では内容をスクロールしない (Compose の `EnterAlwaysScrollBehavior.onPreScroll`)
+        let pre_scroll =
+            (hide_limit > 0.).then_some(move |delta: Pixels, window: &mut Window, cx: &mut App| {
+                // Small のバーは操作ごと隠れるため、キーボードでフォーカスを内容の領域の外へ移している間は隠さない。
+                // フォーカスのある操作が見えないまま、キーで実行されないようにする
+                if !two_rows && delta / px(1.) < 0. && keyboard_outside {
+                    return false;
+                }
+                let moved = hidden_state.update(cx, |hidden, _| {
+                    let current = *hidden;
+                    *hidden = (current - delta / px(1.)).clamp(0., hide_limit);
+                    *hidden != current
+                });
+                if moved {
+                    window.refresh();
+                }
+                moved
+            });
         let mut scaffold = div()
             .id(self.id)
             .size_full()
             .flex()
             .flex_col()
             // バーと内容の中の要素の id がぶつからないよう、それぞれ別の id の下に置く
-            .child(div().id("bar").flex_none().child(bar))
+            .child(bar_section)
             .child(
                 div()
                     .relative()
@@ -665,6 +796,7 @@ impl RenderOnce for TopAppBarScaffold {
                             .aria_label(label)
                             .track_scroll(&scroll)
                             .track_focus(&content_focus)
+                            .when_some(pre_scroll, |this, handler| this.on_pre_scroll(handler))
                             .flex_1()
                             .min_h_0()
                             .children(expanded_row)
@@ -1045,6 +1177,8 @@ mod tests {
         behavior: TopAppBarScrollBehavior,
         content: f32,
         height: f32,
+        /// 内容の末尾に足す、フォーカスを受ける要素
+        added: Option<gpui::FocusHandle>,
     }
 
     impl Render for ScaffoldView {
@@ -1052,7 +1186,12 @@ mod tests {
             div().h(px(self.height)).child(
                 TopAppBarScaffold::new("scaffold", (self.bar)())
                     .scroll_behavior(self.behavior)
-                    .child(div().flex_none().h(px(self.content)).bg(gpui::red())),
+                    .child(div().flex_none().h(px(self.content)).bg(gpui::red()))
+                    .children(
+                        self.added
+                            .as_ref()
+                            .map(|handle| div().id("added").track_focus(handle).h(px(10.))),
+                    ),
             )
         }
     }
@@ -1071,6 +1210,7 @@ mod tests {
                 behavior,
                 content,
                 height: 1080.,
+                added: None,
             }
         });
         frame(cx);
@@ -1084,8 +1224,13 @@ mod tests {
     }
 
     fn wheel(cx: &mut VisualTestContext, y: f32) {
+        wheel_at(cx, 200., y);
+    }
+
+    /// 上端から `at` の位置で、縦に `y` だけホイールを回す
+    fn wheel_at(cx: &mut VisualTestContext, at: f32, y: f32) {
         cx.simulate_event(gpui::ScrollEvent {
-            position: gpui::point(px(500.), px(200.)),
+            position: gpui::point(px(500.), px(at)),
             delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(y))),
             ..Default::default()
         });
@@ -1310,6 +1455,203 @@ mod tests {
             assert_eq!(content_top(cx), 64.);
             assert_eq!(top_row_color(cx), Some(scrolled));
         }
+    }
+
+    #[gpui::test]
+    fn 現す振る舞いでは_small_のバー全体をホイールで隠し_上へ回すとすぐに現す(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = open_scaffold(cx, TopAppBarScrollBehavior::EnterAlways, 2000.);
+        view.update(cx, |view, cx| {
+            view.bar = || TopAppBar::new("bar", "Title");
+            cx.notify();
+        });
+        frame(cx);
+        frame(cx);
+        assert_eq!(content_top(cx), 64.);
+        // バーが動いた入力では内容をスクロールしない
+        wheel(cx, -30.);
+        assert_eq!(content_top(cx), 34.);
+        // 残りの 34 で隠しきる入力も、内容をスクロールしない
+        wheel(cx, -100.);
+        assert_eq!(content_top(cx), 0.);
+        // 隠しきった後は内容をスクロールする
+        wheel(cx, -100.);
+        assert_eq!(content_top(cx), -100.);
+        // 内容の途中からでも、上へ回すとまずバーを現す
+        wheel(cx, 10.);
+        assert_eq!(content_top(cx), 10. - 100.);
+        wheel(cx, 1000.);
+        assert_eq!(content_top(cx), 64. - 100.);
+        wheel(cx, 1000.);
+        assert_eq!(content_top(cx), 64.);
+        // 現れたバーが入力の位置を覆うと、その位置の入力ではバーを動かさない
+        wheel(cx, -1000.);
+        assert_eq!(content_top(cx), 0.);
+        wheel_at(cx, 20., 30.);
+        assert_eq!(content_top(cx), 30.);
+        wheel_at(cx, 20., 30.);
+        assert_eq!(content_top(cx), 30.);
+        wheel_at(cx, 200., 30.);
+        assert_eq!(content_top(cx), 60.);
+        // 振る舞いを切り替えて戻すと、隠していない位置から始める
+        wheel(cx, -1000.);
+        assert_eq!(content_top(cx), 0.);
+        for behavior in [
+            TopAppBarScrollBehavior::Pinned,
+            TopAppBarScrollBehavior::EnterAlways,
+        ] {
+            view.update(cx, |view, cx| {
+                view.behavior = behavior;
+                cx.notify();
+            });
+            frame(cx);
+            frame(cx);
+        }
+        assert_eq!(content_top(cx), 64.);
+    }
+
+    #[gpui::test]
+    fn 現す振る舞いでは横の量が縦の量以上の入力でバーを動かさず_キーボードでバーの操作へ移ると現す(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = open_scaffold(cx, TopAppBarScrollBehavior::EnterAlways, 2000.);
+        view.update(cx, |view, cx| {
+            view.bar = || {
+                TopAppBar::new("bar", "Title").navigation_icon(button("nav", ColorRole::OnSurface))
+            };
+            cx.notify();
+        });
+        frame(cx);
+        frame(cx);
+        cx.simulate_event(gpui::ScrollEvent {
+            position: gpui::point(px(500.), px(200.)),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(40.), px(-1.))),
+            ..Default::default()
+        });
+        frame(cx);
+        // バーは上端に留まり、入力は内容へ届いて内容が 1 だけスクロールする
+        assert!(top_row_color(cx).is_some(), "バーを動かさないこと");
+        assert_eq!(content_top(cx), 63.);
+        wheel(cx, -1000.);
+        assert_eq!(content_top(cx), -1.);
+        cx.update(|window, _| window.activate_window());
+        cx.simulate_keystrokes("tab");
+        frame(cx);
+        frame(cx);
+        assert_eq!(
+            content_top(cx),
+            64. - 1.,
+            "ナビゲーションのアイコンへ移るとバーを現すこと"
+        );
+        // キーボードでバーの操作にフォーカスがある間は、隠す向きの入力を内容に届ける
+        wheel(cx, -100.);
+        assert_eq!(content_top(cx), 64. - 101.);
+        // 内容の領域へフォーカスを戻すと、また隠せる
+        cx.simulate_keystrokes("tab");
+        frame(cx);
+        wheel(cx, -1000.);
+        assert_eq!(content_top(cx), -101.);
+    }
+
+    #[gpui::test]
+    fn 現す振る舞いでは同じ更新で内容に足した要素へキーボードでフォーカスを移してもバーを現さない(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = open_scaffold(cx, TopAppBarScrollBehavior::EnterAlways, 2000.);
+        view.update(cx, |view, cx| {
+            view.bar = || TopAppBar::new("bar", "Title");
+            cx.notify();
+        });
+        frame(cx);
+        frame(cx);
+        wheel(cx, -1000.);
+        assert_eq!(content_top(cx), 0.);
+        cx.update(|window, _| window.activate_window());
+        cx.simulate_keystrokes("a");
+        view.update_in(cx, |view, window, cx| {
+            let handle = cx.focus_handle();
+            window.focus(&handle, cx);
+            view.added = Some(handle);
+            cx.notify();
+        });
+        frame(cx);
+        frame(cx);
+        assert_eq!(content_top(cx), 0., "バーを現さないこと");
+        // フォーカスが内容の中にあるため、少し現したバーを隠す向きの入力で隠せる
+        wheel(cx, 30.);
+        assert_eq!(content_top(cx), 30.);
+        wheel(cx, -100.);
+        assert_eq!(content_top(cx), 0.);
+    }
+
+    #[gpui::test]
+    fn 現す振る舞いではクリックで移したフォーカスの後にキーを押してもバーを隠せる(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = open_scaffold(cx, TopAppBarScrollBehavior::EnterAlways, 2000.);
+        view.update(cx, |view, cx| {
+            view.bar = || {
+                TopAppBar::new("bar", "Title").navigation_icon(button("nav", ColorRole::OnSurface))
+            };
+            cx.notify();
+        });
+        frame(cx);
+        frame(cx);
+        cx.update(|window, _| window.activate_window());
+        // ナビゲーションのアイコン (左端の 48 の範囲) をクリックしてフォーカスを移し、何もしないキーを押す
+        cx.simulate_click(gpui::point(px(28.), px(32.)), gpui::Modifiers::none());
+        frame(cx);
+        cx.simulate_keystrokes("a");
+        frame(cx);
+        wheel(cx, -1000.);
+        assert_eq!(content_top(cx), 0., "バーを隠すこと");
+    }
+
+    #[gpui::test]
+    fn 現す振る舞いでは_large_の大きなタイトルの行だけを隠し_上の行の色を変える(
+        cx: &mut TestAppContext,
+    ) {
+        let (_, cx) = open_scaffold(cx, TopAppBarScrollBehavior::EnterAlways, 2000.);
+        let (container, scrolled) = cx.update(|_, cx| {
+            let theme = cx.md3_theme();
+            (
+                theme.color(ColorRole::Surface),
+                theme.color(ColorRole::SurfaceContainer),
+            )
+        });
+        let row_height = expanded_row_height(cx);
+        assert_eq!(content_top(cx), 64. + row_height);
+        assert_eq!(top_row_color(cx), Some(container));
+        wheel(cx, -(row_height / 2.));
+        assert_eq!(content_top(cx), 64. + row_height / 2.);
+        let half = easing(supplement::CONTAINER_COLOR_EASING)(0.5);
+        assert_eq!(
+            top_row_color(cx),
+            Some(container.blend(scrolled.opacity(half))),
+            "行の高さの半分を隠すと折りたたみの半分の色にすること"
+        );
+        let row_top = cx.update(|window, _| {
+            let scale = window.scale_factor();
+            window
+                .painted_quads()
+                .into_iter()
+                .find(|quad| quad.bounds.size.height.0 / scale == row_height)
+                .map(|quad| quad.bounds.origin.y.0 / scale)
+        });
+        assert_eq!(
+            row_top,
+            Some(64. - row_height / 2.),
+            "大きなタイトルの行は上へずらして下端を見せること"
+        );
+        wheel(cx, -1000.);
+        assert_eq!(content_top(cx), 64., "上の行は隠さないこと");
+        assert_eq!(top_row_color(cx), Some(scrolled));
+        wheel(cx, -100.);
+        assert_eq!(content_top(cx), 64. - 100.);
+        wheel(cx, 1000.);
+        assert_eq!(content_top(cx), 64. + row_height - 100.);
+        assert_eq!(top_row_color(cx), Some(container));
     }
 
     #[gpui::test]
