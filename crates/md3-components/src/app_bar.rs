@@ -496,7 +496,8 @@ impl ParentElement for TopAppBar {
 /// [`TopAppBarScaffold`] で内容をスクロールしたときのバーの振る舞い
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum TopAppBarScrollBehavior {
-    /// バーの高さを変えない。内容がバーの下に入り込んでいる間は、バーをスクロール中の色で塗る
+    /// バーの高さを変えない。Small のバーは、内容がバーの下に入り込んでいる間はスクロール中の色で塗る。
+    /// Medium と Large のバーは色を変えない (Compose の `pinnedScrollBehavior` と同じ)
     #[default]
     Pinned,
     /// Medium と Large のバーで、内容を下へスクロールすると、大きなタイトルの行を内容と一緒にスクロールして
@@ -719,8 +720,9 @@ impl RenderOnce for TopAppBarScaffold {
             bar.collapsed = Some(fraction);
             (bar, Some(row))
         } else {
+            // Compose と同じく、2 行のバーの色は折りたたんだ割合だけで決め、固定の振る舞いでは変えない。
             // Pixels の比較は -0 を 0 より小さいとするため、f32 で比べる
-            (self.bar.scrolled(offset / px(1.) > 0.), None)
+            (self.bar.scrolled(!two_rows && offset / px(1.) > 0.), None)
         };
         // EnterAlways では、隠している分だけバーや大きなタイトルの行を上へずらし、下端で切り取る
         let (bar_section, expanded_row) = match (enter_always, expanded_row) {
@@ -1655,10 +1657,29 @@ mod tests {
     }
 
     #[gpui::test]
-    fn 固定の振る舞いではバーの高さを変えずにスクロール中の色で塗る(
+    fn 固定の振る舞いでは_large_のバーの高さも色も変えない(
+        cx: &mut TestAppContext,
+    ) {
+        let (_, cx) = open_scaffold(cx, TopAppBarScrollBehavior::Pinned, 2000.);
+        let before = filled(cx, ColorRole::Surface);
+        let top = content_top(cx);
+        wheel(cx, -100.);
+        assert_eq!(content_top(cx), top - 100.);
+        assert_eq!(filled(cx, ColorRole::Surface), before);
+        assert_eq!(filled(cx, ColorRole::SurfaceContainer), vec![]);
+    }
+
+    #[gpui::test]
+    fn 固定の振る舞いでは_small_のバーの高さを変えずにスクロール中の色で塗る(
         cx: &mut TestAppContext,
     ) {
         let (view, cx) = open_scaffold(cx, TopAppBarScrollBehavior::Pinned, 2000.);
+        view.update(cx, |view, cx| {
+            view.bar = || TopAppBar::new("bar", "Title");
+            cx.notify();
+        });
+        frame(cx);
+        frame(cx);
         let width = cx.update(|window, _| window.viewport_size().width / px(1.));
         let [(_, _, _, height)] = filled(cx, ColorRole::Surface)[..] else {
             panic!("バーを 1 つの矩形で塗ること")
