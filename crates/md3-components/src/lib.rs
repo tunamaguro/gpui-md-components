@@ -1,4 +1,9 @@
 //! Material Design 3 の仕様に基づく gpui 用 UI コンポーネント
+//!
+//! [`gpui::App::reduce_motion`] が `true` の間、部品は状態が変わるときに中間の動きを描かずに変わった後の見た目へ切り替え、
+//! 進み具合が分からない表示の動きやカーソルの点滅のような繰り返す動きを止める。スクロールのような入力への追従は省かない。
+//! gpui は OS の動きを減らす設定を読まないため、利用側のアプリが OS や自身の設定から得た値を
+//! [`gpui::App::set_reduce_motion`] に渡すこと
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 

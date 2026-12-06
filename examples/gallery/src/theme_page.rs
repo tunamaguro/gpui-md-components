@@ -6,6 +6,7 @@ use gpui::{
     Refineable as _, Render, Rgba, SharedString, StatefulInteractiveElement as _, Styled as _,
     Window, div, px, size,
 };
+use md3_components::Switch;
 use md3_theme::md3_color::{ColorRole, ContrastLevel};
 use md3_theme::md3_tokens::elevation::Elevation;
 use md3_theme::md3_tokens::shape::ShapeKey;
@@ -49,7 +50,7 @@ impl Render for ThemePage {
                         .flex()
                         .flex_col()
                         .gap_8()
-                        .child(controls(theme))
+                        .child(controls(theme, cx.reduce_motion()))
                         .child(section(theme, "設定", settings(theme)))
                         .child(section(theme, "主なロールの組", pairs(theme)))
                         .child(section(theme, "すべてのロール", roles(theme)))
@@ -96,8 +97,8 @@ fn hex(color: Hsla) -> String {
     )
 }
 
-/// 明暗とコントラストレベルを切り替えるボタン
-fn controls(theme: &Theme) -> Div {
+/// 明暗とコントラストレベルを切り替えるボタンと、動きを減らす切り替え
+fn controls(theme: &Theme, reduce_motion: bool) -> Div {
     let settings = theme.settings();
     let button = |id: SharedString, label: &'static str, selected: bool| {
         let (bg, fg) = if selected {
@@ -162,6 +163,19 @@ fn controls(theme: &Theme) -> Div {
         ))
         .child(div().flex().flex_wrap().gap_2().children(appearance))
         .child(div().flex().flex_wrap().gap_2().children(contrast))
+        // gpui は OS の動きを減らす設定を読まないため、ここで切り替える
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_4()
+                .child(styled_text(theme, TypeScale::BodyLarge, "動きを減らす"))
+                .child(
+                    Switch::new("reduce-motion", reduce_motion)
+                        .aria_label("動きを減らす")
+                        .on_click(|checked: &bool, _, cx| cx.set_reduce_motion(*checked)),
+                ),
+        )
 }
 
 fn settings(theme: &Theme) -> Div {
