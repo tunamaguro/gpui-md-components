@@ -9,11 +9,15 @@
 
 //! MD3 のボトムシート
 
+use std::cell::Cell;
+use std::rc::Rc;
+use std::time::Duration;
+
 use gpui::{
-    AnimationExt, AnyElement, App, ElementId, FocusHandle, InteractiveElement, IntoElement,
-    ParentElement, Refineable, RenderOnce, SharedString, SpringAnimation, SpringPlayback,
-    StatefulInteractiveElement, StyleRefinement, Styled, Window, accesskit, canvas, div,
-    prelude::FluentBuilder, px, relative,
+    AnimationExt, AnyElement, App, DispatchPhase, ElementId, FocusHandle, InteractiveElement,
+    IntoElement, MouseButton, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Refineable,
+    RenderOnce, SharedString, SpringAnimation, SpringPlayback, StatefulInteractiveElement,
+    StyleRefinement, Styled, Window, accesskit, canvas, div, prelude::FluentBuilder, px, relative,
 };
 use gpui_headless::button::Button as HeadlessButton;
 use gpui_headless::dialog::{Dialog as HeadlessDialog, DismissReason};
@@ -24,6 +28,7 @@ use md3_theme::md3_tokens::component::{scrim, sheet_bottom as tokens};
 use md3_theme::md3_tokens::motion::MotionSchemeKey;
 use md3_theme::md3_tokens::{Dp, focus_ring};
 use md3_theme::{SharedTheme, ThemeExt, dp};
+use web_time::Instant;
 
 use crate::shape::Shaped;
 use crate::util;
@@ -33,6 +38,24 @@ const MAX_WIDTH: Dp = Dp(640.0);
 
 /// ドラッグハンドルの上下の余白 (Compose の `DragHandleVerticalPadding`)
 const DRAG_HANDLE_VERTICAL_PADDING: Dp = Dp(22.0);
+
+/// 押したまま動かした量がこれを超えるまでは、ドラッグとして扱わない。クリックの間のわずかな動きをドラッグにしない
+const DRAG_SLOP: Dp = Dp(8.0);
+
+/// ドラッグを離したとき、動いている向きの手前の開き具合からこれだけ離れていれば、先の開き具合へ移す
+/// (Compose の `BottomSheetDefaults.PositionalThreshold`)
+const POSITIONAL_THRESHOLD: Dp = Dp(56.0);
+
+/// ドラッグを離したときの速さ (dp/s) がこれ以上なら、動いている向きの開き具合へ移す
+/// (Compose の `BottomSheetDefaults.VelocityThreshold`)
+const VELOCITY_THRESHOLD: f32 = 125.0;
+
+/// ドラッグの速さを求める、離す前の移動の期間 (Compose の `VelocityTracker` の `HorizonMilliseconds`)
+const VELOCITY_HORIZON: Duration = Duration::from_millis(100);
+
+/// ドラッグの途中でこれより長く動かなかった場合は、止まる前の移動を速さに含めない。離す前にこれより長く動かなかった場合は速さを 0 にする
+/// (Compose の `VelocityTracker` の `AssumePointerMoveStoppedMilliseconds`)
+const POINTER_STOPPED: Duration = Duration::from_millis(40);
 
 type DismissHandler = Box<dyn Fn(&DismissReason, &mut Window, &mut App)>;
 
@@ -231,7 +254,90 @@ pub enum BottomSheetValue {
     Expanded,
 }
 
-type ValueChangeHandler = Box<dyn Fn(&BottomSheetValue, &mut Window, &mut App)>;
+type ValueChangeHandler = Rc<dyn Fn(&BottomSheetValue, &mut Window, &mut App)>;
+
+/// ドラッグハンドルを押してから離すまでの状態
+struct SheetDrag {
+    /// 押した位置の y
+    origin: Pixels,
+    /// 押したときのシートの見えている高さ
+    origin_rise: Pixels,
+    /// 押したまま [`DRAG_SLOP`] を超えて動かしたか
+    moved: bool,
+    /// 今のシートの見えている高さ
+    rise: Pixels,
+    /// 速さを求める、移動の時刻と位置の y。古い順
+    samples: Vec<(Instant, Pixels)>,
+}
+
+/// ドラッグの状態。押していない間は `drag` が `None`
+#[derive(Default)]
+struct DragState {
+    drag: Option<SheetDrag>,
+    /// 直前のドラッグを離した後、ドラッグハンドルのクリックとして扱わない間 true。次の描画か次に押したときに戻す
+    suppress_click: bool,
+}
+
+/// `samples` の最後の位置での、上向きを正とする速さ (px/s)。
+/// Compose の `VelocityTracker` と同じく、最後から [`VELOCITY_HORIZON`] の間の、[`POINTER_STOPPED`] より長く止まらずに
+/// 続いた移動から求める。最小二乗法の代わりに、その最初と最後の位置の差を使う
+fn release_velocity(samples: &[(Instant, Pixels)]) -> f32 {
+    let Some(&(last_time, last_y)) = samples.last() else {
+        return 0.;
+    };
+    let mut first = (last_time, last_y);
+    for &(time, y) in samples.iter().rev().skip(1) {
+        if last_time.duration_since(time) > VELOCITY_HORIZON
+            || first.0.duration_since(time) > POINTER_STOPPED
+        {
+            break;
+        }
+        first = (time, y);
+    }
+    let elapsed = last_time.duration_since(first.0).as_secs_f32();
+    if elapsed <= 0. {
+        return 0.;
+    }
+    (first.1 - last_y) / px(1.) / elapsed
+}
+
+/// 見えている高さ `rise`、上向きを正とする速さ `velocity` (dp/s) でドラッグを離したときに移す開き具合。
+/// 一部だけのときの高さが `partial`、開いたときの高さが `expanded`。
+/// Compose の `AnchoredDraggable` の `computeTarget` と同じ規則で決める
+fn release_target(
+    rise: Pixels,
+    partial: Pixels,
+    expanded: Pixels,
+    velocity: f32,
+) -> BottomSheetValue {
+    if velocity == 0. {
+        return if expanded - rise < rise - partial {
+            BottomSheetValue::Expanded
+        } else {
+            BottomSheetValue::PartiallyExpanded
+        };
+    }
+    let upward = velocity > 0.;
+    if velocity.abs() >= VELOCITY_THRESHOLD {
+        return if upward {
+            BottomSheetValue::Expanded
+        } else {
+            BottomSheetValue::PartiallyExpanded
+        };
+    }
+    let threshold = dp(POSITIONAL_THRESHOLD);
+    if upward {
+        if rise - partial >= threshold {
+            BottomSheetValue::Expanded
+        } else {
+            BottomSheetValue::PartiallyExpanded
+        }
+    } else if expanded - rise >= threshold {
+        BottomSheetValue::PartiallyExpanded
+    } else {
+        BottomSheetValue::Expanded
+    }
+}
 
 /// MD3 の標準のボトムシート (Compose の `BottomSheetScaffold` のシート)
 ///
@@ -246,8 +352,7 @@ type ValueChangeHandler = Box<dyn Fn(&BottomSheetValue, &mut Window, &mut App)>;
 /// [`BottomSheetValue::PartiallyExpanded`] の間は描かない (Tab で到達できず、支援技術にも公開されない)。
 /// シートの高さは並べた内容に合わせて親の高さまで伸び、収まらない場合は、ドラッグハンドルより下が縦にスクロールする。
 /// 開くときは、シートは一部だけの位置から DefaultSpatial のバネで動く。一部だけにするときは、すぐにその位置へ戻る。
-/// Compose と異なり、一部だけのときの高さは固定の値ではなく、ドラッグハンドルと peek の内容の高さになる。
-/// ドラッグで動かす操作は持たない
+/// Compose と異なり、一部だけのときの高さは固定の値ではなく、ドラッグハンドルと peek の内容の高さになる
 ///
 /// 余白は付けないため、子の要素で付けること。子はシートの角丸で切り抜かないため、
 /// ドラッグハンドルを置かずに背景を付けた子がシートの上端に来る場合 (スクロールで上端に来る場合を含む) は、
@@ -256,6 +361,14 @@ type ValueChangeHandler = Box<dyn Fn(&BottomSheetValue, &mut Window, &mut App)>;
 /// - [`StandardBottomSheet::drag_handle`] を設定すると、シートの上端に開き具合を切り替えるボタン (ドラッグハンドル) を置く。
 ///   クリック・フォーカス中の Enter と Space・支援技術からのクリック操作で、[`StandardBottomSheet::on_value_change`] の
 ///   ハンドラに、もう一方の開き具合を渡す。ハンドラを設定しない場合と子の要素が無い場合、ドラッグハンドルは無効のボタンになる
+/// - ドラッグハンドルの行を左ボタンで押したまま上下に 8dp より大きく動かすと、シートはポインターに付いて、
+///   一部だけの位置と開いた位置の間を動く。動かしている間は子の要素も描く。離すと、離す直前の速さが 125dp/s 以上なら
+///   その向きの開き具合を、それより遅ければ動いている向きの手前の開き具合から 56dp 以上離れたかで決めた開き具合を、
+///   止まってから離した場合は近い方の開き具合を、今と違えばハンドラに渡す (Compose の `AnchoredDraggable` と同じ規則)。
+///   離した後は、開くならその位置からバネで動き、一部だけにするならすぐにその位置へ戻る。
+///   ドラッグを離したときは、ドラッグハンドルのクリックとして扱わない。
+///   Compose と異なり、ドラッグはドラッグハンドルの行から始め、シートの内容からは始めない。離したときの速さはバネに引き継がない。
+///   ドラッグハンドルが無効の間と、一部だけの状態で一度も描いていない間は動かせない
 /// - 子の要素か内容の領域にフォーカスがあるまま一部だけにすると、フォーカスをドラッグハンドルへ移す。
 ///   ドラッグハンドルが無いか無効なら、Tab では到達しないシート自身へ移し、キーボードの操作の後ならシートにフォーカスリングを描く。
 ///   変わった描画の後にフォーカスが別の要素へ移されていれば移さない
@@ -321,7 +434,7 @@ impl StandardBottomSheet {
         self
     }
 
-    /// ドラッグハンドルで開き具合を切り替えるよう求められたときに、求められた開き具合を渡して `handler` を呼ぶ。
+    /// ドラッグハンドルのクリックかドラッグで開き具合を切り替えるよう求められたときに、求められた開き具合を渡して `handler` を呼ぶ。
     /// 複数回呼んだ場合は最後に渡した `handler` だけを呼ぶ
     ///
     /// 切り替えるには、`handler` で呼び出し側の状態を更新し、次の描画で [`StandardBottomSheet::new`] に渡すこと。
@@ -330,7 +443,7 @@ impl StandardBottomSheet {
         mut self,
         handler: impl Fn(&BottomSheetValue, &mut Window, &mut App) + 'static,
     ) -> Self {
-        self.on_value_change = Some(Box::new(handler));
+        self.on_value_change = Some(Rc::new(handler));
         self
     }
 
@@ -357,7 +470,7 @@ impl RenderOnce for StandardBottomSheet {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = self.theme.unwrap_or_else(|| cx.md3_theme().clone());
         let expanded = self.value == BottomSheetValue::Expanded;
-        let (height, partial_height, was_expanded) =
+        let (height, partial_height, was_expanded, drag_state) =
             window.with_element_namespace(self.id.clone(), |window| {
                 (
                     // 前の描画で測ったシートの高さ
@@ -366,9 +479,27 @@ impl RenderOnce for StandardBottomSheet {
                     window.use_keyed_state("partial-height", cx, |_, _| px(0.)),
                     // 前の描画で開いていたか
                     window.use_keyed_state("was-expanded", cx, |_, _| expanded),
+                    window.use_keyed_state("drag", cx, |_, _| DragState::default()),
                 )
             });
         let measured = (*height.read(cx), *partial_height.read(cx));
+        // ドラッグを離した後の描画では、離したときのクリックはもう届いているため、クリックを扱わない状態を戻す
+        if drag_state.read(cx).drag.is_none() && drag_state.read(cx).suppress_click {
+            drag_state.update(cx, |state, _| state.suppress_click = false);
+        }
+        let interactive = self.on_value_change.is_some() && !self.children.is_empty();
+        // ドラッグの途中でドラッグハンドルが無効になると、離す操作を受けないため、ドラッグを終える
+        if !interactive && drag_state.read(cx).drag.is_some() {
+            drag_state.update(cx, |state, _| state.drag = None);
+        }
+        // ドラッグハンドルを押したまま動かしている間のシートの見えている高さ
+        let dragged_rise = drag_state
+            .read(cx)
+            .drag
+            .as_ref()
+            .filter(|drag| drag.moved)
+            .map(|drag| drag.rise);
+        let dragging = dragged_rise.is_some();
         let measure = canvas(
             move |bounds, window, cx| {
                 let size = bounds.size.height;
@@ -376,7 +507,8 @@ impl RenderOnce for StandardBottomSheet {
                     height.update(cx, |height, _| *height = size);
                     window.request_animation_frame();
                 }
-                if !expanded && *partial_height.read(cx) != size {
+                // ドラッグ中は一部だけのときも子の要素を描くため、一部だけの高さとして測らない
+                if !expanded && !dragging && *partial_height.read(cx) != size {
                     partial_height.update(cx, |height, _| *height = size);
                 }
             },
@@ -389,7 +521,6 @@ impl RenderOnce for StandardBottomSheet {
         let drag_focus = self.drag_handle.as_ref().map(|_| {
             util::keyed_focus_handle(&(self.id.clone(), "drag-handle").into(), window, cx)
         });
-        let interactive = self.on_value_change.is_some() && !self.children.is_empty();
         // 一部だけにして子の要素が消えるとき、フォーカスを移す先。無効のドラッグハンドルはフォーカスを受けないため、シートへ移す
         let trigger = drag_focus
             .clone()
@@ -420,6 +551,93 @@ impl RenderOnce for StandardBottomSheet {
             theme.clone(),
             tokens::DOCKED_CONTAINER_SHAPE,
         );
+        let (sheet_height, partial) = measured;
+        // 描いたシートの見えている高さ。ドラッグを始めた位置の高さに使う
+        let visible_rise = Rc::new(Cell::new(sheet_height));
+        let value = self.value;
+        let on_value_change = self.on_value_change.clone().filter(|_| interactive);
+        // gpui の要素のマウスのリスナーは、ポインターが要素の上にある間しか移動を受けないため、ドラッグ中はウィンドウ全体で受ける
+        let drag_listener = on_value_change.clone().map(|handler| {
+            let drag_state = drag_state.clone();
+            canvas(
+                |_, _, _| {},
+                move |_, _, window, cx| {
+                    if drag_state.read(cx).drag.is_none() {
+                        return;
+                    }
+                    // 離したときに求める開き具合を決め、ドラッグを終える。離す操作が届かないまま、押していない移動を受けた場合は速さを 0 とする
+                    let finish = {
+                        let drag_state = drag_state.clone();
+                        Rc::new(
+                            move |released: Option<Pixels>, window: &mut Window, cx: &mut App| {
+                                let Some(mut drag) =
+                                    drag_state.update(cx, |state, _| state.drag.take())
+                                else {
+                                    return;
+                                };
+                                window.refresh();
+                                if !drag.moved {
+                                    return;
+                                }
+                                drag_state.update(cx, |state, _| state.suppress_click = true);
+                                let velocity = match released {
+                                    Some(y) => {
+                                        drag.samples.push((cx.background_executor().now(), y));
+                                        release_velocity(&drag.samples) / (dp(Dp(1.)) / px(1.))
+                                    }
+                                    None => 0.,
+                                };
+                                let target =
+                                    release_target(drag.rise, partial, sheet_height, velocity);
+                                if target != value {
+                                    handler(&target, window, cx);
+                                }
+                            },
+                        )
+                    };
+                    let on_move = finish.clone();
+                    let drag_state = drag_state.clone();
+                    // 後から描いた要素が Bubble で伝播を止めても受けるよう、Capture で受ける
+                    window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                        if phase != DispatchPhase::Capture {
+                            return;
+                        }
+                        // ウィンドウの外でボタンを離した場合は離す操作が届かないため、移動のときにも確かめる
+                        if event.pressed_button != Some(MouseButton::Left) {
+                            on_move(None, window, cx);
+                            return;
+                        }
+                        let now = cx.background_executor().now();
+                        let changed = drag_state.update(cx, |state, _| {
+                            let Some(drag) = state.drag.as_mut() else {
+                                return false;
+                            };
+                            let delta = drag.origin - event.position.y;
+                            if !drag.moved && delta.abs() <= dp(DRAG_SLOP) {
+                                return false;
+                            }
+                            drag.moved = true;
+                            drag.rise = (drag.origin_rise + delta)
+                                .clamp(partial, sheet_height.max(partial));
+                            drag.samples
+                                .retain(|(time, _)| now.duration_since(*time) <= VELOCITY_HORIZON);
+                            drag.samples.push((now, event.position.y));
+                            true
+                        });
+                        if changed {
+                            window.refresh();
+                        }
+                    });
+                    window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+                        if phase == DispatchPhase::Capture && event.button == MouseButton::Left {
+                            finish(Some(event.position.y), window, cx);
+                        }
+                    });
+                },
+            )
+            .absolute()
+            .size_full()
+        });
         let drag_handle = self.drag_handle.zip(drag_focus).map(|(label, focus)| {
             let focus_visible = gpui_headless::is_focus_visible(&focus, window, cx);
             let next = if expanded {
@@ -434,7 +652,13 @@ impl RenderOnce for StandardBottomSheet {
                 .aria_expanded(expanded)
                 .disabled(!interactive)
                 .when_some(self.on_value_change, |this, handler| {
-                    this.on_click(move |_, window, cx| handler(&next, window, cx))
+                    let drag_state = drag_state.clone();
+                    this.on_click(move |_, window, cx| {
+                        // ドラッグを離したときは、離したときに開き具合を求めているため、そのクリックを扱わない
+                        if !drag_state.read(cx).suppress_click {
+                            handler(&next, window, cx)
+                        }
+                    })
                 })
                 .flex()
                 .items_center()
@@ -453,7 +677,32 @@ impl RenderOnce for StandardBottomSheet {
                         .rounded_full()
                         .bg(theme.color(tokens::DOCKED_DRAG_HANDLE_COLOR)),
                 );
-            div().flex().flex_none().justify_center().child(button)
+            div()
+                .flex()
+                .flex_none()
+                .justify_center()
+                // 一部だけのときの高さを測る前は、動かせる範囲の下端が決まらないため、ドラッグを始めない
+                .when(on_value_change.is_some() && partial > px(0.), |this| {
+                    let drag_state = drag_state.clone();
+                    let visible_rise = visible_rise.clone();
+                    this.on_mouse_down(MouseButton::Left, move |event, window, cx| {
+                        let now = cx.background_executor().now();
+                        let rise = visible_rise.get();
+                        drag_state.update(cx, |state, _| {
+                            state.suppress_click = false;
+                            state.drag = Some(SheetDrag {
+                                origin: event.position.y,
+                                origin_rise: rise,
+                                moved: false,
+                                rise,
+                                samples: vec![(now, event.position.y)],
+                            });
+                        });
+                        // ドラッグ中の移動と離す操作は、次の描画で登録するリスナーで受ける
+                        window.refresh();
+                    })
+                })
+                .child(button)
         });
         let content_focus =
             util::keyed_focus_handle(&(self.id.clone(), "content").into(), window, cx);
@@ -485,7 +734,8 @@ impl RenderOnce for StandardBottomSheet {
                     .min_h_0()
                     .children(self.peek)
                     .child(
-                        DisclosurePanel::new("expanded-content", expanded, &trigger)
+                        // ドラッグで動かしている間は、開いたときの高さまで動かせるよう子の要素も描く
+                        DisclosurePanel::new("expanded-content", expanded || dragging, &trigger)
                             .flex()
                             .flex_col()
                             .children(self.children),
@@ -512,31 +762,44 @@ impl RenderOnce for StandardBottomSheet {
             .text_color(theme.color(ColorRole::OnSurface))
             .child(container)
             .child(measure)
+            .children(drag_listener)
             .children(drag_handle)
             .child(content)
             .when(sheet_focus_visible, |this| this.child(focus_ring(false)));
         sheet.style().refine(&self.style);
         // 静止したシートは親の下端に揃える。開く途中は、一部だけの位置 (親の下端からハンドルと peek の高さ) から
         // 測ったシートの高さまで上へ動かし、それより下は親の下端で切り取る。開いた最初の描画では前の描画の高さを使うが、
-        // 進み具合が 0 の位置は一部だけの位置と同じになる。行き過ぎて戻るバネでは、下端が親の下端から離れないよう 1 で止める
-        let (sheet_height, partial) = measured;
+        // 進み具合が 0 の位置は一部だけの位置と同じになる。行き過ぎて戻るバネでは、下端が親の下端から離れないよう 1 で止める。
+        // ドラッグ中は、ドラッグした高さに対応する進み具合へバネを確定させ、離した後はそこから動かす
+        let range = (sheet_height - partial).max(px(0.));
+        let dragged = dragged_rise.map(|rise| {
+            // 一部だけから動かし始めた最初の描画では、子の要素を含む高さをまだ測っていないため、一部だけの位置に置く
+            if range > px(0.) {
+                (rise - partial) / range
+            } else {
+                0.
+            }
+        });
+        let open = expanded || dragged.is_some();
         let sheet = sheet.with_spring(
             (self.id, "offset"),
             SpringAnimation::new(theme.spring(MotionSchemeKey::DefaultSpatial))
-                .to(expanded)
+                .to(dragged.unwrap_or(if expanded { 1. } else { 0. }))
                 // 一部だけにするとすぐに位置を戻すため、バネも 0 に確定させ、次に開くときに一部だけの位置から動かす
-                .playback(if expanded {
+                .playback(if expanded && dragged.is_none() {
                     SpringPlayback::Running
                 } else {
                     SpringPlayback::Completed
                 }),
-            move |this, phase| {
-                let progress = phase.0.min(1.);
+            move |this, progress| {
+                let progress = progress.min(1.);
                 // 上端と下端の両方を決めると高さが移動量で決まるため、動く途中は上端だけで位置を決める
-                if expanded && progress < 1. {
-                    let rise = partial + (sheet_height - partial).max(px(0.)) * progress;
+                if open && progress < 1. {
+                    let rise = partial + range * progress;
+                    visible_rise.set(rise);
                     this.top(relative(1.)).mt(-rise)
                 } else {
+                    visible_rise.set(sheet_height);
                     this.bottom_0()
                 }
             },
@@ -820,15 +1083,17 @@ mod tests {
         }
     }
 
+    /// `value` の開き具合で最初に描いたシートのビュー
     fn open_standard(
         cx: &mut TestAppContext,
+        value: BottomSheetValue,
     ) -> (gpui::Entity<StandardView>, &mut VisualTestContext) {
         cx.update(crate::init);
         let (view, cx) = cx.add_window_view(move |window, cx| {
             cx.init_md3_theme(window);
             cx.set_reduce_motion(true);
             StandardView {
-                value: BottomSheetValue::PartiallyExpanded,
+                value,
                 requested: Vec::new(),
                 peek: 50.,
                 width: 600.,
@@ -902,7 +1167,7 @@ mod tests {
     fn 一部だけのときはハンドルと_peek_の内容だけを描き_開くと子の要素も描く(
         cx: &mut TestAppContext,
     ) {
-        let (view, cx) = open_standard(cx);
+        let (view, cx) = open_standard(cx, BottomSheetValue::PartiallyExpanded);
         assert_eq!(red_top(cx), 400. - 50.);
         assert_eq!(origin_of(cx, gpui::blue()), None, "子の要素は描かないこと");
         set_value(&view, cx, BottomSheetValue::Expanded);
@@ -914,7 +1179,7 @@ mod tests {
     fn ドラッグハンドルはクリックとエンターキーで開き具合を切り替えるよう求める(
         cx: &mut TestAppContext,
     ) {
-        let (view, cx) = open_standard(cx);
+        let (view, cx) = open_standard(cx, BottomSheetValue::PartiallyExpanded);
         cx.update(|window, _| window.activate_window());
         cx.simulate_keystrokes("tab");
         standard_frame(cx);
@@ -941,7 +1206,7 @@ mod tests {
 
     #[gpui::test]
     fn 標準のシートは親の高さまでしか伸びない(cx: &mut TestAppContext) {
-        let (view, cx) = open_standard(cx);
+        let (view, cx) = open_standard(cx, BottomSheetValue::PartiallyExpanded);
         view.update(cx, |view, cx| {
             view.peek = 1000.;
             cx.notify();
@@ -954,7 +1219,7 @@ mod tests {
     fn 標準のシートは幅_640_までに収めて親の中央に置く(
         cx: &mut TestAppContext,
     ) {
-        let (view, cx) = open_standard(cx);
+        let (view, cx) = open_standard(cx, BottomSheetValue::PartiallyExpanded);
         view.update(cx, |view, cx| {
             view.width = 1000.;
             cx.notify();
@@ -970,7 +1235,7 @@ mod tests {
     fn 一部だけのときに_peek_の高さが変わっても_同じ描画で下端に揃える(
         cx: &mut TestAppContext,
     ) {
-        let (view, cx) = open_standard(cx);
+        let (view, cx) = open_standard(cx, BottomSheetValue::PartiallyExpanded);
         view.update(cx, |view, _| view.peek = 80.);
         // 測った高さによる描き直しを挟まず、高さが変わった 1 回の描画だけを確かめる
         cx.update(|window, cx| {
@@ -982,7 +1247,7 @@ mod tests {
 
     #[gpui::test]
     fn シートの上のクリックは下の要素に届かない(cx: &mut TestAppContext) {
-        let (view, cx) = open_standard(cx);
+        let (view, cx) = open_standard(cx, BottomSheetValue::PartiallyExpanded);
         cx.simulate_click(point(px(100.), px(390.)), Modifiers::none());
         standard_frame(cx);
         assert_eq!(view.read_with(cx, |view, _| view.background_clicks), 0);
@@ -999,7 +1264,7 @@ mod tests {
     fn 子の要素にフォーカスがあるまま一部だけにすると_ハンドルへフォーカスを移す(
         cx: &mut TestAppContext,
     ) {
-        let (view, cx) = open_standard(cx);
+        let (view, cx) = open_standard(cx, BottomSheetValue::PartiallyExpanded);
         set_value(&view, cx, BottomSheetValue::Expanded);
         cx.update(|window, _| window.activate_window());
         // ドラッグハンドルの次に子の要素のボタンへ移る
@@ -1033,7 +1298,7 @@ mod tests {
     fn ハンドルが無いと_子の要素にフォーカスがあるまま一部だけにしたときシートへフォーカスを移す(
         cx: &mut TestAppContext,
     ) {
-        let (view, cx) = open_standard(cx);
+        let (view, cx) = open_standard(cx, BottomSheetValue::PartiallyExpanded);
         view.update(cx, |view, cx| {
             view.handle = false;
             view.value = BottomSheetValue::Expanded;
@@ -1074,7 +1339,7 @@ mod tests {
     fn ハンドラが無いと_子の要素にフォーカスがあるまま一部だけにしたとき無効のハンドルではなくシートへフォーカスを移す(
         cx: &mut TestAppContext,
     ) {
-        let (view, cx) = open_standard(cx);
+        let (view, cx) = open_standard(cx, BottomSheetValue::PartiallyExpanded);
         view.update(cx, |view, cx| {
             view.interactive = false;
             view.value = BottomSheetValue::Expanded;
@@ -1116,7 +1381,7 @@ mod tests {
     fn 内容の領域にフォーカスがあるまま一部だけにすると_ハンドルへフォーカスを移す(
         cx: &mut TestAppContext,
     ) {
-        let (view, cx) = open_standard(cx);
+        let (view, cx) = open_standard(cx, BottomSheetValue::PartiallyExpanded);
         // 開いたときに内容が親に収まらず、内容の領域が Tab で到達できるようにする
         view.update(cx, |view, cx| {
             view.peek = 300.;
@@ -1155,11 +1420,165 @@ mod tests {
         );
     }
 
+    /// ドラッグハンドルの中央の x
+    const HANDLE_X: f32 = 300.;
+
+    fn mouse_down(cx: &mut VisualTestContext, y: f32) {
+        cx.simulate_mouse_down(
+            point(px(HANDLE_X), px(y)),
+            MouseButton::Left,
+            Modifiers::none(),
+        );
+        standard_frame(cx);
+    }
+
+    /// `after` だけ時計を進めてから、左ボタンを押したまま `y` へ動かす
+    fn drag_to(cx: &mut VisualTestContext, y: f32, after: Duration) {
+        cx.executor().advance_clock(after);
+        cx.simulate_mouse_move(
+            point(px(HANDLE_X), px(y)),
+            MouseButton::Left,
+            Modifiers::none(),
+        );
+        standard_frame(cx);
+    }
+
+    fn mouse_up(cx: &mut VisualTestContext, y: f32) {
+        cx.simulate_mouse_up(
+            point(px(HANDLE_X), px(y)),
+            MouseButton::Left,
+            Modifiers::none(),
+        );
+        standard_frame(cx);
+    }
+
+    fn requested(
+        view: &gpui::Entity<StandardView>,
+        cx: &mut VisualTestContext,
+    ) -> Vec<BottomSheetValue> {
+        view.read_with(cx, |view, _| view.requested.clone())
+    }
+
+    #[gpui::test]
+    fn ドラッグハンドルを押したまま動かすと_シートが付いて動き_離すと近い方の開き具合を求める(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = open_standard(cx, BottomSheetValue::PartiallyExpanded);
+        // 一部だけのシートは親の高さ 400 から 98 (ハンドル 48 と peek 50) だけ上に出る
+        assert_eq!(red_top(cx), 400. - 98. + HANDLE);
+        let start = 400. - 98. + HANDLE / 2.;
+        mouse_down(cx, start);
+        drag_to(cx, start - 4., Duration::ZERO);
+        assert_eq!(
+            red_top(cx),
+            400. - 98. + HANDLE,
+            "わずかな動きでは動かさない"
+        );
+        // 動かし始めた描画で子の要素を含む高さを測り、その後の移動で付いて動く
+        drag_to(cx, start - 10., Duration::ZERO);
+        drag_to(cx, start - 100., Duration::ZERO);
+        assert_eq!(red_top(cx), 400. - 198. + HANDLE);
+        assert_eq!(
+            origin_of(cx, gpui::blue()).map(|(_, y)| y),
+            Some(400. - 198. + HANDLE + 50.),
+            "動かしている間は子の要素も描くこと"
+        );
+        // 止めて離すと近い方の開き具合へ戻る。見えている高さ 198 は一部だけの 98 に近い
+        mouse_up(cx, start - 100.);
+        assert_eq!(requested(&view, cx), []);
+        assert_eq!(red_top(cx), 400. - 98. + HANDLE);
+        // 開いたときの高さ 318 に近い 248 で離すと開く
+        mouse_down(cx, start);
+        drag_to(cx, start - 10., Duration::ZERO);
+        drag_to(cx, start - 150., Duration::ZERO);
+        mouse_up(cx, start - 150.);
+        assert_eq!(
+            requested(&view, cx),
+            [BottomSheetValue::Expanded],
+            "離したときのクリックでは開き具合を求めないこと"
+        );
+        assert_eq!(red_top(cx), 400. - 318. + HANDLE);
+    }
+
+    #[gpui::test]
+    fn 離す操作が届かないまま押していない移動を受けると_速さを_0_としてドラッグを終える(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = open_standard(cx, BottomSheetValue::PartiallyExpanded);
+        let start = 400. - 98. + HANDLE / 2.;
+        mouse_down(cx, start);
+        // 速く 20 上へ動かす。離せば開く速さだが、見えている高さ 118 は一部だけの 98 に近い
+        drag_to(cx, start - 10., Duration::from_millis(10));
+        drag_to(cx, start - 20., Duration::from_millis(10));
+        cx.simulate_mouse_move(
+            point(px(HANDLE_X), px(start - 20.)),
+            None,
+            Modifiers::none(),
+        );
+        standard_frame(cx);
+        assert_eq!(requested(&view, cx), []);
+        assert_eq!(red_top(cx), 400. - 98. + HANDLE);
+        // ドラッグを終えたため、その後の移動では動かない
+        drag_to(cx, start - 100., Duration::ZERO);
+        assert_eq!(red_top(cx), 400. - 98. + HANDLE);
+    }
+
+    #[gpui::test]
+    fn 一部だけの状態で描く前は_ドラッグを始めない(cx: &mut TestAppContext) {
+        let (view, cx) = open_standard(cx, BottomSheetValue::Expanded);
+        // 開いたシートは親の高さ 400 から 318 だけ上に出る
+        assert_eq!(red_top(cx), 400. - 318. + HANDLE);
+        let start = 400. - 318. + HANDLE / 2.;
+        mouse_down(cx, start);
+        drag_to(cx, start + 10., Duration::ZERO);
+        drag_to(cx, start + 300., Duration::ZERO);
+        assert_eq!(red_top(cx), 400. - 318. + HANDLE);
+        mouse_up(cx, start + 300.);
+        assert_eq!(requested(&view, cx), []);
+    }
+
+    #[gpui::test]
+    fn ドラッグを速く離すと_その向きの開き具合を求める(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = open_standard(cx, BottomSheetValue::PartiallyExpanded);
+        let start = 400. - 98. + HANDLE / 2.;
+        mouse_down(cx, start);
+        // 20ms で 20 上へ動かす (1000/s)
+        drag_to(cx, start - 10., Duration::from_millis(10));
+        drag_to(cx, start - 20., Duration::from_millis(10));
+        mouse_up(cx, start - 20.);
+        assert_eq!(requested(&view, cx), [BottomSheetValue::Expanded]);
+    }
+
+    #[gpui::test]
+    fn ドラッグをゆっくり離すと_手前の開き具合から_56_離れたかで決める(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = open_standard(cx, BottomSheetValue::PartiallyExpanded);
+        set_value(&view, cx, BottomSheetValue::Expanded);
+        let start = 400. - 318. + HANDLE / 2.;
+        let slowly_release = |cx: &mut VisualTestContext, distance: f32| {
+            mouse_down(cx, start);
+            drag_to(cx, start + distance - 4., Duration::ZERO);
+            // 止まってから最後の 30ms で 2 下へ動かす (約 67/s の下向き)。それより前の移動は速さに含めない
+            drag_to(cx, start + distance - 2., Duration::from_millis(50));
+            drag_to(cx, start + distance, Duration::from_millis(30));
+            mouse_up(cx, start + distance);
+        };
+        // 下へ 40 では、開いたときの位置から 56 離れていない
+        slowly_release(cx, 40.);
+        assert_eq!(requested(&view, cx), []);
+        // 下へ 64 では、近いのは開いたときの位置だが、56 離れたため一部だけにする
+        slowly_release(cx, 64.);
+        assert_eq!(requested(&view, cx), [BottomSheetValue::PartiallyExpanded]);
+    }
+
     #[gpui::test]
     fn 子の要素が無いとドラッグハンドルは開き具合を切り替えない(
         cx: &mut TestAppContext,
     ) {
-        let (view, cx) = open_standard(cx);
+        let (view, cx) = open_standard(cx, BottomSheetValue::PartiallyExpanded);
         view.update(cx, |view, cx| {
             view.children = false;
             cx.notify();
@@ -1175,7 +1594,7 @@ mod tests {
 
     #[gpui::test]
     fn 親より高い内容は末尾までスクロールできる(cx: &mut TestAppContext) {
-        let (view, cx) = open_standard(cx);
+        let (view, cx) = open_standard(cx, BottomSheetValue::PartiallyExpanded);
         view.update(cx, |view, cx| {
             view.peek = 1000.;
             view.value = BottomSheetValue::Expanded;
@@ -1200,7 +1619,7 @@ mod tests {
     fn 一部だけにした直後に開き直すと一部だけの位置から動かし_親の下端で切り取る(
         cx: &mut TestAppContext,
     ) {
-        let (view, cx) = open_standard(cx);
+        let (view, cx) = open_standard(cx, BottomSheetValue::PartiallyExpanded);
         // 開くときは動きを減らしてすぐに開き終え、一部だけにする前から動きを減らさない
         set_value(&view, cx, BottomSheetValue::Expanded);
         assert_eq!(red_top(cx), 400. - 270.);
