@@ -9,7 +9,7 @@
 
 //! MD3 のトップアプリバー
 
-use std::time::Instant;
+use web_time::Instant;
 
 use gpui::{
     AnimationExt, AnyElement, App, Div, ElementId, Hsla, InteractiveElement, IntoElement,
