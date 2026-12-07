@@ -29,6 +29,8 @@ use crate::{
 /// - ダイアログとアンカーの外でマウスのボタンを押すと、閉じるよう求める
 /// - 閉じたとき、フォーカスがダイアログの中にあれば、ボタンへ戻す
 ///
+/// アンカーがスクロールで切り取られて見えなくなっても、閉じるよう求めない (Compose の `Popup` と同じ)
+///
 /// 支援技術には、モーダルでない role `dialog` として公開される。名前は `aria_label` で与えること。
 /// 開閉するボタンには、ダイアログを開くことと開いているかどうかを公開すること
 /// ([`crate::button::Button::dialog_trigger`])。
@@ -509,5 +511,89 @@ mod tests {
             view.read_with(cx, |view, _| view.requests.borrow().clone()),
             [false]
         );
+    }
+
+    /// 高さ 100 のスクロール領域の先頭にアンカーを置き、その下に高さ 400 の内容を続けるビュー
+    struct ScrolledAnchorView {
+        expanded: bool,
+        trigger: FocusHandle,
+        inside: FocusHandle,
+        scroll: gpui::ScrollHandle,
+    }
+
+    impl Render for ScrolledAnchorView {
+        fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let entity = cx.entity();
+            div().size_full().child(
+                crate::scroll_area::ScrollArea::new("area")
+                    .track_scroll(&self.scroll)
+                    .flex_none()
+                    .h(px(100.))
+                    .child(
+                        div()
+                            .relative()
+                            .flex_none()
+                            .h(px(20.))
+                            .child(
+                                Button::new("trigger")
+                                    .track_focus(&self.trigger)
+                                    .size(px(20.)),
+                            )
+                            .child(
+                                Popover::new("popover", self.expanded, &self.trigger)
+                                    .aria_label("Popover")
+                                    .initial_focus(&self.inside)
+                                    .on_expanded_change(move |expanded, _, cx| {
+                                        entity.update(cx, |view, cx| {
+                                            view.expanded = *expanded;
+                                            cx.notify();
+                                        })
+                                    })
+                                    .w(px(100.))
+                                    .child(
+                                        Button::new("inside").track_focus(&self.inside).h(px(20.)),
+                                    ),
+                            ),
+                    )
+                    .child(div().flex_none().h(px(400.))),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn アンカーがスクロールで隠れても閉じず_escape_で閉じるとボタンが見えるまでスクロールする(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = add_test_window(cx, |_, cx| ScrolledAnchorView {
+            expanded: false,
+            trigger: cx.focus_handle(),
+            inside: cx.focus_handle(),
+            scroll: gpui::ScrollHandle::new(),
+        });
+        cx.run_until_parked();
+        view.update(cx, |view, cx| {
+            view.expanded = true;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let (scroll, inside) =
+            view.read_with(cx, |view, _| (view.scroll.clone(), view.inside.clone()));
+        assert!(cx.update(|window, _| inside.is_focused(window)));
+        scroll.set_offset(point(px(0.), px(-200.)));
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        assert_eq!(scroll.offset().y, px(-200.));
+        assert!(
+            view.read_with(cx, |view, _| view.expanded),
+            "隠れても閉じないこと"
+        );
+        press_key(cx, "escape");
+        let (expanded, trigger) =
+            view.read_with(cx, |view, _| (view.expanded, view.trigger.clone()));
+        assert!(!expanded);
+        assert!(cx.update(|window, _| trigger.is_focused(window)));
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        assert_eq!(scroll.offset().y, px(0.), "ボタンが見える位置まで戻すこと");
     }
 }
