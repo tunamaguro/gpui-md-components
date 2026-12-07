@@ -73,6 +73,9 @@ type DismissHandler = Box<dyn Fn(&DismissReason, &mut Window, &mut App)>;
 /// 開いている間はモーダルのダイアログとして振る舞う
 ///
 /// - 開いたとき、[`ModalBottomSheet::initial_focus`] の要素か、シートの中で Tab で到達できる最初の要素にフォーカスを移す。
+///   開いた描画で内容が収まらない場合は、内容の領域が最初の要素になり、内容の冒頭を見せたままにする
+///   (内容の表示範囲の幅か高さが 0 の場合を除く)。
+///   開いた後の描画で初めて収まらなくなる内容の領域は、最初の要素にならないことがある。
 ///   どちらも無ければシートにフォーカスを移す
 /// - シートの中の要素にフォーカスが移ると、その要素が表示範囲に収まるようシートの中をスクロールする。
 ///   対象は `gpui_headless::scroll_area::ScrollArea` の表示範囲に収める要素 (`RevealOnFocus::reveal_on_focus` を付けた要素か、`scroll_into_view_on_focus` を子に置いた要素) で、
@@ -905,7 +908,11 @@ mod tests {
         set_open(&view, cx);
         cx.update(|window, cx| window.simulate_next_frame(cx));
         cx.run_until_parked();
+        // 本文があふれると、開いたときは本文の領域にフォーカスを移すため、末尾の要素へ移し直す
         let inner = view.read_with(cx, |view, _| view.inner.clone());
+        cx.update(|window, cx| window.focus(&inner, cx));
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
         assert!(cx.update(|window, _| inner.is_focused(window)));
         let bottom = cx.update(|window, _| {
             let scale = window.scale_factor();

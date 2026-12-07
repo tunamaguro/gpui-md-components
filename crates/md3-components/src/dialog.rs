@@ -49,7 +49,9 @@ type DismissHandler = Box<dyn Fn(&DismissReason, &mut Window, &mut App)>;
 /// - 本文が収まらない間は、本文の領域が Tab で到達できる要素になり、フォーカス中は上下の矢印キー・Page Up・Page Down・
 ///   Home・End でスクロールする。キーボードでフォーカスした間は、領域の内側にフォーカスリングを描く
 /// - 開いたとき、[`Dialog::initial_focus`] の要素か、ダイアログの中で Tab で到達できる最初の要素にフォーカスを移す。
-///   本文が収まらない場合も、この最初の要素に本文の領域は含めない
+///   開いた描画で本文が収まらない場合は、本文の領域が最初の要素になり、本文の冒頭を見せたままにする
+///   (本文の表示範囲の幅か高さが 0 の場合を除く)。
+///   開いた後の描画で初めて収まらなくなる本文の領域は、最初の要素にならないことがある
 /// - Tab の順は、(本文が収まらない間は本文の領域、) 本文の中の要素、確定するボタン、閉じるボタンの順になる
 /// - Tab と Shift+Tab は、ダイアログの中だけを巡る
 /// - Escape と幕のクリックで、[`Dialog::on_dismiss`] のハンドラを呼ぶ
@@ -270,8 +272,6 @@ impl RenderOnce for Dialog {
             headless = headless.child(element.child(gpui::text!(id = "headline", headline)));
         }
         if self.supporting_text.is_some() || !self.children.is_empty() {
-            // 本文の領域は閉じている間は描かず、開いた最初の描画では収まらないかが決まっていないため、
-            // 開いたときの最初のフォーカスの候補にならない
             let content_focus = util::keyed_focus_handle(&(id, "content").into(), window, cx);
             let content_focus_visible = gpui_headless::is_focus_visible(&content_focus, window, cx);
             let ring_outset = dp(focus_ring::OUTWARD_OFFSET) + dp(focus_ring::WIDTH);
@@ -589,7 +589,8 @@ mod tests {
             view.open = true;
             view.content_height = 1000.;
         });
-        cx.simulate_keystrokes("shift-tab");
+        // 本文があふれると、開いたときは本文にフォーカスを移す。キーボードで離れて戻り、リングを描かせる
+        cx.simulate_keystrokes("tab shift-tab");
         let mut rings: Vec<_> = cx.update(|window, _| {
             let scale = window.scale_factor();
             window
