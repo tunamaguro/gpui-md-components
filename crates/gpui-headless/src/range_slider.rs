@@ -1,6 +1,6 @@
 //! 範囲の中から 2 つの値で区間を選ぶ、見た目を持たない部品
 
-use crate::scroll_area::scroll_into_view_on_focus;
+use crate::scroll_area::RevealOnFocus;
 use std::{cell::Cell, ops::RangeInclusive, rc::Rc};
 
 use gpui::{
@@ -369,9 +369,9 @@ impl RenderOnce for RangeSlider {
                 })
                 .aria_orientation(accesskit::Orientation::Horizontal)
                 .when_some(label, |this, label| this.aria_label(label))
+                .reveal_on_focus(&focus_handle)
                 .when(focusable, |this| {
-                    this.child(scroll_into_view_on_focus(&focus_handle))
-                        .track_focus(&focus_handle.clone().tab_stop(true))
+                    this.track_focus(&focus_handle.clone().tab_stop(true))
                 })
                 .when_some(request.clone(), |this, request| {
                     let on_key_down = {

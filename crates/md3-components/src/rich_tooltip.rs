@@ -188,7 +188,7 @@ impl RenderOnce for RichTooltip {
                 .theme(theme.clone());
             let ring_outset = dp(focus_ring::OUTWARD_OFFSET) + dp(focus_ring::WIDTH);
             // アクションにフォーカスが移ったら、スクロールする内容の中でフォーカスリングまで表示する。
-            // ボタン自身も表示を求めるが、後に prepaint した求めが使われるため、リングを含む範囲をボタンの後に置く
+            // ボタン自身が求める範囲に、リングの張り出しを含めた範囲を加える
             div()
                 .debug_selector(|| "md3-rich-tooltip-action".into())
                 .relative()

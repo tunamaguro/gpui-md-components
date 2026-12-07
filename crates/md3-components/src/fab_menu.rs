@@ -205,8 +205,7 @@ impl RenderOnce for FabMenu {
                         })
                         .aria_label(item.label)
                         .when_some(item.on_click, |this, on_click| this.on_click(on_click));
-                    // ボタンが自身の範囲で求める表示を、フォーカスリングの張り出しを含めた範囲で上書きする。
-                    // 後に prepaint した求めが使われるため、ボタンの後に置く
+                    // ボタンが自身の範囲で求める表示に、フォーカスリングの張り出しを含めた範囲を加える
                     div().relative().child(button).child(
                         div()
                             .absolute()

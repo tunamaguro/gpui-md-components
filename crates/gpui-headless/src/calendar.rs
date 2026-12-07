@@ -1,6 +1,6 @@
 //! 1 か月の日付から 1 つを選ぶ、見た目を持たないカレンダー
 
-use crate::scroll_area::scroll_into_view_on_focus;
+use crate::scroll_area::RevealOnFocus;
 use std::ops::RangeInclusive;
 use std::rc::Rc;
 
@@ -560,12 +560,11 @@ impl RenderOnce for Calendar {
                         Some(build) => build(&state, cell, window, cx),
                         None => cell,
                     };
-                    let focus = in_range(date.day).then(|| {
-                        let tab_stop = tab_day.is_some_and(|tab_day| usize::from(tab_day) == day);
-                        (&handles[day - 1], tab_stop)
-                    });
+                    let tab_stop = in_range(date.day)
+                        .then(|| tab_day.is_some_and(|tab_day| usize::from(tab_day) == day));
                     let select = select.clone().map(|select| select as Rc<SelectDay>);
-                    day_cell(cell, column, state, focus, select).into_any_element()
+                    day_cell(cell, column, state, &handles[day - 1], tab_stop, select)
+                        .into_any_element()
                 })
                 .collect::<Vec<_>>();
             // 日付の無い週も高さをそろえるために置くが、セルの無い行は支援技術に公開しない
@@ -585,8 +584,7 @@ impl RenderOnce for Calendar {
             // 退避先として格子にフォーカスを移した間だけ、格子にフォーカスを付ける。
             // 常に付けると曜日の見出しや空白を押したときに格子にフォーカスが移り、日付のキー操作が届かない
             .when(grid_focus.is_focused(window), |this| {
-                this.track_focus(&grid_focus)
-                    .child(scroll_into_view_on_focus(&grid_focus))
+                this.track_focus(&grid_focus).reveal_on_focus(&grid_focus)
             })
             .role(accesskit::Role::Grid)
             .aria_row_count(weeks + 1)
@@ -620,23 +618,26 @@ impl StatefulInteractiveElement for Calendar {}
 
 /// 日付のセルに、格子のセルとしての役割・状態と、フォーカス・選択の操作を付ける
 ///
-/// `column` は 0 始まりの列の位置。`focus` は範囲の中の日付のフォーカスと、Tab で到達させるかで、
-/// `None` ならフォーカスの設定を付けない。`select` は日付を選ぶ処理で、`None` か、選べない日付
+/// `column` は 0 始まりの列の位置。`focus` は日付のフォーカスで、支援技術が見せるよう求めたときは常に、
+/// `tab_stop` が `Some` ならフォーカスを受けたときにも、囲む ScrollArea にセルを表示範囲へ入れるよう求める。
+/// `tab_stop` は範囲の中の日付で Tab で到達させるかで、`None` ならフォーカスを受けない。`select` は日付を選ぶ処理で、`None` か、選べない日付
 /// (`state.enabled` が false) ならクリックと支援技術からのクリック操作を付けない
 fn day_cell(
     cell: Stateful<Div>,
     column: usize,
     state: CalendarDay,
-    focus: Option<(&FocusHandle, bool)>,
+    focus: &FocusHandle,
+    tab_stop: Option<bool>,
     select: Option<Rc<SelectDay>>,
 ) -> impl Element {
     let date = state.date;
     cell.role(accesskit::Role::GridCell)
         .aria_column_index(column)
         .aria_selected(state.selected)
-        .when_some(focus, |this, (focus, tab_stop)| {
-            this.child(scroll_into_view_on_focus(focus))
-                .track_focus(&focus.clone().tab_stop(tab_stop))
+        // フォーカスを受けない範囲外の日付も、支援技術の表示の求めに応じる
+        .reveal_on_focus(focus)
+        .when_some(tab_stop, |this, tab_stop| {
+            this.track_focus(&focus.clone().tab_stop(tab_stop))
         })
         .when_some(select.filter(|_| state.enabled), |this, select| {
             let on_click = select.clone();
@@ -646,7 +647,7 @@ fn day_cell(
                 })
         })
         .when(!state.enabled, |this| {
-            let focus_handle = focus.map(|(focus, _)| focus.clone());
+            let focus_handle = tab_stop.map(|_| focus.clone());
             // 押下を親に伝えず、親の on_click を呼ばせない。
             // 伝播を止めると track_focus によるクリック時のフォーカス移動も呼ばれないため、ここで移す
             this.on_mouse_down(MouseButton::Left, move |_, window, cx| {
@@ -694,9 +695,16 @@ mod tests {
                 focus_visible: false,
             };
             let focus_handle = cx.focus_handle();
-            let focus = in_range.then_some((&focus_handle, true));
+            let tab_stop = in_range.then_some(true);
             let select: Rc<SelectDay> = Rc::new(|_, _, _| {});
-            let cell = day_cell(div().id("day"), 4, state, focus, Some(select));
+            let cell = day_cell(
+                div().id("day"),
+                4,
+                state,
+                &focus_handle,
+                tab_stop,
+                Some(select),
+            );
             let mut node = accesskit::Node::new(cell.a11y_role().expect("role を持つこと"));
             cell.write_a11y_info(&mut node);
             node
@@ -803,6 +811,8 @@ mod tests {
         focused: Rc<Cell<Option<Date>>>,
         /// 格子のフォーカスとして渡すフォーカス
         grid: Option<FocusHandle>,
+        /// 全体を高さ 150 の ScrollArea に入れるときのスクロール
+        outer: Option<gpui::ScrollHandle>,
     }
 
     impl Render for CalendarView {
@@ -855,7 +865,7 @@ mod tests {
             } else {
                 calendar
             };
-            div()
+            let content = div()
                 .id("parent")
                 .on_click(cx.listener(|this, _, _, _| this.parent_clicks += 1))
                 .size_full()
@@ -866,7 +876,17 @@ mod tests {
                 .when_some(self.other.clone(), |this, other| {
                     this.child(div().track_focus(&other).size(px(10.)))
                 })
-                .child(div().track_focus(&self.after).size(px(10.)))
+                .child(div().track_focus(&self.after).size(px(10.)));
+            match &self.outer {
+                Some(outer) => crate::scroll_area::ScrollArea::new("outer")
+                    .track_scroll(outer)
+                    .tab_stop(false)
+                    .h(px(150.))
+                    .child(content.flex_none().h_auto())
+                    .child(div().flex_none().h(px(500.)))
+                    .into_any_element(),
+                None => content.into_any_element(),
+            }
         }
     }
 
@@ -890,6 +910,7 @@ mod tests {
             changes: Rc::default(),
             focused: Rc::default(),
             grid: None,
+            outer: None,
         });
         cx.run_until_parked();
         (view, cx)
@@ -1189,6 +1210,72 @@ mod tests {
         });
         cx.run_until_parked();
         assert_eq!(focused(&view, cx), Some(date(2026, 11, 10)));
+    }
+
+    #[gpui::test]
+    fn 格子に退避したフォーカスも外側の_scroll_area_の表示範囲に収める(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = setup(cx, Some(date(2026, 11, 10)), true);
+        let outer = gpui::ScrollHandle::new();
+        view.update(cx, |view, cx| {
+            view.outer = Some(outer.clone());
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("tab");
+        assert_eq!(focused(&view, cx), Some(date(2026, 11, 10)));
+        // 格子の上端を表示範囲の外へ出す
+        view.update(cx, |_, cx| {
+            outer.set_offset(gpui::point(px(0.), px(-100.)));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        view.update(cx, |view, cx| {
+            view.range = Some(date(2026, 12, 1)..=date(2026, 12, 31));
+            cx.notify();
+        });
+        assert_eq!(focused(&view, cx), None);
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+        // 格子は表示範囲より高いため、上端を合わせる
+        assert_eq!(outer.offset().y, px(0.));
+    }
+
+    #[gpui::test]
+    fn 支援技術が見せるよう求めた範囲外の日付も外側の_scroll_area_の表示範囲に収める(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = setup(cx, Some(date(2026, 11, 10)), true);
+        let outer = gpui::ScrollHandle::new();
+        view.update(cx, |view, cx| {
+            view.outer = Some(outer.clone());
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("tab down down right right right right right right");
+        assert_eq!(focused(&view, cx), Some(date(2026, 11, 30)));
+        let day_30 =
+            cx.update(|window, cx| window.focused(cx).expect("30 日にフォーカスがあること"));
+        view.update(cx, |view, cx| {
+            view.range = Some(date(2026, 11, 1)..=date(2026, 11, 10));
+            cx.notify();
+        });
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+        view.update(cx, |_, cx| {
+            outer.set_offset(gpui::point(px(0.), px(0.)));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(outer.offset().y, px(0.));
+        cx.update(|window, cx| {
+            crate::scroll_area::request_a11y_reveal_for_test(&day_30, window, cx)
+        });
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+        // 30 日は見出しの下の 5 行目で下端が 240 にあり、高さ 150 の表示範囲の下端に合わせる
+        assert_eq!(outer.offset().y, px(-90.));
     }
 
     #[gpui::test]

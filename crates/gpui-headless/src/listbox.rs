@@ -1,6 +1,6 @@
 //! 選択肢の一覧から 1 つを選ぶ、見た目を持たないリストボックス
 
-use crate::scroll_area::scroll_into_view_on_focus;
+use crate::scroll_area::RevealOnFocus;
 use std::{rc::Rc, time::Duration};
 
 use gpui::{
@@ -285,9 +285,9 @@ fn option_element<T: 'static>(
                 cx.stop_propagation();
             })
         })
+        .reveal_on_focus(&focus_handle)
         .when(focusable, |this| {
-            this.child(scroll_into_view_on_focus(&focus_handle))
-                .track_focus(&focus_handle.clone().tab_stop(tab_stop))
+            this.track_focus(&focus_handle.clone().tab_stop(tab_stop))
         })
         .when_some(on_change, |this, on_change| {
             on_click_with_a11y(this, &focus_handle, move |_, window, cx| {

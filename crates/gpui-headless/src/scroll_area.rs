@@ -19,40 +19,82 @@ const LINE_STEP: Pixels = px(40.);
 /// 前の表示範囲の末尾が次の表示範囲に残るよう、1 より小さくする
 const PAGE_RATIO: f32 = 0.875;
 
-/// prepaint 中の [`ScrollArea`] の入れ子。内側ほど後ろに置き、各領域が内容の中から求められた表示の範囲を持つ
+/// prepaint 中の [`ScrollArea`] の入れ子。内側ほど後ろに置く
 #[derive(Default)]
-pub(crate) struct RevealScopes(pub(crate) Vec<Rc<Cell<Option<Bounds<Pixels>>>>>);
+pub(crate) struct RevealScopes(pub(crate) Vec<Rc<RevealScope>>);
 
 impl Global for RevealScopes {}
 
-/// prepaint の中で呼ぶと、この位置を内容に持つ最も内側の [`ScrollArea`] に、`bounds` (ウィンドウの座標) を表示範囲に
-/// 収めるよう求める。囲む [`ScrollArea`] が無い場合と、prepaint の外で呼んだ場合は何もしない
-///
-/// フォーカスのある要素と、その要素の外側に描く見た目 (フォーカスリングなど) の範囲を求めるときに使う。
-/// フォーカスがあるかは呼び出し側が確かめ、フォーカスがある間は描画ごとに求めること。
-/// 応じるのは [`scroll_into_view_on_focus`] と同じく、フォーカスが移った後に最初に求められた描画と、
-/// 囲む [`ScrollArea`] の表示範囲が縮んだ描画 (条件は [`ScrollArea`] を参照)。
-/// 囲む [`ScrollArea`] を描いた後の同じ描画の中でフォーカスが移った場合は、次の描画で応じる。
-/// 同じフレームに複数回求めた場合は、すべての範囲を含む範囲を収める。
-/// 大きさが 0 の範囲は無視する。フォーカスが移った後に求められた範囲が無い間は、応じるのを待つ。
-/// 表示範囲が縮んだ描画で求められた範囲が無い場合は、その縮小には応じない。
-/// 呼ぶ位置と囲む [`ScrollArea`] の間に `gpui::deferred` で遅らせて描く要素がある場合は届かない。
-/// 内容の外にはみ出す範囲は、スクロールできる範囲の端では収めきれない
-pub fn request_reveal(bounds: Bounds<Pixels>, cx: &mut App) {
-    if bounds.is_empty() {
-        return;
+/// 1 つの領域が、この描画で内容の中から求められた表示
+#[derive(Default)]
+pub(crate) struct RevealScope {
+    /// 求められた範囲をすべて含む範囲 (ウィンドウの座標)
+    pub(crate) bounds: Cell<Option<Bounds<Pixels>>>,
+    /// 支援技術が求めた (ScrollIntoView) 範囲をすべて含む範囲 (ウィンドウの座標)。
+    /// [`RevealScope::bounds`] より優先し、フォーカスが移っていなくても応じる
+    pub(crate) a11y: Cell<Option<Bounds<Pixels>>>,
+    /// 支援技術がフォーカスのある要素を見せるよう求めたか。そのときは [`RevealScope::bounds`] も支援技術が求めた範囲とする
+    pub(crate) a11y_focused: Cell<bool>,
+}
+
+impl RevealScope {
+    /// 支援技術が求めた範囲 (フォーカスのある要素が求められたときは、フォーカスのある要素の求めも含める) と、
+    /// フォーカスのある要素が求めた範囲、支援技術がフォーカスのある要素を求めたかを取り出し、空にする
+    pub(crate) fn take(&self) -> (Option<Bounds<Pixels>>, Option<Bounds<Pixels>>, bool) {
+        let requested = self.bounds.take();
+        let a11y = self.a11y.take();
+        let a11y_focused = self.a11y_focused.take();
+        let focused = requested.filter(|_| a11y_focused);
+        let a11y = match (a11y, focused) {
+            (Some(a11y), Some(focused)) => Some(a11y.union(&focused)),
+            (a11y, focused) => a11y.or(focused),
+        };
+        (a11y, requested, a11y_focused)
     }
-    if let Some(scope) = cx.default_global::<RevealScopes>().0.last() {
-        scope.set(Some(match scope.get() {
-            Some(requested) => requested.union(&bounds),
-            None => bounds,
-        }));
+
+    /// `bounds` を求めた範囲に加える。`a11y` なら支援技術が求めた範囲に加える
+    pub(crate) fn add(&self, bounds: Bounds<Pixels>, a11y: bool) {
+        let cell = if a11y { &self.a11y } else { &self.bounds };
+        cell.set(Some(
+            cell.get()
+                .map_or(bounds, |requested| requested.union(&bounds)),
+        ));
     }
+}
+
+/// 支援技術が表示を求めた (ScrollIntoView) 要素のフォーカスと、求めごとの番号。その要素が次の prepaint で表示を求める
+#[derive(Default)]
+struct A11yRevealRequests {
+    requests: Vec<(u64, WeakFocusHandle)>,
+    next_id: u64,
+}
+
+impl A11yRevealRequests {
+    /// `focus` の要素への求めを積み、その番号を返す
+    fn push(&mut self, focus: WeakFocusHandle) -> u64 {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.requests.push((id, focus));
+        id
+    }
+}
+
+impl Global for A11yRevealRequests {}
+
+/// 支援技術が `focus` の要素を見せるよう求めた (ScrollIntoView) ときと同じ状態にする。
+/// テストの platform は a11y を初期化せず `on_a11y_action` のリスナーを登録しないため、リスナーが残す求めを直接置く
+#[cfg(test)]
+pub(crate) fn request_a11y_reveal_for_test(focus: &FocusHandle, window: &mut Window, cx: &mut App) {
+    cx.default_global::<A11yRevealRequests>()
+        .push(focus.downgrade());
+    window.refresh();
 }
 
 /// フォーカスを受けたときに、`focus_handle` の要素を囲む [`ScrollArea`] の表示範囲に収めるよう求める要素
 ///
 /// `focus_handle` の要素の子に置くと、その要素の枠線の内側に、見た目を持たずに置かれ、その範囲を求める。
+/// 支援技術の `ScrollIntoView` には応じないため、支援技術に公開する要素には [`RevealOnFocus::reveal_on_focus`] を使うこと。
+/// 支援技術に公開しない箱 (フォーカスリングの範囲や、フォーカスを受ける領域を囲む箱) の範囲を求めるときに使う。
 /// 枠線やその外側に描く見た目も収めるには、[`request_reveal`] でその範囲を求めること。
 /// 求める先は、この要素を内容に持つ最も内側の [`ScrollArea`] で、囲む [`ScrollArea`] が無い場合は何もしない。
 /// この要素と囲む [`ScrollArea`] の間に `gpui::deferred` で遅らせて描く要素がある場合は届かない。
@@ -74,6 +116,116 @@ pub fn scroll_into_view_on_focus(focus_handle: &FocusHandle) -> impl IntoElement
     .left_0()
     .size_full()
 }
+
+/// prepaint の中で呼ぶと、この位置を内容に持つ最も内側の [`ScrollArea`] に、`bounds` (ウィンドウの座標) を表示範囲に
+/// 収めるよう求める。囲む [`ScrollArea`] が無い場合と、prepaint の外で呼んだ場合は何もしない
+///
+/// フォーカスのある要素と、その要素の外側に描く見た目 (フォーカスリングなど) の範囲を求めるときに使う。
+/// フォーカスがあるかは呼び出し側が確かめ、フォーカスがある間は描画ごとに求めること。
+/// 応じるのは [`RevealOnFocus::reveal_on_focus`] のフォーカスの移動と同じく、フォーカスが移った後に最初に求められた描画と、
+/// 囲む [`ScrollArea`] の表示範囲が縮んだ描画 (条件は [`ScrollArea`] を参照)。
+/// 囲む [`ScrollArea`] を描いた後の同じ描画の中でフォーカスが移った場合は、次の描画で応じる。
+/// 同じフレームに複数回求めた場合は、すべての範囲を含む範囲を収める。
+/// 大きさが 0 の範囲は無視する。フォーカスが移った後に求められた範囲が無い間は、応じるのを待つ。
+/// 表示範囲が縮んだ描画で求められた範囲が無い場合は、その縮小には応じない。
+/// 呼ぶ位置と囲む [`ScrollArea`] の間に `gpui::deferred` で遅らせて描く要素がある場合は届かない。
+/// 内容の外にはみ出す範囲は、スクロールできる範囲の端では収めきれない
+pub fn request_reveal(bounds: Bounds<Pixels>, cx: &mut App) {
+    reveal(bounds, false, cx);
+}
+
+/// 最も内側の領域に `bounds` を求める。`a11y` なら支援技術が求めた表示として求める
+pub(crate) fn reveal(bounds: Bounds<Pixels>, a11y: bool, cx: &mut App) {
+    if bounds.is_empty() {
+        return;
+    }
+    if let Some(scope) = cx.default_global::<RevealScopes>().0.last() {
+        scope.add(bounds, a11y);
+    }
+}
+
+/// 要素を囲む [`ScrollArea`] の表示範囲に、要素を収めるよう求める
+pub trait RevealOnFocus: StatefulInteractiveElement + ParentElement + Sized {
+    /// `focus_handle` でフォーカスを受ける要素に付けると、フォーカスを受けたときと、支援技術がこの要素を見せるよう求めたとき
+    /// (`ScrollIntoView`。AT-SPI の `Component.ScrollTo`、UIA の `ScrollItemPattern.ScrollIntoView`) に、
+    /// 要素の枠線の内側の範囲を、要素を囲む [`ScrollArea`] の表示範囲に収めるよう求める
+    ///
+    /// 支援技術の求めには、フォーカスを移さずに、求められた次の描画で応じ、要素を囲むすべての [`ScrollArea`] を動かす。
+    /// 次の描画でこの要素を描かなかった場合と、その描画で要素か表示範囲の大きさが 0 の場合は、その求めを捨てる。
+    /// 枠線やその外側に描く見た目も収めるには、[`request_reveal`] でその範囲を求めること。
+    /// 支援技術がフォーカスのある要素を見せるよう求めたときは、同じ描画でフォーカスのある間に [`request_reveal`] で求めた範囲も収める。
+    /// 求める先は、この要素を内容に持つ最も内側の [`ScrollArea`] で、囲む [`ScrollArea`] が無い場合は何もしない。
+    /// この要素と囲む [`ScrollArea`] の間に `gpui::deferred` で遅らせて描く要素がある場合は届かない。
+    /// [`ScrollArea`] ごと遅らせて描く場合は届く。
+    /// gpui の `List` などの、gpui の自動スクロールを扱う要素には影響しない。
+    /// 支援技術には、囲む [`ScrollArea`] が無い場合や届かない場合も、`ScrollIntoView` を受け付ける要素として公開する
+    fn reveal_on_focus(self, focus_handle: &FocusHandle) -> Self {
+        let requested = focus_handle.downgrade();
+        let focus_handle = focus_handle.clone();
+        self.on_a11y_action(accesskit::Action::ScrollIntoView, move |_, window, cx| {
+            let id = cx
+                .default_global::<A11yRevealRequests>()
+                .push(requested.clone());
+            window.refresh();
+            // 次の描画でこの要素を描かなかった場合に、後で描いたときに古い求めで動かさないよう、
+            // 次の描画を終えた後に捨てる。on_next_frame はフレームの描画の前に呼ばれるため 2 回重ねる
+            window.on_next_frame(move |window, _| {
+                window.on_next_frame(move |_, cx| {
+                    if let Some(requests) = cx.try_global::<A11yRevealRequests>()
+                        && requests.requests.iter().any(|(request, _)| *request == id)
+                    {
+                        cx.global_mut::<A11yRevealRequests>()
+                            .requests
+                            .retain(|(request, _)| *request != id);
+                    }
+                });
+            });
+        })
+        .child(
+            canvas(
+                move |bounds, window, cx| {
+                    let requested = cx
+                        .try_global::<A11yRevealRequests>()
+                        .is_some_and(|requests| {
+                            requests.requests.iter().any(|(_, request)| {
+                                request.upgrade().as_ref() == Some(&focus_handle)
+                            })
+                        });
+                    if requested {
+                        cx.global_mut::<A11yRevealRequests>()
+                            .requests
+                            .retain(|(_, request)| {
+                                request
+                                    .upgrade()
+                                    .is_some_and(|request| request != focus_handle)
+                            });
+                    }
+                    // フォーカスがある間は描画ごとに求め、応じるかは領域がフォーカスの移動で決める。
+                    // 支援技術がフォーカスのある要素を求めたときは、この要素と同じ描画で求めた外側の見た目
+                    // (フォーカスリングなど) まで収めるよう、フォーカスのある要素の求めとして加えて印を付ける
+                    let focused = focus_handle.is_focused(window);
+                    if requested || focused {
+                        reveal(bounds, requested && !focused, cx);
+                    }
+                    if requested
+                        && focused
+                        && !bounds.is_empty()
+                        && let Some(scope) = cx.default_global::<RevealScopes>().0.last()
+                    {
+                        scope.a11y_focused.set(true);
+                    }
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full(),
+        )
+    }
+}
+
+impl<E: StatefulInteractiveElement + ParentElement> RevealOnFocus for E {}
 
 /// フレームをまたいで持つ領域の状態
 struct ScrollState {
@@ -101,8 +253,10 @@ struct ScrollState {
 /// - Page Up と Page Down で表示範囲の高さの 7/8 ずつ
 /// - Home と End で先頭と末尾まで
 ///
-/// 内容の中で [`scroll_into_view_on_focus`] を置いた要素にフォーカスが移ると、その要素を最初に描いた後の描画で、
+/// 内容の中で [`RevealOnFocus::reveal_on_focus`] を付けた要素か、[`scroll_into_view_on_focus`] を子に置いた要素にフォーカスが移ると、その要素を最初に描いた後の描画で、
 /// その要素が表示範囲に収まるようスクロールする。[`request_reveal`] で求めた範囲も同じく収める。
+/// 支援技術がその要素を見せるよう求めたとき (`ScrollIntoView`) も、フォーカスを移さずに同じく収める。
+/// 支援技術の求めは、求められた次の描画で要素か表示範囲の大きさが 0 なら、広がるのを待たずに捨てる。
 /// 要素か表示範囲の大きさが 0 の間は、両方が広がった描画まで待つ。
 /// この領域を描いた後の同じ描画の中でフォーカスが移った場合は、次の描画で収める。
 /// 領域とその要素の間に `gpui::deferred` で遅らせて描く要素がある場合は対象にならない。
@@ -112,13 +266,13 @@ struct ScrollState {
 /// 表示範囲の高さが縮んだ描画では、その前に求められた範囲を縮む前にそれ以上スクロールしても見せられない状態で表示していて、
 /// その状態からスクロールしていなければ、その描画で求められた範囲を収め直す。その描画で範囲が求められない場合 (キャッシュした子など) は収め直さない。
 /// それ以外は、ポインターやキーでスクロールした後も、フォーカスが移らない限りはスクロールし直さない。
-/// [`scroll_into_view_on_focus`] を置かず [`request_reveal`] も呼ばない要素にフォーカスが移っても、スクロールしない
+/// これらのどれも使わず [`request_reveal`] も呼ばない要素にフォーカスが移っても、スクロールしない。
+/// 支援技術が見せるよう求めても、[`RevealOnFocus::reveal_on_focus`] を付けていない要素 (文字だけの要素など) ではスクロールしない
 ///
 /// 支援技術には role `scroll view` として、縦のスクロールの位置と範囲 (px) とともに公開される。
 /// 支援技術からのスクロールの操作 (AccessKit の ScrollUp・ScrollDown) では、Page Up と Page Down と同じ量だけスクロールする。
 /// 内容が収まっている間は、これらの操作を公開しない。
 /// これらの操作を支援技術に示すかは、AccessKit のプラットフォームごとのアダプタによる。
-/// 支援技術から内容の中の要素に ScrollIntoView を求めても、スクロールしない。
 /// 支援技術が子をたどるときは表示範囲の外の子も含み、座標から要素を探すときは描画で切り取った子も返す。
 /// アクセシブルな名前は [`ScrollArea::aria_label`] で与えること。
 /// フォーカスの見た目は [`ScrollArea::track_focus`] で渡したフォーカスで呼び出し側が描く。
@@ -186,7 +340,7 @@ impl ScrollArea {
     /// `false` なら、内容が収まらない間も領域を Tab で到達できる要素にしない。既定は `true`
     ///
     /// クリックや支援技術からはフォーカスを受け、受けている間はキーでスクロールする。
-    /// 内容の中に Tab で到達できる要素があり、その要素へのフォーカスの移動 ([`scroll_into_view_on_focus`]) で
+    /// 内容の中に Tab で到達できる要素があり、その要素へのフォーカスの移動 ([`RevealOnFocus::reveal_on_focus`]) で
     /// 表示範囲を動かせる場合 (選択肢の一覧など) に、Tab の止まる先を内容の要素だけにするために使う
     pub fn tab_stop(mut self, tab_stop: bool) -> Self {
         self.tab_stop = tab_stop;
@@ -297,7 +451,7 @@ impl RenderOnce for ScrollArea {
         let scrollable = overflows(&scroll);
         // 内容が収まった後も、フォーカス中はフォーカスを保つ
         let focusable = scrollable || focus_handle.is_focused(window);
-        let scope = Rc::new(Cell::new(None));
+        let scope = Rc::new(RevealScope::default());
         let focus_at_render = window.focused(cx);
         // gpui が新しいスクロールできる範囲に収める前の位置。ポインターやキーでスクロールしたかを比べるのに使う
         let rendered_offset = scroll.offset().y;
@@ -355,16 +509,18 @@ impl RenderOnce for ScrollArea {
                     let shrunk = view.size.height
                         < state.seen_view_height.replace(view.size.height)
                         && state.revealed_at.get() == Some(rendered_offset);
-                    // 内容の中の要素が求めなかった描画 (キャッシュした子など) では、収めていた位置を保ったまま応じない
-                    let Some(target) = scope.take() else {
+                    // 内容の中の要素が求めなかった描画 (キャッシュした子など) では、収めていた位置を保ったまま応じない。
+                    // 支援技術の求めは、フォーカスのある要素の求めより優先して、フォーカスが移ったかにかかわらず応じ、
+                    // 外側の領域にも支援技術の求めとして伝える
+                    let (a11y, requested, a11y_focused) = scope.take();
+                    let target = a11y.or(requested);
+                    let Some(target) = target else {
                         // 領域自身にフォーカスがあれば、外側の領域に表示範囲を収めるよう求める
                         if let Some(outer) = outer
                             && focus_handle.is_focused(window)
                             && !view.is_empty()
                         {
-                            outer.set(Some(
-                                outer.get().map_or(view, |requested| requested.union(&view)),
-                            ));
+                            outer.add(view, false);
                         }
                         return;
                     };
@@ -372,7 +528,7 @@ impl RenderOnce for ScrollArea {
                     // 要素か表示範囲が空の間は位置を決められないため、広がった描画まで待つ
                     if !target.is_empty()
                         && !view.is_empty()
-                        && (state.pending.replace(false) || shrunk)
+                        && (a11y.is_some() || state.pending.replace(false) || shrunk)
                     {
                         let offset = scroll.offset().y;
                         let y = scrolled_by(scroll, reveal_delta(target, view));
@@ -385,27 +541,30 @@ impl RenderOnce for ScrollArea {
                     // スクロールできる範囲の端で収めきれない範囲も、それ以上スクロールしても見せられなければ収めたものとする。
                     // gpui は要素の位置を物理ピクセルに丸め、スクロールの位置は丸めないため、Compose の
                     // ContentInViewNode の MinScrollThreshold と同じく 0.5px までの差は収めたものとする
+                    // 支援技術の求めで収めた範囲は、フォーカスのある要素を収め直す判定に使わない
                     let offset = scroll.offset().y;
-                    state.revealed_at.set(
-                        (!shown.is_empty()
-                            && !view.is_empty()
-                            && ((scrolled_by(scroll, reveal_delta(shown, view)) - offset)
-                                / px(1.))
-                            .abs()
-                                <= 0.5)
-                            .then_some(offset),
-                    );
+                    if a11y.is_none() {
+                        state.revealed_at.set(
+                            (!shown.is_empty()
+                                && !view.is_empty()
+                                && ((scrolled_by(scroll, reveal_delta(shown, view)) - offset)
+                                    / px(1.))
+                                .abs()
+                                    <= 0.5)
+                                .then_some(offset),
+                        );
+                    }
                     // 外側の領域には、この領域の表示範囲で切り取った範囲を収めるよう求める。
                     // 切り取った範囲が空なら、外側を動かしても見えないため求めない
                     let shown = shown.intersect(&view);
                     if let Some(outer) = outer
                         && !shown.is_empty()
                     {
-                        outer.set(Some(
-                            outer
-                                .get()
-                                .map_or(shown, |requested| requested.union(&shown)),
-                        ));
+                        outer.add(shown, a11y.is_some());
+                        // 外側の領域でも、フォーカスのある要素のために求めた見た目まで収める
+                        outer
+                            .a11y_focused
+                            .set(outer.a11y_focused.get() || a11y_focused);
                     }
                 },
                 |_, _, _, _| {},
@@ -879,10 +1038,15 @@ mod tests {
         height: f32,
         /// ルートまで伝わったキーの数
         bubbled: usize,
+        /// 外側の領域のスクロール
+        scroll: ScrollHandle,
+        /// 内側のボタンにフォーカスがある間、外側の領域の中で、ボタンの下に 10 張り出すフォーカスリングの範囲を求めるか
+        ring: bool,
     }
 
     impl Render for NestedView {
-        fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let ring = self.ring && self.inner.is_focused(window);
             div()
                 .size_full()
                 .on_key_down(cx.listener(|this, _: &KeyDownEvent, _, _| this.bubbled += 1))
@@ -894,20 +1058,40 @@ mod tests {
                 .child(
                     ScrollArea::new("area")
                         .track_focus(&self.area)
+                        .track_scroll(&self.scroll)
                         .flex_none()
                         .h(px(self.height))
                         .child(div().flex_none().h(px(self.content)))
                         .child(
-                            ScrollArea::new("inner")
-                                .track_focus(&self.inner_area)
+                            div()
+                                .relative()
                                 .flex_none()
-                                .h(px(100.))
                                 .child(
-                                    Button::new("button")
-                                        .track_focus(&self.inner)
-                                        .flex_none()
-                                        .h(px(50.))
-                                        .bg(color(0)),
+                                    ScrollArea::new("inner")
+                                        .track_focus(&self.inner_area)
+                                        .h(px(100.))
+                                        .child(
+                                            Button::new("button")
+                                                .track_focus(&self.inner)
+                                                .flex_none()
+                                                .h(px(50.))
+                                                .bg(color(0)),
+                                        ),
+                                )
+                                .child(
+                                    canvas(
+                                        move |bounds, _, cx| {
+                                            if ring {
+                                                request_reveal(bounds, cx);
+                                            }
+                                        },
+                                        |_, _, _, _| {},
+                                    )
+                                    .absolute()
+                                    .top_0()
+                                    .left_0()
+                                    .w_full()
+                                    .h(px(60.)),
                                 ),
                         ),
                 )
@@ -926,6 +1110,8 @@ mod tests {
             content,
             height: 200.,
             bubbled: 0,
+            scroll: ScrollHandle::new(),
+            ring: false,
         })
     }
 
@@ -1322,5 +1508,151 @@ mod tests {
         next_frame(cx);
         wait(cx, 1000);
         assert_eq!(ended.get(), 2);
+    }
+
+    /// 支援技術が `focus` の要素を見せるよう求めたときと同じ状態にして、次のフレームを描く
+    fn request_a11y_reveal(cx: &mut VisualTestContext, focus: &FocusHandle) {
+        cx.update(|window, cx| request_a11y_reveal_for_test(focus, window, cx));
+        next_frame(cx);
+    }
+
+    #[gpui::test]
+    fn 支援技術が見せるよう求めた要素をフォーカスを移さずに表示範囲に収める(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = setup(cx);
+        let buttons = view.read_with(cx, |view, _| view.buttons.clone());
+        // 領域の中の見えているボタンにフォーカスを移し、フォーカスの移動による表示を済ませておく
+        cx.update(|window, cx| window.focus(&buttons[0], cx));
+        next_frame(cx);
+        assert_eq!(top(cx, 9), None);
+        request_a11y_reveal(cx, &buttons[9]);
+        assert_eq!(top(cx, 9), Some(150.));
+        assert!(
+            cx.update(|window, _| buttons[0].is_focused(window)),
+            "フォーカスは移さないこと"
+        );
+        // 求めた後は、同じ要素でもフォーカスが移らない限り表示し直さない
+        cx.update(|window, cx| {
+            view.read_with(cx, |view, _| view.scroll.clone())
+                .set_offset(point(px(0.), px(0.)));
+            window.refresh();
+        });
+        next_frame(cx);
+        assert_eq!(top(cx, 0), Some(0.));
+    }
+
+    #[gpui::test]
+    fn 支援技術が見せるよう求めた要素は外側の領域でも表示範囲に収める(
+        cx: &mut TestAppContext,
+    ) {
+        // 内側のボタンが見えている間にフォーカスを移して表示を済ませ、その後で外側の表示範囲の外へ動かす
+        let (view, cx) = setup_nested(cx, 0.);
+        let inner = view.read_with(cx, |view, _| view.inner.clone());
+        cx.update(|window, cx| window.focus(&inner, cx));
+        next_frame(cx);
+        view.update(cx, |view, cx| {
+            view.content = 300.;
+            cx.notify();
+        });
+        next_frame(cx);
+        assert_eq!(top(cx, 0), None);
+        request_a11y_reveal(cx, &inner);
+        next_frame(cx);
+        assert_eq!(top(cx, 0), Some(150.));
+    }
+
+    #[gpui::test]
+    fn 支援技術が見せるよう求めた後に表示範囲が縮んでも_手で戻した位置を保つ(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = setup(cx);
+        let (buttons, scroll) =
+            view.read_with(cx, |view, _| (view.buttons.clone(), view.scroll.clone()));
+        cx.update(|window, cx| window.focus(&buttons[9], cx));
+        next_frame(cx);
+        assert_eq!(top(cx, 9), Some(150.));
+        // フォーカスを末尾のボタンに置いたまま、手で先頭まで戻す
+        cx.update(|window, _| {
+            scroll.set_offset(point(px(0.), px(0.)));
+            window.refresh();
+        });
+        next_frame(cx);
+        request_a11y_reveal(cx, &buttons[0]);
+        assert_eq!(top(cx, 0), Some(0.));
+        view.update(cx, |view, cx| {
+            view.height = px(100.);
+            cx.notify();
+        });
+        next_frame(cx);
+        assert_eq!(top(cx, 0), Some(0.), "フォーカスのある要素へ戻さないこと");
+    }
+
+    #[gpui::test]
+    fn 支援技術がフォーカスのある要素を見せるよう求めると_外側の見た目まで収める(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = setup(cx);
+        let (buttons, scroll) = view.update(cx, |view, _| {
+            // ボタンの下に 10 張り出すフォーカスリングの範囲を求める
+            view.extra = Some(|bounds| {
+                Bounds::new(
+                    bounds.origin,
+                    size(bounds.size.width, bounds.size.height + px(10.)),
+                )
+            });
+            (view.buttons.clone(), view.scroll.clone())
+        });
+        cx.update(|window, cx| window.focus(&buttons[8], cx));
+        next_frame(cx);
+        assert_eq!(top(cx, 8), Some(140.));
+        cx.update(|window, _| {
+            scroll.set_offset(point(px(0.), px(0.)));
+            window.refresh();
+        });
+        next_frame(cx);
+        request_a11y_reveal(cx, &buttons[8]);
+        assert_eq!(top(cx, 8), Some(140.), "リングの下端まで収めること");
+    }
+
+    #[gpui::test]
+    fn 支援技術が求めた要素は_フォーカスのある要素の求めが囲んでも_その要素を収める(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = setup(cx);
+        let buttons = view.update(cx, |view, _| {
+            // フォーカスのある要素が、内容の全体を囲む範囲を求める (中に要素を持つパネルにフォーカスがある場合)
+            view.extra =
+                Some(|bounds| Bounds::new(bounds.origin, size(bounds.size.width, px(500.))));
+            view.buttons.clone()
+        });
+        cx.update(|window, cx| window.focus(&buttons[0], cx));
+        next_frame(cx);
+        assert_eq!(top(cx, 0), Some(0.));
+        request_a11y_reveal(cx, &buttons[9]);
+        assert_eq!(top(cx, 9), Some(150.));
+    }
+
+    #[gpui::test]
+    fn 支援技術がフォーカスのある要素を見せるよう求めると_外側の領域で求めた見た目まで収める(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = setup_nested(cx, 400.);
+        let (inner, scroll) = view.update(cx, |view, _| {
+            view.ring = true;
+            (view.inner.clone(), view.scroll.clone())
+        });
+        cx.update(|window, cx| window.focus(&inner, cx));
+        next_frame(cx);
+        // リングの下端 460 を外側の表示範囲の下端 200 に合わせる
+        assert_eq!(top(cx, 0), Some(140.));
+        cx.update(|window, _| {
+            scroll.set_offset(point(px(0.), px(0.)));
+            window.refresh();
+        });
+        next_frame(cx);
+        request_a11y_reveal(cx, &inner);
+        next_frame(cx);
+        assert_eq!(top(cx, 0), Some(140.), "リングの下端まで収めること");
     }
 }

@@ -1,6 +1,6 @@
 //! 見た目を持たないボタン
 
-use crate::scroll_area::scroll_into_view_on_focus;
+use crate::scroll_area::RevealOnFocus;
 use gpui::{
     AnyElement, App, ClickEvent, Div, ElementId, FocusHandle, InteractiveElement, Interactivity,
     IntoElement, MouseButton, ParentElement, RenderOnce, Stateful, StatefulInteractiveElement,
@@ -130,7 +130,7 @@ impl Button {
 ///
 /// - フォーカスできる間は `focus_handle` でフォーカスを受け、`tab_stop` なら Tab で到達できる。
 ///   フォーカス中に無効になった場合は、フォーカスが外れるまでフォーカスを受ける。
-///   フォーカスを受けると、[`scroll_into_view_on_focus`] を子に置いた要素と同じく、
+///   フォーカスを受けると、[`RevealOnFocus::reveal_on_focus`] を付けた要素と同じく、
 ///   囲む [`ScrollArea`](crate::scroll_area::ScrollArea) に要素の表示を求める
 /// - 無効な間は、左ボタンの押下を親に伝えず、`on_click` を呼ばない。押下でフォーカスできる場合はフォーカスを移す
 /// - `on_click` は、マウスのクリック・フォーカス中の Enter と Space・支援技術からのクリック操作で呼ぶ。
@@ -160,9 +160,10 @@ pub(crate) fn pressable(
                 cx.stop_propagation();
             })
         })
+        // フォーカスできない間も、支援技術の表示の求めに応じる
+        .reveal_on_focus(focus_handle)
         .when(focusable, |this| {
             this.track_focus(&focus_handle.clone().tab_stop(tab_stop))
-                .child(scroll_into_view_on_focus(focus_handle))
         })
         .when_some(on_click.filter(|_| !disabled), |this, on_click| {
             on_click_with_a11y(this, focus_handle, on_click)
