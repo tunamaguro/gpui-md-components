@@ -9,10 +9,12 @@
 
 //! MD3 のトップアプリバー
 
+use web_time::Instant;
+
 use gpui::{
     AnimationExt, AnyElement, App, Div, ElementId, Hsla, InteractiveElement, IntoElement,
     ParentElement, Pixels, Refineable, RenderOnce, ScrollHandle, SharedString, SpringAnimation,
-    StyleRefinement, Styled, Window, canvas, div, prelude::FluentBuilder, px,
+    SpringState, StyleRefinement, Styled, Window, canvas, div, point, prelude::FluentBuilder, px,
 };
 use gpui_headless::scroll_area::ScrollArea;
 use md3_theme::md3_tokens::component::{
@@ -493,6 +495,22 @@ impl ParentElement for TopAppBar {
     }
 }
 
+/// 端へ寄せるバネが止まったとみなす、位置の差 (px)
+const SNAP_EPSILON: f32 = 0.5;
+/// 端へ寄せている間に、最後に反映した値からこれより離れたら、ほかの入力で動いたとみなして寄せるのをやめる (px)
+const SNAP_CANCEL_DISTANCE: f32 = 0.5;
+
+/// 入力が終わった後に、隠す量か内容のスクロールの位置を端へ寄せるバネ
+#[derive(Clone)]
+struct Snap {
+    state: SpringState,
+    target: f32,
+    /// バネを最後に進めた時刻
+    last: Instant,
+    /// 最後に反映した値。反映した後に値が変わっていたら、寄せるのをやめる
+    applied: f32,
+}
+
 /// [`TopAppBarScaffold`] で内容をスクロールしたときのバーの振る舞い
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum TopAppBarScrollBehavior {
@@ -504,6 +522,10 @@ pub enum TopAppBarScrollBehavior {
     /// 上の行の高さまで折りたたむ。折りたたむにつれて、上の行に小さなタイトルと補足の文を表示し、
     /// バーをスクロール中の色に変える。内容を先頭まで戻すと元の高さに戻る。
     /// 内容が短くても折りたためるよう、内容の末尾に、内容の領域の高さに足りない分の余白を空ける。
+    /// 内容の領域の上のホイール・トラックパッド・タッチのパンの入力が 150 ms 途切れたときに折りたたむ途中なら、
+    /// 半分未満なら元の高さへ、半分以上なら折りたたんだ高さへ、内容を DefaultEffects のバネでスクロールする
+    /// (Compose の既定のスナップ。フリングは無い)。
+    /// 指を離していなくても、指を置いたまま 150 ms 止めると寄せる。寄せている間に内容が動くと寄せるのをやめる。
     /// Small のバーでは [`TopAppBarScrollBehavior::Pinned`] と同じ
     ExitUntilCollapsed,
     /// 内容の領域の上でホイール・トラックパッド・タッチのパン (指を離した後の慣性を含む) で内容を下へ送ると
@@ -523,7 +545,10 @@ pub enum TopAppBarScrollBehavior {
     /// (Compose と同じ)。
     /// バーが現れて内容の領域が下へ動き、入力の位置がバーの上になると、以降の入力ではバーを動かさない
     /// (Compose のホイールと同じ。タッチのパンは Compose と異なり、パンの途中でもそこで止まる)。
-    /// Compose と異なり、入力が終わっても隠す途中の位置から端へ寄せない
+    /// 内容の領域の上のホイール・トラックパッド・タッチのパンの入力が 150 ms 途切れたときに隠す途中なら、
+    /// 半分未満なら現した位置へ、半分以上なら隠した位置へ、DefaultEffects のバネで寄せる
+    /// (Compose の既定のスナップ。フリングは無い)。
+    /// 指を離していなくても、指を置いたまま 150 ms 止めると寄せる。寄せている間にバーが動くと寄せるのをやめる
     EnterAlways,
 }
 
@@ -616,14 +641,55 @@ impl RenderOnce for TopAppBarScaffold {
         let content_focus =
             util::keyed_focus_handle(&(self.id.clone(), "content").into(), window, cx);
         let content_focus_visible = gpui_headless::is_focus_visible(&content_focus, window, cx);
-        // 内容の要素はスクロールの範囲を超えた位置を prepaint で戻すため、直前の prepaint で記録した最大量で抑える
-        let offset = (-scroll.offset().y.max(-scroll.max_offset().y)).max(px(0.));
-        // 直前の prepaint で記録した内容の領域の高さ。変わったときは下の行で測って描き直す
-        let viewport = scroll.bounds().size.height;
-        let label = self.bar.title.clone();
         let two_rows = self.bar.variant != TopAppBarVariant::Small;
         let collapsing = self.behavior == TopAppBarScrollBehavior::ExitUntilCollapsed && two_rows;
         let enter_always = self.behavior == TopAppBarScrollBehavior::EnterAlways;
+        // 内容の要素はスクロールの範囲を超えた位置を prepaint で戻すため、直前の prepaint で記録した最大量で抑える
+        let content_offset = {
+            let scroll = scroll.clone();
+            move || (-scroll.offset().y.max(-scroll.max_offset().y)).max(px(0.)) / px(1.)
+        };
+        // 入力が終わった後に端へ寄せている途中なら、バネを進める。
+        // ExitUntilCollapsed は内容のスクロールの位置、EnterAlways は隠す量を動かす
+        let snap_state = window.use_keyed_state((self.id.clone(), "snap"), cx, |_, _| None::<Snap>);
+        if let Some(snap) = snap_state.read(cx).clone() {
+            let current = if enter_always {
+                *hidden_state.read(cx)
+            } else {
+                content_offset()
+            };
+            // 寄せている間に入力などで動いたら、寄せるのをやめる。振る舞いを切り替えたときもやめる
+            let moved = (current - snap.applied).abs() > SNAP_CANCEL_DISTANCE;
+            let next = if moved || !(collapsing || enter_always) {
+                None
+            } else {
+                let config = theme.spring(MotionSchemeKey::DefaultEffects);
+                let now = cx.background_executor().now();
+                let state = config.step(snap.state, snap.target, (now - snap.last).as_secs_f32());
+                let settled =
+                    cx.reduce_motion() || config.is_settled(state, snap.target, SNAP_EPSILON);
+                let value = if settled { snap.target } else { state.position };
+                if enter_always {
+                    hidden_state.update(cx, |hidden, _| *hidden = value);
+                } else {
+                    scroll.set_offset(point(scroll.offset().x, px(-value)));
+                }
+                (!settled).then_some(Snap {
+                    state,
+                    last: now,
+                    applied: value,
+                    ..snap
+                })
+            };
+            if next.is_some() {
+                window.request_animation_frame();
+            }
+            snap_state.update(cx, |snap, _| *snap = next);
+        }
+        let offset = px(content_offset());
+        // 直前の prepaint で記録した内容の領域の高さ。変わったときは下の行で測って描き直す
+        let viewport = scroll.bounds().size.height;
+        let label = self.bar.title.clone();
         // EnterAlways で隠せる高さ。2 行のバーは大きなタイトルの行、1 行のバーはバー全体
         let hide_limit = match (enter_always, two_rows) {
             (false, _) => 0.,
@@ -663,6 +729,8 @@ impl RenderOnce for TopAppBarScaffold {
         }
         let natural_row = *row_height.read(cx);
         let natural_bar = *bar_height.read(cx);
+        // 端へ寄せ始めるときに、その時点で測った高さを読む
+        let measured = (row_height.clone(), bar_height.clone());
         let (bar, expanded_row) = if collapsing || (enter_always && two_rows) {
             // ExitUntilCollapsed は大きなタイトルの行を内容と一緒にスクロールし、EnterAlways はバーの中で隠し、
             // 隠れた割合を折りたたんだ割合にする (`collapsedFraction`)
@@ -761,6 +829,38 @@ impl RenderOnce for TopAppBarScaffold {
             }
             (false, row) => (div().id("bar").flex_none().child(bar), row),
         };
+        // 入力が終わったら、隠す途中・折りたたむ途中の位置から近い方の端へバネで寄せる
+        // (Compose の `settleAppBar` のスナップ。フリングは無い)
+        let scroll_end = (collapsing || hide_limit > 0.).then(|| {
+            let hidden_state = hidden_state.clone();
+            let content_offset = content_offset.clone();
+            move |window: &mut Window, cx: &mut App| {
+                // 入力から呼ばれるまでの間にバーの高さが変わることがあるため、上限は呼ばれた時点で測った高さから求める
+                let limit = if two_rows { &measured.0 } else { &measured.1 };
+                let limit = limit.read(cx).map_or(0., |height| height / px(1.));
+                let current = if enter_always {
+                    *hidden_state.read(cx)
+                } else {
+                    content_offset()
+                };
+                if current > 0. && current < limit {
+                    let target = if current / limit < 0.5 { 0. } else { limit };
+                    let now = cx.background_executor().now();
+                    snap_state.update(cx, |snap, _| {
+                        *snap = Some(Snap {
+                            state: SpringState {
+                                position: current,
+                                velocity: 0.,
+                            },
+                            target,
+                            last: now,
+                            applied: current,
+                        })
+                    });
+                    window.refresh();
+                }
+            }
+        });
         // バーが動いた入力では内容をスクロールしない (Compose の `EnterAlwaysScrollBehavior.onPreScroll`)
         let pre_scroll =
             (hide_limit > 0.).then_some(move |delta: Pixels, window: &mut Window, cx: &mut App| {
@@ -799,6 +899,7 @@ impl RenderOnce for TopAppBarScaffold {
                             .track_scroll(&scroll)
                             .track_focus(&content_focus)
                             .when_some(pre_scroll, |this, handler| this.on_pre_scroll(handler))
+                            .when_some(scroll_end, |this, handler| this.on_scroll_end(handler))
                             .flex_1()
                             .min_h_0()
                             .children(expanded_row)
@@ -1701,5 +1802,113 @@ mod tests {
         frame(cx);
         frame(cx);
         assert_eq!(filled(cx, ColorRole::SurfaceContainer), vec![]);
+    }
+
+    /// `ms` ミリ秒進めて、次のフレームを描く
+    fn wait(cx: &mut VisualTestContext, ms: u64) {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(ms));
+        frame(cx);
+        frame(cx);
+    }
+
+    fn small_scaffold(
+        cx: &mut TestAppContext,
+        behavior: TopAppBarScrollBehavior,
+    ) -> &mut VisualTestContext {
+        let (view, cx) = open_scaffold(cx, behavior, 2000.);
+        view.update(cx, |view, cx| {
+            view.bar = || TopAppBar::new("bar", "Title");
+            cx.notify();
+        });
+        frame(cx);
+        frame(cx);
+        cx
+    }
+
+    #[gpui::test]
+    fn 現す振る舞いでは入力が途切れると隠す途中のバーを近い方の端へ寄せる(
+        cx: &mut TestAppContext,
+    ) {
+        let cx = small_scaffold(cx, TopAppBarScrollBehavior::EnterAlways);
+        // 64 のうち 30 だけ隠した位置は、半分未満なので現した位置へ寄せる
+        wheel(cx, -30.);
+        assert_eq!(content_top(cx), 34.);
+        wait(cx, 100);
+        assert_eq!(content_top(cx), 34., "入力が途切れるまでは寄せないこと");
+        wait(cx, 50);
+        assert_eq!(content_top(cx), 64.);
+        // 途切れる前の入力は待つ時間を延ばす。半分以上隠した位置は隠した位置へ寄せる
+        wheel(cx, -20.);
+        wait(cx, 100);
+        wheel(cx, -20.);
+        wait(cx, 100);
+        assert_eq!(content_top(cx), 24.);
+        wait(cx, 50);
+        assert_eq!(content_top(cx), 0.);
+        // 隠しきった後は内容をスクロールするだけで、寄せない
+        wheel(cx, -100.);
+        wait(cx, 1000);
+        assert_eq!(content_top(cx), -100.);
+    }
+
+    #[gpui::test]
+    fn 現す振る舞いの寄せる動きはバネで進め_途中でバーが動くとやめる(
+        cx: &mut TestAppContext,
+    ) {
+        let cx = small_scaffold(cx, TopAppBarScrollBehavior::EnterAlways);
+        cx.update(|_, cx| cx.set_reduce_motion(false));
+        wheel(cx, -40.);
+        wait(cx, 150);
+        wait(cx, 16);
+        let moving = content_top(cx);
+        assert!(
+            0. < moving && moving < 24.,
+            "途中の位置を描くこと: {moving}"
+        );
+        // 寄せている途中で上へ回すと、寄せるのをやめて入力の分だけ現す
+        wheel(cx, 5.);
+        let moved = content_top(cx);
+        assert_eq!(moved, moving + 5.);
+        wait(cx, 100);
+        assert_eq!(content_top(cx), moved);
+        // 入力が途切れると、その位置から改めて寄せる
+        for _ in 0..100 {
+            wait(cx, 16);
+        }
+        assert_eq!(
+            content_top(cx),
+            0.,
+            "半分以上隠した位置から隠した位置へ寄せること"
+        );
+    }
+
+    #[gpui::test]
+    fn 折りたたむ振る舞いでは入力が途切れると内容をスクロールして近い方の高さへ寄せる(
+        cx: &mut TestAppContext,
+    ) {
+        let (_, cx) = open_scaffold(cx, TopAppBarScrollBehavior::ExitUntilCollapsed, 2000.);
+        let row_height = expanded_row_height(cx);
+        wheel(cx, -(row_height / 2. - 1.));
+        wait(cx, 150);
+        assert_eq!(content_top(cx), 64. + row_height);
+        wheel(cx, -(row_height / 2. + 1.));
+        wait(cx, 150);
+        assert_eq!(content_top(cx), 64.);
+        // 折りたたんだ高さを超えてスクロールした位置は動かさない
+        wheel(cx, -100.);
+        wait(cx, 1000);
+        assert_eq!(content_top(cx), -36.);
+    }
+
+    #[gpui::test]
+    fn 固定の振る舞いでは入力が途切れても内容を動かさない(
+        cx: &mut TestAppContext,
+    ) {
+        let (_, cx) = open_scaffold(cx, TopAppBarScrollBehavior::Pinned, 2000.);
+        let top = content_top(cx);
+        wheel(cx, -30.);
+        wait(cx, 1000);
+        assert_eq!(content_top(cx), top - 30.);
     }
 }
