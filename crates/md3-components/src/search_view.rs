@@ -24,9 +24,10 @@ use gpui_headless::text_field::TextField as HeadlessTextField;
 use md3_theme::md3_color::ColorRole;
 use md3_theme::md3_tokens::component::{search_bar, search_view as tokens};
 use md3_theme::md3_tokens::motion::MotionSchemeKey;
-use md3_theme::md3_tokens::{Dp, supplement::text_field as supplement};
+use md3_theme::md3_tokens::{Dp, focus_ring, supplement::text_field as supplement};
 use md3_theme::{SharedTheme, ThemeExt, dp};
 
+use crate::shape::Shaped;
 use crate::{IconButton, SearchBar, util};
 
 /// 戻るボタンの前の余白。検索バーの先頭のアイコンの前の余白 16dp から、48dp のボタンの枠の余白 12dp を引いた値
@@ -85,6 +86,8 @@ type TrailingBuilder = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
 /// - [`SearchViewVariant::Docked`] で開いている間に、ダイアログの外を押すと、閉じるよう求める
 ///
 /// 開いたときは見出しの入力欄にフォーカスを移し、閉じたときは開く前にフォーカスのあった要素へ戻す。
+/// キーボードで操作している間は、見出しの入力欄にフォーカスがあると、どちらの形でも、検索バーと同じ高さ 56dp・同じ形の
+/// フォーカスリングを見出しの幅いっぱいに描く (Compose は検索バーと開いた画面で同じ入力欄を使う)。
 /// 入力欄の操作は [`SearchBar`] と同じで、編集した後の文字列を [`SearchView::on_change`] で、
 /// Enter で確定した文字列を [`SearchView::on_search`] で求める。
 /// 検索バーは既定の幅 360dp で、親の幅を超えない。[`Styled`] は検索バーを置く箱に適用し、検索バーはその幅に広がる。
@@ -473,8 +476,10 @@ impl RenderOnce for SearchView {
                     .theme(theme.clone())
                     .on_click(move |_, window, cx| request(false, window, cx))
             };
+            let focus_visible = gpui_headless::is_focus_visible(&view_focus, window, cx);
             let mut header = div()
                 .id("header")
+                .relative()
                 .flex()
                 .flex_none()
                 .items_center()
@@ -511,6 +516,26 @@ impl RenderOnce for SearchView {
                             .text_color(theme.color(tokens::HEADER_TRAILING_ICON_COLOR))
                             .child(build(window, cx)),
                     )
+                })
+                .when(focus_visible, |this| {
+                    // Compose は全画面でも検索バーと同じ入力欄を使い、キーボードのフォーカスで入力欄の形の内側にリングを描く
+                    // (`SearchBarDefaults.InputField` の `RippleThemeConfiguration.Focus.InsetRing`)。
+                    // 入力欄は見出しの幅いっぱいで、検索バーの高さで上下の中央に置く (`FullScreenSearchBarLayout`)
+                    let inset = (dp(tokens::FULL_SCREEN_HEADER_CONTAINER_HEIGHT)
+                        - dp(search_bar::CONTAINER_HEIGHT))
+                        / 2.;
+                    this.child(Shaped::new(
+                        div()
+                            .absolute()
+                            .top(inset)
+                            .left_0()
+                            .right_0()
+                            .bottom(inset)
+                            .border(dp(focus_ring::WIDTH))
+                            .border_color(theme.color(search_bar::FOCUS_INDICATOR_COLOR)),
+                        theme.clone(),
+                        search_bar::CONTAINER_SHAPE,
+                    ))
                 });
             header.text_style().refine(&text_style);
             dialog = dialog
@@ -985,6 +1010,60 @@ mod tests {
             container_quads(cx)
         );
         assert_eq!(content(cx), Some((0., 73., 1920.)));
+    }
+
+    /// フォーカスリングの色で枠を描いた矩形の数
+    fn rings(cx: &mut VisualTestContext) -> usize {
+        cx.update(|window, cx| {
+            let color = cx.md3_theme().color(search_bar::FOCUS_INDICATOR_COLOR);
+            window
+                .painted_quads()
+                .into_iter()
+                .filter(|quad| quad.border_color == color && quad.border_widths.top.0 > 0.)
+                .count()
+        })
+    }
+
+    #[gpui::test]
+    fn キーボードで開いた見出しの入力欄はどちらの形でもフォーカスリングを描く(
+        cx: &mut TestAppContext,
+    ) {
+        for variant in [SearchViewVariant::FullScreen, SearchViewVariant::Docked] {
+            let (view, cx) = setup(cx, |view| view.variant = variant);
+            cx.simulate_keystrokes("tab");
+            assert!(
+                rings(cx) > 0,
+                "{variant:?}: 閉じた検索バーはリングを描くこと"
+            );
+            cx.simulate_keystrokes("a");
+            assert_eq!(state(&view, cx), ("a".into(), true));
+            assert!(rings(cx) > 0, "{variant:?}: 開いた見出しもリングを描くこと");
+            if variant == SearchViewVariant::FullScreen {
+                // 見出しの高さ 72 の上下の中央に、検索バーの高さ 56 で描く
+                let ring = cx.update(|window, cx| {
+                    let color = cx.md3_theme().color(search_bar::FOCUS_INDICATOR_COLOR);
+                    let scale = window.scale_factor();
+                    window
+                        .painted_quads()
+                        .into_iter()
+                        .find(|quad| quad.border_color == color && quad.border_widths.top.0 > 0.)
+                        .map(|quad| {
+                            (
+                                quad.bounds.origin.y.0 / scale,
+                                quad.bounds.size.height.0 / scale,
+                            )
+                        })
+                });
+                assert_eq!(ring, Some((8., 56.)));
+            }
+        }
+        // 押して開いた見出しには描かない
+        for variant in [SearchViewVariant::FullScreen, SearchViewVariant::Docked] {
+            let (view, cx) = setup(cx, |view| view.variant = variant);
+            cx.simulate_click(point(px(200.), px(128.)), Modifiers::none());
+            assert_eq!(state(&view, cx), (String::new(), true));
+            assert_eq!(rings(cx), 0, "{variant:?}");
+        }
     }
 
     #[gpui::test]
