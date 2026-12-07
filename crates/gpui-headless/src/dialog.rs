@@ -75,7 +75,14 @@ pub enum DialogKind {
 /// 開いている間
 ///
 /// - 開いたとき、[`Dialog::initial_focus`] の要素か、ダイアログの中で Tab で到達できる最初の要素にフォーカスを移す。
-///   どちらも無ければダイアログにフォーカスを移す
+///   どちらも無ければダイアログにフォーカスを移す。
+///   [`Dialog::initial_focus`] が無いときは、開いた描画ではダイアログにフォーカスを移し、次の描画の後に最初の要素へ移す。
+///   開いた描画で内容があふれた [`crate::scroll_area::ScrollArea`] は、次の描画から Tab で到達できる要素になるため
+///   ([`crate::scroll_area::ScrollArea::tab_stop`] で外した場合と、表示範囲の幅か高さが 0 の場合を除く)、
+///   長い本文を入れた ScrollArea を Tab で到達できる要素の中で最初に置くと、本文の領域にフォーカスを移す (スクロールの位置は変えない)。
+///   開いた次の描画で初めてあふれる本文は、最初の要素に含まれないことがある。
+///   手前に別のダイアログが開いている間は、最前面に戻った描画の後に移す。
+///   移すまでにダイアログの中の要素へフォーカスが移された場合は移さない
 /// - Tab と Shift+Tab は、ダイアログの中で Tab で到達できる要素の間だけを巡る
 /// - フォーカスがダイアログの外へ移されると、ダイアログにフォーカスを戻す。
 ///   複数のダイアログが開いている間は、最後にレイアウトしたダイアログだけが戻す
@@ -89,6 +96,10 @@ pub enum DialogKind {
 /// 一覧のように子を遅れてレイアウトする要素や、キャッシュされたビューの中に置くと、隠すかどうかの判定に含まれない。
 /// アプリ全体のキー割り当てと、ダイアログを置いた場所の祖先のキーのハンドラは、ダイアログが開いている間も働くため、
 /// ウィンドウのルートの近くに置くこと。
+/// 開いたダイアログを描かない要素 (`hidden` を付けた要素など) の中に置くと、描かれなくても手前のダイアログとして数えられ、
+/// ほかの開いているダイアログが最初の要素やダイアログの中へフォーカスを移さなくなる。
+/// 複数のダイアログを開いている間は、レイアウトした順で最後のダイアログを手前として扱うため、
+/// `gpui::deferred` の中に置いて描く順とレイアウトの順を変えると、奥に描いたダイアログにフォーカスを移すことがある。
 /// 見た目は [`Styled`] と [`InteractiveElement`] で呼び出し側が付ける
 #[derive(IntoElement)]
 pub struct Dialog {
@@ -224,6 +235,7 @@ impl RenderOnce for Dialog {
             open: false,
             focus: cx.focus_handle(),
             return_focus: None,
+            pending_first_focus: false,
         });
         let dialog = self.open.then(|| {
             let viewport = window.viewport_size();
@@ -280,6 +292,8 @@ struct State {
     focus: FocusHandle,
     /// 開いたときにフォーカスのあった要素
     return_focus: Option<FocusHandle>,
+    /// 既定の初期フォーカスを、次のフレームを描き終えた後にダイアログの中の最初の要素へ移すか
+    pending_first_focus: bool,
 }
 
 /// ダイアログを置いた場所に入り、開いたダイアログをウィンドウ全体に描いて、開閉に合わせてフォーカスを移す要素
@@ -363,30 +377,65 @@ impl Element for Anchor {
         cx: &mut App,
     ) {
         let focused = window.focused(cx);
-        let (was_open, focus, return_focus) = self.state.update(cx, |state, _| {
-            let was_open = std::mem::replace(&mut state.open, self.open);
-            if self.open && !was_open {
-                state.return_focus = focused.clone();
-            }
-            (was_open, state.focus.clone(), state.return_focus.clone())
-        });
+        // 手前に別のダイアログが開いている間は、そのダイアログにフォーカスを任せる
+        let topmost = cx
+            .try_global::<OpenDialogs>()
+            .is_none_or(|open| open.0.get() == self.ordinal);
+        let (was_open, focus, return_focus, pending_first_focus) =
+            self.state.update(cx, |state, _| {
+                let was_open = std::mem::replace(&mut state.open, self.open);
+                if self.open && !was_open {
+                    state.return_focus = focused.clone();
+                }
+                // 最初の要素へ移すのを待つ間に手前に別のダイアログが開いたら、最前面に戻るまで待ち続ける
+                let pending = if topmost || !self.open {
+                    std::mem::take(&mut state.pending_first_focus)
+                } else {
+                    false
+                };
+                (
+                    was_open,
+                    state.focus.clone(),
+                    state.return_focus.clone(),
+                    pending,
+                )
+            });
         // contains_focused は前のフレームで判定する
         let contained = focus.contains_focused(window, cx);
         if self.open && !was_open {
             // 描画中のフォーカスの移動は再描画されず、ダイアログの中の要素も描き終えるまで Tab の順に入らないため、描き終えてから移す
             let initial_focus = self.initial_focus.take();
+            if initial_focus.is_none() {
+                // 中の ScrollArea は、内容があふれると分かった次のフレームから Tab で到達できる。
+                // それを待たずに最初の要素へ移すと、長い本文を飛ばして末尾のボタンへ移り、本文の冒頭が隠れる
+                // (APG の Dialog (Modal) パターンは、冒頭が隠れるなら冒頭の要素へ移すよう勧める)。
+                // 待つ間もキーを幕の後ろへ届けないよう、ダイアログにフォーカスを移しておき、
+                // 次のフレームを描き終えた後に最初の要素へ移す
+                self.state
+                    .update(cx, |state, _| state.pending_first_focus = true);
+            }
             window.defer(cx, move |window, cx| match initial_focus {
                 Some(initial_focus) => window.focus(&initial_focus, cx),
                 None => {
+                    window.focus(&focus, cx);
+                    // 描画中の再描画の求めは描き終えると消えるため、描き終えてから求める
+                    window.refresh();
+                }
+            });
+            return;
+        }
+        if self.open && pending_first_focus {
+            // 描き終えるまでに別の要素へフォーカスが移されていれば (閉じるハンドラが移した場合など) 移さない。
+            // 描く前に移された先がこの描画で現れた中の要素なら、描いた後の判定でダイアログの中と分かる
+            window.defer(cx, move |window, cx| {
+                if window.focused(cx) == focused
+                    && (focus.is_focused(window) || !focus.contains_focused(window, cx))
+                {
                     window.focus(&focus, cx);
                     focus_within(&focus, Window::focus_next, window, cx);
                 }
             });
         } else if self.open && !contained {
-            // 手前に別のダイアログが開いている間は、そのダイアログにフォーカスを任せる
-            let topmost = cx
-                .try_global::<OpenDialogs>()
-                .is_none_or(|open| open.0.get() == self.ordinal);
             if topmost {
                 window.defer(cx, move |window, cx| {
                     // 同じフレームで閉じたダイアログがフォーカスを戻し終えてから、描き終えた後のフレームで確かめ直す
@@ -450,6 +499,12 @@ mod tests {
         popup_focus: FocusHandle,
         open: bool,
         second_open: bool,
+        /// 2 つ目のダイアログを開いたときに、そのボタンにフォーカスを移すよう指定するか
+        second_initial: bool,
+        /// 2 つ目のダイアログを閉じるときに、1 つ目のダイアログにボタンを置いて 2 つ目のボタンにフォーカスを移すか
+        add_buttons_on_second_dismiss: bool,
+        /// 2 つ目のダイアログを 1 つ目のダイアログの子に置くか
+        second_inside: bool,
         menu_expanded: bool,
         buttons: bool,
         dismissable: bool,
@@ -533,10 +588,17 @@ mod tests {
                 .scrim(scrim())
                 .w(px(100.))
                 .h(px(50.))
-                .on_dismiss(cx.listener(|this, _, _, cx| {
+                .on_dismiss(cx.listener(|this, _, window, cx| {
                     this.second_open = false;
+                    if this.add_buttons_on_second_dismiss {
+                        this.buttons = true;
+                        window.focus(&this.ok_focus, cx);
+                    }
                     cx.notify();
                 }))
+                .when(self.second_initial, |this| {
+                    this.initial_focus(&self.inner_focus)
+                })
                 .child(
                     Button::new("inner")
                         .track_focus(&self.inner_focus)
@@ -589,8 +651,13 @@ mod tests {
                             .h(px(20.)),
                     ),
                 )
-                .child(dialog)
-                .child(second)
+                .map(|this| {
+                    if self.second_inside {
+                        this.child(dialog.child(second))
+                    } else {
+                        this.child(dialog).child(second)
+                    }
+                })
         }
     }
 
@@ -601,6 +668,9 @@ mod tests {
             popup_focus: cx.focus_handle(),
             open: false,
             second_open: false,
+            second_initial: false,
+            add_buttons_on_second_dismiss: false,
+            second_inside: false,
             menu_expanded: false,
             buttons: true,
             dismissable: true,
@@ -897,6 +967,68 @@ mod tests {
     }
 
     #[gpui::test]
+    fn 同じ描画で開いた手前のダイアログの_initial_focus_を奥のダイアログが奪わない(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = setup(cx);
+        update(&view, cx, |view| {
+            view.open = true;
+            view.second_open = true;
+            view.second_initial = true;
+        });
+        assert_eq!(focused(&view, cx), Some("inner"));
+    }
+
+    #[gpui::test]
+    fn 最初の要素へ移す前に手前に開いたダイアログを閉じると_奥の最初の要素へ移す(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = setup(cx);
+        update(&view, cx, |view| {
+            view.open = true;
+            view.second_open = true;
+        });
+        assert_eq!(focused(&view, cx), Some("inner"));
+        cx.simulate_keystrokes("escape");
+        assert!(!view.read_with(cx, |view, _| view.second_open));
+        assert_eq!(focused(&view, cx), Some("cancel"));
+    }
+
+    #[gpui::test]
+    fn 子に置いた手前のダイアログを閉じると_奥の最初の要素へ移す(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = setup(cx);
+        update(&view, cx, |view| {
+            view.second_inside = true;
+            view.open = true;
+            view.second_open = true;
+        });
+        assert_eq!(focused(&view, cx), Some("inner"));
+        cx.simulate_keystrokes("escape");
+        assert!(!view.read_with(cx, |view, _| view.second_open));
+        assert!(open(&view, cx), "奥のダイアログは閉じないこと");
+        assert_eq!(focused(&view, cx), Some("cancel"));
+    }
+
+    #[gpui::test]
+    fn 手前を閉じるときに奥に置いた要素へ移したフォーカスを_最初の要素へ移し直さない(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = setup(cx);
+        update(&view, cx, |view| {
+            view.buttons = false;
+            view.add_buttons_on_second_dismiss = true;
+            view.open = true;
+            view.second_open = true;
+        });
+        assert_eq!(focused(&view, cx), Some("inner"));
+        cx.simulate_keystrokes("escape");
+        assert!(!view.read_with(cx, |view, _| view.second_open));
+        assert_eq!(focused(&view, cx), Some("ok"));
+    }
+
+    #[gpui::test]
     fn 種類に応じた_role_の_modal_として公開される(cx: &mut TestAppContext) {
         let (_, cx) = setup(cx);
         let cases = [
@@ -952,5 +1084,129 @@ mod tests {
                 "最後の要素の次はダイアログの最初の要素に戻ること"
             );
         }
+    }
+
+    /// 高さ 100 の領域に高さ `body` の本文を置き、その下にボタンを置くダイアログを開くビュー
+    struct LongDialogView {
+        open: bool,
+        body: f32,
+        area: FocusHandle,
+        button: FocusHandle,
+        /// ダイアログの外のボタン
+        outside: FocusHandle,
+        scroll: gpui::ScrollHandle,
+        /// 残りの描画の数。0 になった描画で外のボタンへフォーカスを移し、`None` に戻す
+        focus_outside_after: Option<usize>,
+    }
+
+    impl Render for LongDialogView {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            match self.focus_outside_after {
+                Some(0) => {
+                    window.focus(&self.outside, cx);
+                    self.focus_outside_after = None;
+                }
+                Some(rest) => self.focus_outside_after = Some(rest - 1),
+                None => {}
+            }
+            div()
+                .size_full()
+                .child(Button::new("outside").track_focus(&self.outside).h(px(20.)))
+                .child(
+                    Dialog::new("dialog", self.open)
+                        .aria_label("Long")
+                        .w(px(200.))
+                        .child(
+                            crate::scroll_area::ScrollArea::new("body")
+                                .track_focus(&self.area)
+                                .track_scroll(&self.scroll)
+                                .flex_none()
+                                .h(px(100.))
+                                .child(div().flex_none().h(px(self.body))),
+                        )
+                        .child(Button::new("button").track_focus(&self.button).h(px(20.))),
+                )
+        }
+    }
+
+    fn open_long(
+        cx: &mut TestAppContext,
+        body: f32,
+    ) -> (Entity<LongDialogView>, &mut VisualTestContext) {
+        let (view, cx) = add_test_window(cx, move |_, cx| LongDialogView {
+            open: false,
+            body,
+            area: cx.focus_handle(),
+            button: cx.focus_handle(),
+            outside: cx.focus_handle(),
+            scroll: gpui::ScrollHandle::new(),
+            focus_outside_after: None,
+        });
+        cx.run_until_parked();
+        view.update(cx, |view, cx| {
+            view.open = true;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        (view, cx)
+    }
+
+    #[gpui::test]
+    fn 本文がスクロールするほど長いと_既定では本文の領域の先頭にフォーカスを移す(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = open_long(cx, 400.);
+        let (area, button, scroll) = view.read_with(cx, |view, _| {
+            (view.area.clone(), view.button.clone(), view.scroll.clone())
+        });
+        assert!(
+            cx.update(|window, _| area.is_focused(window)),
+            "本文の領域にフォーカスを移すこと (末尾のボタン: {})",
+            cx.update(|window, _| button.is_focused(window))
+        );
+        assert_eq!(
+            scroll.offset().y,
+            px(0.),
+            "本文の冒頭を見せたままにすること"
+        );
+    }
+
+    #[gpui::test]
+    fn 本文が収まると_既定では最初のボタンにフォーカスを移す(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = open_long(cx, 50.);
+        let button = view.read_with(cx, |view, _| view.button.clone());
+        assert!(cx.update(|window, _| button.is_focused(window)));
+    }
+
+    #[gpui::test]
+    fn 最初の要素へ移す前にフォーカスが外へ移されても_ダイアログの中の最初の要素へ移す(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = add_test_window(cx, |_, cx| LongDialogView {
+            open: false,
+            body: 400.,
+            area: cx.focus_handle(),
+            button: cx.focus_handle(),
+            outside: cx.focus_handle(),
+            scroll: gpui::ScrollHandle::new(),
+            focus_outside_after: None,
+        });
+        cx.run_until_parked();
+        let area = view.read_with(cx, |view, _| view.area.clone());
+        // 開いた描画の後、最初の要素へ移す前の描画で、外のボタンへフォーカスを移す
+        view.update(cx, |view, cx| {
+            view.open = true;
+            view.focus_outside_after = Some(1);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            view.read_with(cx, |view, _| view.focus_outside_after),
+            None,
+            "外のボタンへフォーカスを移したこと"
+        );
+        assert!(cx.update(|window, _| area.is_focused(window)));
     }
 }
