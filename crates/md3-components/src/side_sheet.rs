@@ -73,7 +73,7 @@ fn content(
 /// (`supplement::sheet_side::DOCKED_HEADLINE_COLOR`) で描くこと
 ///
 /// - 子の要素にフォーカスが移ると、その要素が表示範囲に収まるようシートの中をスクロールする。
-///   対象は `gpui_headless::scroll_area::ScrollArea` の表示範囲に収める要素 (`scroll_into_view_on_focus` を置いた要素) で、
+///   対象は `gpui_headless::scroll_area::ScrollArea` の表示範囲に収める要素 (`RevealOnFocus::reveal_on_focus` を付けた要素か、`scroll_into_view_on_focus` を子に置いた要素) で、
 ///   シートの内容との間に `gpui::deferred` で遅らせて描く要素が無いもの
 /// - 内容が収まらない間は、内容の領域が Tab で到達できる要素になり、フォーカス中は上下の矢印キー・Page Up・Page Down・
 ///   Home・End でスクロールする。キーボードでフォーカスした間は、領域の内側にフォーカスリングを描く

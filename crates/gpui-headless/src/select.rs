@@ -1,6 +1,6 @@
 //! 一覧から値を 1 つ選ぶ、見た目を持たないセレクト
 
-use crate::scroll_area::scroll_into_view_on_focus;
+use crate::scroll_area::RevealOnFocus;
 use std::{cell::Cell, rc::Rc};
 
 use gpui::{
@@ -414,9 +414,9 @@ impl<T: PartialEq + 'static> RenderOnce for Select<T> {
                     cx.stop_propagation();
                 })
             })
+            .reveal_on_focus(&focus_handle)
             .when(focusable, |this| {
-                this.child(scroll_into_view_on_focus(&focus_handle))
-                    .track_focus(&focus_handle.clone().tab_stop(true))
+                this.track_focus(&focus_handle.clone().tab_stop(true))
             })
             .when_some(request.filter(|_| !disabled), |this, request| {
                 let click_request = request.clone();

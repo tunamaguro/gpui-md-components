@@ -1,6 +1,6 @@
 //! 円の上に並べた項目から 1 つを選ぶ、見た目を持たない文字盤
 
-use crate::scroll_area::scroll_into_view_on_focus;
+use crate::scroll_area::RevealOnFocus;
 use std::{cell::Cell, f32::consts::TAU, ops::RangeInclusive, rc::Rc};
 
 use gpui::{
@@ -311,7 +311,7 @@ fn item_element(
         } else {
             accesskit::Toggled::False
         })
-        .child(scroll_into_view_on_focus(focus_handle))
+        .reveal_on_focus(focus_handle)
         .track_focus(&focus_handle.clone().tab_stop(tab_stop))
         .when_some(select, |this, select| {
             let on_click = select.clone();
@@ -526,7 +526,7 @@ impl RenderOnce for DialSlider {
             .when_some(scale.step, |this, step| {
                 this.aria_numeric_value_step(f64::from(step))
             })
-            .child(scroll_into_view_on_focus(&focus_handle))
+            .reveal_on_focus(&focus_handle)
             .track_focus(&focus_handle.clone().tab_stop(true))
             .when_some(request, |this, request| {
                 let on_key_down = {

@@ -1,6 +1,6 @@
 //! 選んだタブの内容をパネルに表示する、見た目を持たないタブ
 
-use crate::scroll_area::scroll_into_view_on_focus;
+use crate::scroll_area::RevealOnFocus;
 use std::rc::Rc;
 
 use gpui::{
@@ -435,7 +435,7 @@ impl RenderOnce for TabPanel {
             self.focus_handle,
             |this, focus_handle| {
                 this.track_focus(&focus_handle)
-                    .child(scroll_into_view_on_focus(&focus_handle))
+                    .reveal_on_focus(&focus_handle)
             },
         )
     }

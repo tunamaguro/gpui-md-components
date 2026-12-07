@@ -78,7 +78,7 @@ type DismissHandler = Box<dyn Fn(&DismissReason, &mut Window, &mut App)>;
 ///   開いた後の描画で初めて収まらなくなる内容の領域は、最初の要素にならないことがある。
 ///   どちらも無ければシートにフォーカスを移す
 /// - シートの中の要素にフォーカスが移ると、その要素が表示範囲に収まるようシートの中をスクロールする。
-///   対象は `gpui_headless::scroll_area::ScrollArea` の表示範囲に収める要素 (`scroll_into_view_on_focus` を置いた要素) で、
+///   対象は `gpui_headless::scroll_area::ScrollArea` の表示範囲に収める要素 (`RevealOnFocus::reveal_on_focus` を付けた要素か、`scroll_into_view_on_focus` を子に置いた要素) で、
 ///   シートの内容との間に `gpui::deferred` で遅らせて描く要素が無いもの
 /// - 内容が収まらない間は、内容の領域が Tab で到達できる要素になり、フォーカス中は上下の矢印キー・Page Up・Page Down・
 ///   Home・End でスクロールする。キーボードでフォーカスした間は、領域の内側にフォーカスリングを描く
@@ -388,7 +388,8 @@ fn release_target(
 /// - シートはポインターの操作だけを遮り、シートに覆われた親の中の要素も Tab で到達できる。
 ///   シートが覆う親の下端の範囲 (開いたときはシートの高さ) には、操作できる要素を置かないこと
 /// - シートの中の要素にフォーカスが移ると、その要素が表示範囲に収まるようシートの中をスクロールする。
-///   対象は `gpui_headless::scroll_area::scroll_into_view_on_focus` を子に置いた要素で、
+///   対象は `gpui_headless::scroll_area::RevealOnFocus::reveal_on_focus` を付けた要素か
+///   `scroll_into_view_on_focus` を子に置いた要素で、
 ///   シートの内容との間に `gpui::deferred` で遅らせて描く要素が無いもの
 /// - 内容が収まらない間は、内容の領域が Tab で到達できる要素になり、フォーカス中は上下の矢印キー・Page Up・Page Down・
 ///   Home・End でスクロールする。キーボードでフォーカスした間は、領域の内側にフォーカスリングを描く

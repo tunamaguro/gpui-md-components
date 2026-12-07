@@ -26,8 +26,9 @@ gpui のテスト用 platform は a11y を初期化しないため、`#[gpui::te
    nix develop .#a11y -c python3 -I .agents/skills/a11y-tree/scripts/dump.py gallery
    ```
 
-1. 操作を送る。`<操作>` は dump の `actions` に出る名前か `focus`、値を設定する場合は `set=<数値>`。
-   `set=` は受け付けられなくても成功として終わるため、値が変わったかは dump し直して確かめる
+1. 操作を送る。`<操作>` は dump の `actions` に出る名前か `focus`、表示を求める場合 (ScrollIntoView) は `scroll`、値を設定する場合は `set=<数値>`。
+   `set=` と `scroll` は受け付けられなくても成功として終わるため、値や位置が変わったかは確かめ直す。
+   位置は pyatspi の `queryComponent().getExtents(pyatspi.WINDOW_COORDS)` で読む
 
    ```sh
    nix develop .#a11y -c python3 -I .agents/skills/a11y-tree/scripts/act.py gallery <パス> <操作>

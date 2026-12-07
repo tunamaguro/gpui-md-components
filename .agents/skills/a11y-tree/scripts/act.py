@@ -3,10 +3,11 @@
 使い方: python3 -I act.py <アプリ名> <パス> <操作>
 
 <パス> は dump.py が出す子の番号の列 (例: 0.2)。`-` はアプリ自身。
-<操作> は dump.py の actions に出る名前 (例: click)、focus (フォーカスの要求)、
+<操作> は dump.py の actions に出る名前 (例: click)、focus (フォーカスの要求)、scroll (表示の要求)、
 set=<数値> (slider などの値の設定)、select=<始まり>,<終わり> (文字の位置で表した選択の設定。同じ位置ならカーソルの移動)。
 操作を受け付けられなかった場合は終了コード 1 で終わる。
-set= は AT-SPI が受け付けたかを返さないため、送れれば成功として終わる。値と選択が変わったかは dump し直して確かめる
+set= は AT-SPI が受け付けたかを返さないため、送れれば成功として終わる。値と選択が変わったかは dump し直して確かめる。
+scroll はアプリが応じなくても成功として終わる。位置が変わったかは Component.GetExtents で確かめる
 """
 
 import sys
@@ -32,6 +33,9 @@ def main():
     try:
         if action_name == "focus":
             ok = acc.queryComponent().grabFocus()
+        elif action_name == "scroll":
+            # AT-SPI の Component.ScrollTo は、AccessKit の ScrollIntoView 操作として届く
+            ok = acc.queryComponent().scrollTo(pyatspi.SCROLL_ANYWHERE)
         elif action_name.startswith("select="):
             # AT-SPI の Text の選択の設定は、AccessKit の SetTextSelection 操作として届く
             start, end = map(int, action_name.removeprefix("select=").split(","))

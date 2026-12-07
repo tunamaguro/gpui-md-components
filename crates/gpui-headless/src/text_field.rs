@@ -1,6 +1,6 @@
 //! 1 行の文字列を編集する、見た目を持たない部品
 
-use crate::scroll_area::scroll_into_view_on_focus;
+use crate::scroll_area::RevealOnFocus;
 use std::{cell::RefCell, ops::Range, rc::Rc, time::Duration};
 
 use gpui::{
@@ -531,9 +531,9 @@ impl RenderOnce for TextField {
             .role(accesskit::Role::TextInput)
             .key_context(KEY_CONTEXT)
             .when_some(self.group, |this, group| this.group(group))
+            .reveal_on_focus(&focus_handle)
             .when(focusable, |this| {
-                this.child(scroll_into_view_on_focus(&focus_handle))
-                    .track_focus(&focus_handle.clone().tab_stop(true))
+                this.track_focus(&focus_handle.clone().tab_stop(true))
             })
             .on_mouse_down(MouseButton::Left, {
                 let state = state.clone();

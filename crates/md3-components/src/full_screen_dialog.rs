@@ -32,7 +32,7 @@ type DismissHandler = Box<dyn Fn(&DismissReason, &mut Window, &mut App)>;
 ///   Tab の順は、ナビゲーションのアイコン、確定するボタン、内容の順になる
 /// - Tab と Shift+Tab は、ダイアログの中だけを巡る
 /// - 内容の中の要素にフォーカスが移ると、その要素が表示範囲に収まるよう内容をスクロールする。
-///   対象は `gpui_headless::scroll_area::ScrollArea` の表示範囲に収める要素 (`scroll_into_view_on_focus` を置いた要素) で、
+///   対象は `gpui_headless::scroll_area::ScrollArea` の表示範囲に収める要素 (`RevealOnFocus::reveal_on_focus` を付けた要素か、`scroll_into_view_on_focus` を子に置いた要素) で、
 ///   内容との間に `gpui::deferred` で遅らせて描く要素が無いもの
 /// - 内容が収まらない間は、内容の領域が Tab で到達できる要素になり、フォーカス中は上下の矢印キー・Page Up・Page Down・
 ///   Home・End でスクロールする。キーボードでフォーカスした間は、領域の内側にフォーカスリングを描く

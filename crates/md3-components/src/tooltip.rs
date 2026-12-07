@@ -207,7 +207,8 @@ pub(crate) struct ScrollableContent<'a> {
 /// `action` と `scrollable` を渡すのは、容器をフォーカスを受け取れる場所 (`RichTooltip`) に置く場合に限ること。
 /// `scrollable` を渡すと、容器の高さを最大の高さまでにし、見出しから アクションまでをまとめてスクロールする領域にする。
 /// 領域は内容が収まらない間だけ Tab で到達でき、キーでスクロールする。`action` の中で
-/// [`gpui_headless::scroll_area::scroll_into_view_on_focus`] を置いた要素にフォーカスが移ると、その要素を表示する
+/// [`gpui_headless::scroll_area::RevealOnFocus::reveal_on_focus`] を付けた要素か、
+/// [`gpui_headless::scroll_area::scroll_into_view_on_focus`] を子に置いた要素にフォーカスが移ると、その要素を表示する
 pub(crate) fn rich_container(
     theme: &SharedTheme,
     window: &Window,

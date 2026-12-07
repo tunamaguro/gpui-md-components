@@ -44,7 +44,7 @@ type DismissHandler = Box<dyn Fn(&DismissReason, &mut Window, &mut App)>;
 /// 幅は内容に合わせて 280dp から 560dp にし、ウィンドウに収まらない本文は縦にスクロールする
 ///
 /// - 本文の中の要素にフォーカスが移ると (押してフォーカスした場合も)、その要素が見えるよう本文をスクロールする。
-///   対象は `gpui_headless::scroll_area::ScrollArea` の表示範囲に収める要素 (`scroll_into_view_on_focus` を置いた要素) で、
+///   対象は `gpui_headless::scroll_area::ScrollArea` の表示範囲に収める要素 (`RevealOnFocus::reveal_on_focus` を付けた要素か、`scroll_into_view_on_focus` を子に置いた要素) で、
 ///   本文との間に `gpui::deferred` で遅らせて描く要素が無いもの
 /// - 本文が収まらない間は、本文の領域が Tab で到達できる要素になり、フォーカス中は上下の矢印キー・Page Up・Page Down・
 ///   Home・End でスクロールする。キーボードでフォーカスした間は、領域の内側にフォーカスリングを描く

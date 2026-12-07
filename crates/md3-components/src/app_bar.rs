@@ -561,7 +561,8 @@ pub enum TopAppBarScrollBehavior {
 /// [`TopAppBar::scrolled`] に渡した値は使わない
 ///
 /// - 内容の中の要素にフォーカスが移ると、その要素が表示範囲に収まるよう内容をスクロールする。対象は
-///   `gpui_headless::scroll_area::scroll_into_view_on_focus` を子に置いた要素で、内容との間に `gpui::deferred` で遅らせて描く要素が無いもの
+///   `gpui_headless::scroll_area::RevealOnFocus::reveal_on_focus` を付けた要素か
+///   `scroll_into_view_on_focus` を子に置いた要素で、内容との間に `gpui::deferred` で遅らせて描く要素が無いもの
 /// - 内容が収まらない間は、内容の領域が Tab で到達できる要素になり、フォーカス中は上下の矢印キー・Page Up・Page Down・
 ///   Home・End でスクロールする。キーボードでフォーカスした間は、領域の内側にフォーカスリングを描く
 /// - 折りたたむ振る舞いでも、バーのタイトルと補足の文は支援技術に 1 度だけ公開される。
