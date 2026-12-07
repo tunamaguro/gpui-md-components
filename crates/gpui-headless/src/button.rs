@@ -129,9 +129,9 @@ impl Button {
 /// `inner` を、`focus_handle` でフォーカスを受け、クリックで `on_click` を呼ぶ要素にする
 ///
 /// - フォーカスできる間は `focus_handle` でフォーカスを受け、`tab_stop` なら Tab で到達できる。
-///   フォーカス中に無効になった場合は、フォーカスが外れるまでフォーカスを受ける。
-///   フォーカスを受けると、[`RevealOnFocus::reveal_on_focus`] を付けた要素と同じく、
-///   囲む [`ScrollArea`](crate::scroll_area::ScrollArea) に要素の表示を求める
+///   フォーカス中に無効になった場合は、フォーカスが外れるまでフォーカスを受ける
+/// - [`RevealOnFocus::reveal_on_focus`] を付けた要素と同じく、フォーカスを受けたときと、
+///   (フォーカスできない間も) 支援技術が見せるよう求めたときに、囲む [`ScrollArea`](crate::scroll_area::ScrollArea) に要素の表示を求める
 /// - 無効な間は、左ボタンの押下を親に伝えず、`on_click` を呼ばない。押下でフォーカスできる場合はフォーカスを移す
 /// - `on_click` は、マウスのクリック・フォーカス中の Enter と Space・支援技術からのクリック操作で呼ぶ。
 ///   支援技術からのクリック操作では、先に `focus_handle` にフォーカスを移し、回数 1 で位置が要素の位置を表さない

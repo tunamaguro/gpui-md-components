@@ -81,13 +81,30 @@ impl A11yRevealRequests {
 
 impl Global for A11yRevealRequests {}
 
+/// 支援技術が `focus` の要素を見せるよう求めた (ScrollIntoView) ことを積み、次の描画を求める。
+/// 次の描画でこの要素を描かなかった場合に、後で描いたときに古い求めで動かさないよう、次の描画を終えた後に捨てる
+fn push_a11y_reveal(focus: WeakFocusHandle, window: &mut Window, cx: &mut App) {
+    let id = cx.default_global::<A11yRevealRequests>().push(focus);
+    window.refresh();
+    // on_next_frame はフレームの描画の前に呼ばれるため 2 回重ねる
+    window.on_next_frame(move |window, _| {
+        window.on_next_frame(move |_, cx| {
+            if let Some(requests) = cx.try_global::<A11yRevealRequests>()
+                && requests.requests.iter().any(|(request, _)| *request == id)
+            {
+                cx.global_mut::<A11yRevealRequests>()
+                    .requests
+                    .retain(|(request, _)| *request != id);
+            }
+        });
+    });
+}
+
 /// 支援技術が `focus` の要素を見せるよう求めた (ScrollIntoView) ときと同じ状態にする。
-/// テストの platform は a11y を初期化せず `on_a11y_action` のリスナーを登録しないため、リスナーが残す求めを直接置く
+/// テストの platform は a11y を初期化せず `on_a11y_action` のリスナーを呼べないため、リスナーと同じ処理を直接呼ぶ
 #[cfg(test)]
 pub(crate) fn request_a11y_reveal_for_test(focus: &FocusHandle, window: &mut Window, cx: &mut App) {
-    cx.default_global::<A11yRevealRequests>()
-        .push(focus.downgrade());
-    window.refresh();
+    push_a11y_reveal(focus.downgrade(), window, cx);
 }
 
 /// フォーカスを受けたときに、`focus_handle` の要素を囲む [`ScrollArea`] の表示範囲に収めるよう求める要素
@@ -146,11 +163,13 @@ pub(crate) fn reveal(bounds: Bounds<Pixels>, a11y: bool, cx: &mut App) {
 
 /// 要素を囲む [`ScrollArea`] の表示範囲に、要素を収めるよう求める
 pub trait RevealOnFocus: StatefulInteractiveElement + ParentElement + Sized {
-    /// `focus_handle` でフォーカスを受ける要素に付けると、フォーカスを受けたときと、支援技術がこの要素を見せるよう求めたとき
+    /// 付けた要素について、`focus_handle` にフォーカスがある間と、支援技術がこの要素を見せるよう求めたとき
     /// (`ScrollIntoView`。AT-SPI の `Component.ScrollTo`、UIA の `ScrollItemPattern.ScrollIntoView`) に、
-    /// 要素の枠線の内側の範囲を、要素を囲む [`ScrollArea`] の表示範囲に収めるよう求める
+    /// 要素の枠線の内側の範囲を、要素を囲む [`ScrollArea`] の表示範囲に収めるよう求める。
+    /// 要素がフォーカスを受けない間 (無効な間など) も、支援技術の求めには応じる
     ///
     /// 支援技術の求めには、フォーカスを移さずに、求められた次の描画で応じ、要素を囲むすべての [`ScrollArea`] を動かす。
+    /// 支援技術が指定する位置合わせ (上端に合わせるなど) は使わず、フォーカスを受けたときと同じく、最小の移動で収める。
     /// 次の描画でこの要素を描かなかった場合と、その描画で要素か表示範囲の大きさが 0 の場合は、その求めを捨てる。
     /// 枠線やその外側に描く見た目も収めるには、[`request_reveal`] でその範囲を求めること。
     /// 支援技術がフォーカスのある要素を見せるよう求めたときは、同じ描画でフォーカスのある間に [`request_reveal`] で求めた範囲も収める。
@@ -163,23 +182,7 @@ pub trait RevealOnFocus: StatefulInteractiveElement + ParentElement + Sized {
         let requested = focus_handle.downgrade();
         let focus_handle = focus_handle.clone();
         self.on_a11y_action(accesskit::Action::ScrollIntoView, move |_, window, cx| {
-            let id = cx
-                .default_global::<A11yRevealRequests>()
-                .push(requested.clone());
-            window.refresh();
-            // 次の描画でこの要素を描かなかった場合に、後で描いたときに古い求めで動かさないよう、
-            // 次の描画を終えた後に捨てる。on_next_frame はフレームの描画の前に呼ばれるため 2 回重ねる
-            window.on_next_frame(move |window, _| {
-                window.on_next_frame(move |_, cx| {
-                    if let Some(requests) = cx.try_global::<A11yRevealRequests>()
-                        && requests.requests.iter().any(|(request, _)| *request == id)
-                    {
-                        cx.global_mut::<A11yRevealRequests>()
-                            .requests
-                            .retain(|(request, _)| *request != id);
-                    }
-                });
-            });
+            push_a11y_reveal(requested.clone(), window, cx)
         })
         .child(
             canvas(
@@ -540,7 +543,7 @@ impl RenderOnce for ScrollArea {
                     }
                     // スクロールできる範囲の端で収めきれない範囲も、それ以上スクロールしても見せられなければ収めたものとする。
                     // gpui は要素の位置を物理ピクセルに丸め、スクロールの位置は丸めないため、Compose の
-                    // ContentInViewNode の MinScrollThreshold と同じく 0.5px までの差は収めたものとする
+                    // ContentInViewNode の MinScrollThreshold と同じく 0.5px までの差は収めたものとする。
                     // 支援技術の求めで収めた範囲は、フォーカスのある要素を収め直す判定に使わない
                     let offset = scroll.offset().y;
                     if a11y.is_none() {
@@ -1540,6 +1543,30 @@ mod tests {
         });
         next_frame(cx);
         assert_eq!(top(cx, 0), Some(0.));
+    }
+
+    #[gpui::test]
+    fn 支援技術が見せるよう求めた次の描画で描かなかった要素は_後で描いても表示範囲に収めない(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = setup(cx);
+        let last = view.update(cx, |view, cx| {
+            cx.notify();
+            view.buttons.pop().expect("ボタンがあること")
+        });
+        next_frame(cx);
+        request_a11y_reveal(cx, &last);
+        // 実機と同じく、フレームのコールバックを呼んでから描く
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.buttons.push(last.clone());
+                cx.notify();
+            });
+            window.simulate_next_frame(cx);
+        });
+        next_frame(cx);
+        assert_eq!(top(cx, 0), Some(0.));
+        assert_eq!(top(cx, 9), None);
     }
 
     #[gpui::test]
